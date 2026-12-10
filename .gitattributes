@@ -1,0 +1,1 @@
+/references/pro-app/android/app/src/main/jniLibs/**/libeasytier_android_jni.so filter=lfs diff=lfs merge=lfs -text

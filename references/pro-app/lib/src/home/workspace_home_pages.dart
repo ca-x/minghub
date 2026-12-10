@@ -1,0 +1,389 @@
+part of 'workspace_home_view.dart';
+
+extension _WorkspaceHomePages on _WorkspaceHomeViewState {
+  Widget _buildContent(BuildContext context) {
+    return switch (_activeView) {
+      _DashboardView.overview => _buildConnectionWorkspace(context),
+      _DashboardView.network => _buildNetworkPage(context),
+      _DashboardView.devices => _buildDevicesPage(context),
+      _DashboardView.settings => _SettingsPanel(
+        user: widget.session.user,
+        workspaceName: _workspace?.name ?? '未关联工作区',
+        onLogout: widget.onLogout,
+        coreLifecycleService: widget.coreLifecycleService,
+        appUpdateService: widget.appUpdateService,
+        windowBehaviorPreferences: widget.windowBehaviorPreferences,
+      ),
+    };
+  }
+
+  Widget _buildConnectionWorkspace(BuildContext context) {
+    final joinedNetworks = _networks
+        .where((network) {
+          return _joinStateFor(network).phase == _JoinPhase.joined;
+        })
+        .toList(growable: false);
+
+    var totalDownloadRate = 0.0;
+    var totalUploadRate = 0.0;
+    var hasTrafficStats = false;
+    for (final network in joinedNetworks) {
+      final traffic = _networkTraffic[network.id];
+      if (traffic != null) {
+        hasTrafficStats = true;
+        totalDownloadRate += traffic.downloadBytesPerSecond ?? 0;
+        totalUploadRate += traffic.uploadBytesPerSecond ?? 0;
+      }
+    }
+
+    final sortedNetworks = List<ConsoleNetwork>.of(_networks);
+    sortedNetworks.sort((a, b) {
+      final aJoined = _joinStateFor(a).phase == _JoinPhase.joined;
+      final bJoined = _joinStateFor(b).phase == _JoinPhase.joined;
+      if (aJoined && !bJoined) return -1;
+      if (!aJoined && bJoined) return 1;
+      return a.name.compareTo(b.name);
+    });
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _StatusBadge(
+          statusListenable: widget.coreLifecycleService.status,
+          engineVersionListenable:
+              widget.coreLifecycleService.engineVersionStatus,
+          joinedCount: joinedNetworks.length,
+          downloadRate: totalDownloadRate,
+          uploadRate: totalUploadRate,
+          hasTrafficStats: hasTrafficStats,
+          onRepair: widget.coreLifecycleService.repair,
+          onRepairWithElevation: widget.coreLifecycleService.repairWithElevation,
+        ),
+        const SizedBox(height: 24),
+        if (_networkError != null && _networks.isEmpty)
+          _StateMessage(
+            message: _networkError!,
+            action: FButton(onPress: _loadNetworks, child: const Text('重试')),
+          )
+        else if (_isLoadingNetworks && _networks.isEmpty)
+          const SizedBox(height: 200, child: Center(child: FCircularProgress()))
+        else if (_networks.isEmpty)
+          _CreateNetworkPanel(
+            nameController: _newNetworkNameController,
+            ipv4CidrController: _newNetworkIPv4CidrController,
+            selectedRegionCode: _selectedRegionCode,
+            regions: _activeRegions,
+            loadingRegions: _isLoadingRegions,
+            creating: _isCreatingNetwork,
+            error: _createError ?? _regionError,
+            onNameChanged: (value) =>
+                _updateState(() => _setNewNetworkName(value)),
+            onIPv4CidrChanged: (value) =>
+                _updateState(() => _setNewNetworkIPv4Cidr(value)),
+            onRegionChanged: (value) =>
+                _updateState(() => _selectedRegionCode = value),
+            onCreate: _createNetwork,
+            onRetryRegions: _loadRegions,
+          )
+        else
+          ValueListenableBuilder<CoreRunStatus>(
+            valueListenable: widget.coreLifecycleService.status,
+            builder: (context, coreStatus, _) {
+              return ValueListenableBuilder<CoreEngineVersionStatus>(
+                valueListenable:
+                    widget.coreLifecycleService.engineVersionStatus,
+                builder: (context, engineVersionStatus, _) {
+                  final coreEngineAction = _coreEngineActionSpec(
+                    status: coreStatus,
+                    engineVersionStatus: engineVersionStatus,
+                    onRepair: widget.coreLifecycleService.repair,
+                    onRepairWithElevation:
+                        widget.coreLifecycleService.repairWithElevation,
+                    includeRoutineAction: false,
+                  );
+                  return _NetworkSwitchList(
+                    networks: sortedNetworks,
+                    networkDevices: _networkDevices,
+                    trafficByNetworkId: _networkTraffic,
+                    networkInstanceReady: _networkInstanceReady,
+                    trafficHistoryFor: _networkTrafficHistories,
+                    joinStateFor: _joinStateFor,
+                    coreEngineAction: coreEngineAction,
+                    onJoin: _joinNetwork,
+                    onLeave: _leaveNetwork,
+                    onOpen: _openNetworkDetail,
+                    onCreate: _showCreateNetworkDialog,
+                    refreshing: _isLoadingNetworks,
+                    onRefresh: () => unawaited(_loadNetworks()),
+                  );
+                },
+              );
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget _buildNetworkPage(BuildContext context) {
+    if (_isLoadingNetworks) {
+      return const SizedBox(
+        height: 280,
+        child: Center(child: FCircularProgress()),
+      );
+    }
+
+    if (_networkError != null) {
+      return _StateMessage(
+        message: _networkError!,
+        action: FButton(onPress: _loadNetworks, child: const Text('重试')),
+      );
+    }
+
+    if (_networks.isEmpty) {
+      return _CreateNetworkPanel(
+        nameController: _newNetworkNameController,
+        ipv4CidrController: _newNetworkIPv4CidrController,
+        selectedRegionCode: _selectedRegionCode,
+        regions: _activeRegions,
+        loadingRegions: _isLoadingRegions,
+        creating: _isCreatingNetwork,
+        error: _createError ?? _regionError,
+        onNameChanged: (value) => _updateState(() => _setNewNetworkName(value)),
+        onIPv4CidrChanged: (value) =>
+            _updateState(() => _setNewNetworkIPv4Cidr(value)),
+        onRegionChanged: (value) =>
+            _updateState(() => _selectedRegionCode = value),
+        onCreate: _createNetwork,
+        onRetryRegions: _loadRegions,
+      );
+    }
+
+    final network = _selectedNetwork ?? _networks.first;
+    final devices = (_networkDevices[network.id] ?? const <NetworkDevice>[])
+        .where((device) => device.attached)
+        .toList(growable: false);
+    final onlineCount = devices.where((device) => device.online).length;
+    final state = _joinStateFor(network);
+    final joined = state.phase == _JoinPhase.joined;
+    final deleting = _deletingNetworkIds.contains(network.id);
+    final peerStatuses =
+        _networkPeerStatuses[network.id] ?? const <String, CorePeerStatus>{};
+    final peerStatusError = _peerStatusErrors[network.id];
+    final subnetRoutes = _networkSubnetRoutes[network.id];
+    final subnetRoutesLoading = _networkSubnetRoutesLoading[network.id] == true;
+    final subnetRouteError = _networkSubnetRouteErrors[network.id];
+    final localNode = _localNodeForNetworkId(network.id);
+    final localNodeConfig = localNode == null
+        ? null
+        : _nodeConfigs[localNode.id];
+    final localNodeConfigLoading = localNode == null
+        ? false
+        : _nodeConfigLoading[localNode.id] == true;
+    final localNodeConfigError = localNode == null
+        ? null
+        : _nodeConfigErrors[localNode.id];
+    final localIpv4 = state.localIpv4 ?? localNode?.ipv4 ?? '';
+    final regionText = network.regions.isEmpty
+        ? '-'
+        : network.regions.join(', ');
+    final cidrText = network.ipv4Cidr.trim().isEmpty
+        ? '-'
+        : network.ipv4Cidr.trim();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        HomeNetworkDetailHeader(
+          title: network.name,
+          subtitle: '$regionText · $cidrText',
+          totalDevices: devices.length,
+          onlineDevices: onlineCount,
+          downloadRateText: _formatTrafficRate(
+            _networkTraffic[network.id]?.downloadBytesPerSecond,
+          ),
+          uploadRateText: _formatTrafficRate(
+            _networkTraffic[network.id]?.uploadBytesPerSecond,
+          ),
+          localIpv4: localIpv4,
+          collapse: _networkDetailHeaderCollapse,
+          actions: [
+            Tooltip(
+              message: '刷新节点',
+              excludeFromSemantics: true,
+              child: FButton(
+                variant: .ghost,
+                size: .sm,
+                onPress: deleting
+                    ? null
+                    : () => unawaited(_refreshNetworkNodes(network)),
+                mainAxisSize: MainAxisSize.min,
+                child: const Icon(Icons.refresh, size: 16),
+              ),
+            ),
+            if (!joined)
+              FButton(
+                size: .sm,
+                onPress: deleting
+                    ? null
+                    : () => unawaited(_joinNetwork(network)),
+                mainAxisSize: MainAxisSize.min,
+                child: const Text('加入网络'),
+              ),
+            _NetworkMoreMenu(
+              enabled: !deleting,
+              joined: joined,
+              onLeave: () => unawaited(_leaveNetwork(network)),
+              onDelete: () => unawaited(_showDeleteNetworkDialog(network)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        _NetworkDetailSectionSelector(
+          selected: _networkDetailSection,
+          nodeCount: devices.length,
+          subnetCount: subnetRoutes?.routes.length,
+          hasLocalNode: localNode != null,
+          onChanged: (section) =>
+              _updateState(() => _networkDetailSection = section),
+        ),
+        const SizedBox(height: 8),
+        Expanded(
+          child: AnimatedSwitcher(
+            duration: appMotionMedium,
+            reverseDuration: appMotionShort,
+            transitionBuilder: appFadeSlideTransition,
+            layoutBuilder: appSwitcherStackLayout,
+            child: switch (_networkDetailSection) {
+              _NetworkDetailSection.nodes => NetworkNodeListViewport(
+                key: const ValueKey<String>('network-detail-section-nodes'),
+                nodes: devices,
+                peerStatusesByIpv4: peerStatuses,
+                runtimeError: peerStatusError,
+                scrollDeltaCoordinator: _coordinateNetworkDetailScrollDelta,
+                onStaticContentShown: _handleNetworkDetailStaticViewportShown,
+              ),
+              _NetworkDetailSection.subnets => _NetworkSubnetRouteViewport(
+                key: const ValueKey<String>('network-detail-section-subnets'),
+                routes: subnetRoutes,
+                loading: subnetRoutesLoading,
+                error: subnetRouteError,
+                onRetry: () => unawaited(_loadNetworkSubnetRoutes(network.id)),
+                scrollDeltaCoordinator: _coordinateNetworkDetailScrollDelta,
+                onStaticContentShown: _handleNetworkDetailStaticViewportShown,
+              ),
+              _NetworkDetailSection.local => _LocalNetworkSettingsViewport(
+                key: const ValueKey<String>('network-detail-section-local'),
+                network: network,
+                node: localNode,
+                config: localNodeConfig,
+                loading: localNodeConfigLoading,
+                error: localNodeConfigError,
+                joinState: state,
+                onRetry: () =>
+                    unawaited(_loadLocalNodeConfigForNetworkId(network.id)),
+                scrollDeltaCoordinator: _coordinateNetworkDetailScrollDelta,
+                onStaticContentShown: _handleNetworkDetailStaticViewportShown,
+              ),
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDevicesPage(BuildContext context) {
+    final devices = List<ManagedDevice>.of(_managedDevices);
+    devices.sort((a, b) {
+      if (a.online && !b.online) return -1;
+      if (!a.online && b.online) return 1;
+      if (a.approved && !b.approved) return -1;
+      if (!a.approved && b.approved) return 1;
+      return a.displayLabel.compareTo(b.displayLabel);
+    });
+
+    final summaryText = _deviceSummaryText(devices);
+    final localMachineId =
+        widget.coreLifecycleService.status.value.machineId?.trim() ?? '';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _SectionTitle(
+          title: '设备',
+          subtitle: summaryText,
+          trailing: FButton(
+            variant: .outline,
+            size: .sm,
+            onPress: _isLoadingDevices
+                ? null
+                : () => unawaited(_loadManagedDevices()),
+            child: SizedBox.square(
+              dimension: 16,
+              child: _isLoadingDevices
+                  ? const FCircularProgress(size: .sm)
+                  : const Icon(Icons.refresh, size: 16),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (_deviceError != null) ...[
+          SizedBox(
+            height: 100,
+            child: _StateMessage(
+              message: _deviceError!,
+              action: FButton(
+                variant: .outline,
+                size: .sm,
+                onPress: _isLoadingDevices
+                    ? null
+                    : () => unawaited(_loadManagedDevices()),
+                child: const Text('重试'),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
+        if (devices.isEmpty)
+          SizedBox(
+            height: 160,
+            child: _StateMessage(
+              message: _isLoadingDevices ? '正在读取设备列表。' : '暂无设备数据。',
+            ),
+          )
+        else
+          FCard.raw(
+            child: Column(
+              children: [
+                for (var i = 0; i < devices.length; i++) ...[
+                  if (i > 0) const Divider(height: 1, color: Color(0xFFE5E7EB)),
+                  _ManagedDeviceRow(
+                    key: ValueKey<String>('managed-device-${devices[i].id}'),
+                    device: devices[i],
+                    localMachineId: localMachineId,
+                  ),
+                ],
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  String _deviceSummaryText(List<ManagedDevice> devices) {
+    final onlineCount = devices.where((device) => device.online).length;
+    final pendingCount = devices
+        .where((device) => device.approvalState.toLowerCase() == 'pending')
+        .length;
+    final rejectedCount = devices
+        .where((device) => device.approvalState.toLowerCase() == 'rejected')
+        .length;
+
+    final parts = <String>[
+      '${devices.length} 台设备',
+      '$onlineCount 在线',
+      if (pendingCount > 0) '$pendingCount 待批准',
+      if (rejectedCount > 0) '$rejectedCount 已拒绝',
+    ];
+    return parts.join(' · ');
+  }
+}

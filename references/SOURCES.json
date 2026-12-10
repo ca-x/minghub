@@ -1,0 +1,45 @@
+{
+  "captured_at": "2026-12-11T00:04:37+08:00",
+  "projects": [
+    {
+      "directory": "core",
+      "repository": "https://github.com/EasyTier/EasyTier",
+      "ref": "v2.6.4",
+      "commit": "8428a89d2dabc94c97d370ec607c6ca142473626",
+      "verified_files": 696,
+      "lfs_objects": []
+    },
+    {
+      "directory": "pro-app",
+      "repository": "https://github.com/EasyTier-Pro/easytier-pro-app",
+      "ref": "v1.0.8",
+      "commit": "fc61a5c88ffde0602cfbd151addfa2007c37ca45",
+      "verified_files": 268,
+      "lfs_objects": [
+        {
+          "path": "references/pro-app/assets/fonts/inter/Inter-Italic[opsz,wght].ttf",
+          "sha256": "acd98e64795781b2058f07b18475e0ecee2a0fe2b42a49e2f9e37d0d6bf66ce6",
+          "size": 906596
+        },
+        {
+          "path": "references/pro-app/assets/fonts/inter/Inter[opsz,wght].ttf",
+          "sha256": "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031",
+          "size": 876576
+        },
+        {
+          "path": "references/pro-app/assets/fonts/noto_sans_sc/NotoSansSC[wght].ttf",
+          "sha256": "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da",
+          "size": 17772300
+        }
+      ]
+    },
+    {
+      "directory": "installer",
+      "repository": "https://github.com/EasyTier-Pro/installer",
+      "ref": "main",
+      "commit": "855886f3a8a6e9268d87702c34918739d8b406be",
+      "verified_files": 27,
+      "lfs_objects": []
+    }
+  ]
+}

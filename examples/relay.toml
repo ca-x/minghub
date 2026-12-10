@@ -1,0 +1,9 @@
+listeners = ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]
+
+[network_identity]
+network_name = "my-private-net"
+network_secret = "REPLACE_WITH_A_LONG_RANDOM_SECRET"
+
+[flags]
+no_tun = true
+private_mode = true
