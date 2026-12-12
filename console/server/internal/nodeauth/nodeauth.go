@@ -92,7 +92,11 @@ func (s *Server) handleValidateToken(w http.ResponseWriter, r *http.Request) {
 	key, err := s.Store.GetEnrollmentKeyByCode(keyCode)
 	if err != nil || key == nil || key.Revoked {
 		// 无效令牌：明确拒绝，easytier-web 会据此拒绝心跳。
-		writeJSON(w, 200, validateTokenResponse{Valid: false})
+		writeJSON(w, 200, validateTokenResponse{
+			Valid:                 false,
+			ManagedNetworkConfigs: []managedNetworkConfig{},
+			ConfigRevision:        "",
+		})
 		return
 	}
 	if key.ExpiresAt != nil && *key.ExpiresAt != "" {
