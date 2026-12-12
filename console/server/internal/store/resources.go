@@ -307,6 +307,14 @@ func (s *Store) ListNodes(networkID string) ([]Node, error) {
 		if displayName.Valid {
 			n.DisplayName = &displayName.String
 		}
+		n.NodeOperation, err = s.GetCurrentNodeOperation(n.TenantID, n.ID)
+		if err != nil {
+			return nil, err
+		}
+		if n.NodeOperation != nil {
+			n.CurrentOperationID = &n.NodeOperation.ID
+			n.LastOperationError = n.NodeOperation.LastError
+		}
 		_ = s.DB.QueryRow(`SELECT COALESCE(SUM(tx_bytes+rx_bytes),0) FROM traffic_samples WHERE node_id=? AND ts>?`,
 			n.ID, time.Now().Add(-24*time.Hour).Unix()).Scan(&n.Usage24hBytes)
 		_ = s.DB.QueryRow(`SELECT COALESCE(SUM(relay_bytes),0) FROM traffic_samples WHERE node_id=? AND ts>?`,
@@ -329,6 +337,14 @@ func (s *Store) ListNodesByDevice(tenantID, deviceID string) ([]Node, error) {
 		n, err := scanNode(rows.Scan)
 		if err != nil {
 			return nil, err
+		}
+		n.NodeOperation, err = s.GetCurrentNodeOperation(n.TenantID, n.ID)
+		if err != nil {
+			return nil, err
+		}
+		if n.NodeOperation != nil {
+			n.CurrentOperationID = &n.NodeOperation.ID
+			n.LastOperationError = n.NodeOperation.LastError
 		}
 		_ = s.DB.QueryRow(`SELECT COALESCE(SUM(tx_bytes+rx_bytes),0) FROM traffic_samples WHERE node_id=? AND ts>?`,
 			n.ID, time.Now().Add(-24*time.Hour).Unix()).Scan(&n.Usage24hBytes)

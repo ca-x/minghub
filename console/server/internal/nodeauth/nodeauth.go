@@ -129,6 +129,7 @@ func (s *Server) handleValidateToken(w http.ResponseWriter, r *http.Request) {
 		// 心跳本身证明设备在线：同时刷新节点状态，避免 Console 重启后
 		// 丢失 node-connected 事件导致「设备在线、节点全离线」的不一致。
 		_ = s.Store.SetNodesStatusByDevice(dev.ID, "online")
+		_ = s.Store.CompleteNodeOperationsByDevice(dev.ID)
 	}
 	writeJSON(w, 200, resp)
 }
@@ -270,6 +271,7 @@ func (s *Server) handleConnected(w http.ResponseWriter, r *http.Request) {
 		if dev != nil {
 			_ = s.Store.SetDeviceConnectivity(dev.ID, "online")
 			s.updateNodes(dev.ID, "online")
+			_ = s.Store.CompleteNodeOperationsByDevice(dev.ID)
 			s.Store.AddAudit(key.TenantID, "", "system", "device.online", "managed_device", dev.ID, map[string]any{
 				"hostname": ev.Hostname, "machine_id": ev.MachineID,
 			}, "")

@@ -58,6 +58,8 @@ export const api = {
   publishAccessPolicy: (tid, id) => req('POST', `${t(tid)}/networks/${id}/access-policy/publish`),
   attachNode: (tid, id, deviceId) => req('POST', `${t(tid)}/networks/${id}/nodes`, { device_id: deviceId }),
   removeNode: (tid, id, nid) => req('DELETE', `${t(tid)}/networks/${id}/nodes/${nid}`),
+  operation: (tid, id) => req('GET', `${t(tid)}/operations/${id}`),
+  retryNodeOperation: (tid, nodeId, operationId) => req('POST', `${t(tid)}/nodes/${nodeId}/operations/${operationId}/retry`),
 
   members: (tid) => req('GET', `${t(tid)}/members`),
   updateMember: (tid, uid, body) => req('PATCH', `${t(tid)}/members/${uid}`, body),

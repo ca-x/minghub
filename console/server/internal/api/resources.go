@@ -370,10 +370,35 @@ func (a *API) handleAttachNode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "device not found"})
 		return
 	}
+	var existingNodeID string
+	_ = a.Store.DB.QueryRow(`SELECT id FROM nodes WHERE network_id=? AND machine_id=? AND lifecycle_state='active'`, n.ID, dev.MachineID).Scan(&existingNodeID)
 	node, err := a.Store.AttachDeviceToNetwork(tid, n.ID, dev)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
+	}
+	online := false
+	if a.ConfigSRV != nil && a.ConfigSRV.Enabled() {
+		if sessions, sessionErr := a.ConfigSRV.ListSessions(); sessionErr == nil {
+			for _, session := range sessions {
+				if session.MachineID == node.MachineID {
+					online = true
+					break
+				}
+			}
+		}
+	}
+	var operation *store.NodeOperation
+	if existingNodeID == "" {
+		operation, err = a.Store.StartNodeAttachOperation(tid, node.ID, online)
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if operation != nil {
+		node.NodeOperation = operation
+		node.CurrentOperationID = &operation.ID
 	}
 	a.audit(r, "node.create", "node", node.ID, map[string]any{"device_id": dev.ID, "network_id": n.ID})
 	writeJSON(w, 200, node)
@@ -473,4 +498,3 @@ func (a *API) handleAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 // 监控相关接口见 observability.go。
-

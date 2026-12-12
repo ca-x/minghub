@@ -193,6 +193,27 @@
           </div>
         </section>
 
+        <section v-if="selectedNode.node_operation" class="node-drawer-section node-operation">
+          <div class="node-drawer-heading">
+            <strong>当前操作</strong>
+            <n-tag size="small" :bordered="false" :type="operationStatusType(selectedNode.node_operation.status)">
+              {{ operationStatusLabel(selectedNode.node_operation.status) }}
+            </n-tag>
+          </div>
+          <div class="node-drawer-facts">
+            <div><span>阶段</span><strong>{{ operationPhaseLabel(selectedNode.node_operation.phase) }}</strong></div>
+            <div v-if="selectedNode.node_operation.wait_reason"><span>等待原因</span><strong>{{ operationWaitLabel(selectedNode.node_operation.wait_reason) }}</strong></div>
+            <div><span>下次重试</span><strong>{{ formatOperationTime(selectedNode.node_operation.next_attempt_at) }}</strong></div>
+          </div>
+          <n-alert v-if="selectedNode.node_operation.last_error" type="error" :bordered="false" style="margin-top:12px">
+            {{ selectedNode.node_operation.last_error }}
+          </n-alert>
+          <div class="node-operation-actions">
+            <span class="muted">操作会在设备重新连接后继续处理。</span>
+            <n-button v-if="selectedNode.node_operation.status === 'waiting' || selectedNode.node_operation.status === 'retrying'" size="small" :loading="retryingNodeOperation" @click="retryNodeOperation">重试</n-button>
+          </div>
+        </section>
+
         <section class="node-drawer-section node-relay-control">
           <div><strong>设备中继</strong><div class="muted">允许此设备为同一网络中的其他设备转发流量。平台中继仍会在不可用时自动接管。</div></div>
           <n-switch :value="nodePeerRelay" :loading="savingNodeRelay" :disabled="!nodeConfigLoaded" @update:value="saveNodePeerRelay" />
@@ -551,8 +572,10 @@ const nodeTrafficChartEl = ref(null)
 const nodePeerRelay = ref(false)
 const savingNodeRelay = ref(false)
 const savingNodeConfig = ref(false)
+const retryingNodeOperation = ref(false)
 let nodeTrafficChart = null
 let nodeTrafficResizeObserver = null
+let nodeOperationRefreshTimer = null
 const p2pNodeOptions = [
   { label: '自动连接', value: 'auto' },
   { label: '优先直连', value: 'p2p_only' },
@@ -670,8 +693,51 @@ function openNodeDetails(node) {
   selectedNode.value = node
   renameNodeValue.value = node.display_name || node.hostname || ''
   showNodeDetails.value = true
+  refreshCurrentNodeOperation()
   loadNodeConfig(node)
   loadNodeTraffic(node)
+}
+
+const operationStatusLabel = (status) => ({ pending: '待处理', running: '进行中', waiting: '等待中', retrying: '重试中' }[status] || status)
+const operationStatusType = (status) => ({ running: 'info', retrying: 'warning', waiting: 'warning' }[status] || 'default')
+const operationPhaseLabel = (phase) => ({ attach: '接入网络', completed: '已完成' }[phase] || phase)
+const operationWaitLabel = (reason) => ({ device_offline: '设备离线，等待设备重新连接', config_server_unavailable: '配置服务器不可用', session_lookup_failed: '无法查询设备会话', apply_failed: '配置下发失败' }[reason] || reason)
+const formatOperationTime = (value) => value ? new Date(value).toLocaleString() : '—'
+
+async function retryNodeOperation() {
+  const node = selectedNode.value
+  const operation = node?.node_operation
+  if (!node || !operation || retryingNodeOperation.value) return
+  retryingNodeOperation.value = true
+  try {
+    const result = await api.retryNodeOperation(tid(), node.id, operation.id)
+    if (selectedNode.value?.id === node.id && result.status === 'succeeded') {
+      selectedNode.value = { ...selectedNode.value, current_operation_id: null, node_operation: null }
+    }
+    message.success(result.status === 'succeeded' ? '操作已完成' : '操作仍在等待')
+    await load()
+    if (selectedNode.value?.id === node.id) {
+      const refreshed = nodes.value.find((item) => item.id === node.id)
+      if (refreshed) selectedNode.value = refreshed
+    }
+  } catch (error) {
+    message.error(error.message || '重试失败')
+  } finally {
+    retryingNodeOperation.value = false
+  }
+}
+
+async function refreshCurrentNodeOperation() {
+  const node = selectedNode.value
+  if (!showNodeDetails.value || !node) return
+  try {
+    const latestNodes = await api.nodes(tid(), route.params.id)
+    nodes.value = latestNodes
+    const latestNode = latestNodes.find((item) => item.id === node.id)
+    if (latestNode && selectedNode.value?.id === node.id) {
+      selectedNode.value = latestNode
+    }
+  } catch {}
 }
 
 async function loadNodeTraffic(node = selectedNode.value) {
@@ -1421,10 +1487,14 @@ function delNetwork() {
     },
   })
 }
-onMounted(load)
+onMounted(() => {
+  load()
+  nodeOperationRefreshTimer = window.setInterval(refreshCurrentNodeOperation, 5000)
+})
 onBeforeUnmount(() => {
   nodeTrafficResizeObserver?.disconnect()
   nodeTrafficChart?.dispose()
+  if (nodeOperationRefreshTimer) window.clearInterval(nodeOperationRefreshTimer)
 })
 </script>
 
@@ -1443,6 +1513,7 @@ onBeforeUnmount(() => {
 .device-card__meta { margin: 8px 0 12px; color: var(--text-muted); font-size: 12px; }
 .node-detail-status { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
 .node-drawer-section { padding: 16px 0; border-top: 1px solid var(--line-subtle); }
+.node-operation-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
 .node-drawer-heading, .node-drawer-section-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; color: var(--text-strong); }
 .node-drawer-facts { display: grid; gap: 10px; }
 .node-drawer-facts > div { display: flex; justify-content: space-between; gap: 12px; min-width: 0; }

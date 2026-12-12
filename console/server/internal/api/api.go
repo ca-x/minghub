@@ -70,6 +70,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/tenants/{tid}/nodes/{id}/peer-relay", a.tenant(a.handlePutNodePeerRelay))
 	mux.HandleFunc("POST /api/v1/tenants/{tid}/networks/{id}/nodes", a.tenant(a.handleAttachNode))
 	mux.HandleFunc("DELETE /api/v1/tenants/{tid}/networks/{id}/nodes/{nid}", a.tenant(a.handleRemoveNode))
+	mux.HandleFunc("GET /api/v1/tenants/{tid}/operations/{id}", a.tenant(a.handleGetOperation))
+	mux.HandleFunc("POST /api/v1/tenants/{tid}/nodes/{id}/operations/{operation_id}/retry", a.tenant(a.handleRetryNodeOperation))
 	mux.HandleFunc("GET /api/v1/tenants/{tid}/networks/{id}/subnet-routes", a.tenant(a.handleListSubnetRoutes))
 	mux.HandleFunc("PUT /api/v1/tenants/{tid}/networks/{id}/subnet-routes", a.tenant(a.handlePutSubnetRoutes))
 	mux.HandleFunc("GET /api/v1/tenants/{tid}/networks/{id}/config", a.tenant(a.handleGetNetworkConfig))

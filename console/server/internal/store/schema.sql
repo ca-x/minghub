@@ -132,6 +132,20 @@ CREATE TABLE IF NOT EXISTS nodes (
     UNIQUE (network_id, machine_id)
 );
 
+CREATE TABLE IF NOT EXISTS node_operations (
+    id            TEXT PRIMARY KEY,
+    tenant_id     TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    node_id       TEXT NOT NULL UNIQUE REFERENCES nodes(id) ON DELETE CASCADE,
+    status        TEXT NOT NULL,
+    phase         TEXT NOT NULL,
+    wait_reason   TEXT,
+    next_attempt_at TEXT,
+    last_error    TEXT,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_node_operations_tenant ON node_operations(tenant_id, node_id, status);
+
 CREATE TABLE IF NOT EXISTS node_config_overrides (
     node_id       TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
     tenant_id     TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,

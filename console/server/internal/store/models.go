@@ -117,25 +117,37 @@ type Network struct {
 }
 
 type Node struct {
-	ID                 string  `json:"id"`
-	DisplayName        *string `json:"display_name"`
-	TenantID           string  `json:"tenant_id"`
-	NetworkID          string  `json:"network_id"`
-	DeviceID           string  `json:"device_id"`
-	MachineID          string  `json:"machine_id"`
-	InstanceID         string  `json:"instance_id"`
-	Hostname           string  `json:"hostname"`
-	IPv4Addr           string  `json:"ipv4_addr"`
-	OS                 string  `json:"os"`
-	OSVersion          string  `json:"os_version"`
-	OSDistribution     string  `json:"os_distribution"`
-	Version            string  `json:"version"`
-	Status             string  `json:"status"`
-	LifecycleState     string  `json:"lifecycle_state"`
-	Usage24hBytes      int64   `json:"usage_24h_bytes"`
-	RelayUsage24hBytes int64   `json:"relay_usage_24h_bytes"`
-	CreatedAt          string  `json:"created_at"`
-	UpdatedAt          string  `json:"updated_at"`
+	ID                 string         `json:"id"`
+	DisplayName        *string        `json:"display_name"`
+	TenantID           string         `json:"tenant_id"`
+	NetworkID          string         `json:"network_id"`
+	DeviceID           string         `json:"device_id"`
+	MachineID          string         `json:"machine_id"`
+	InstanceID         string         `json:"instance_id"`
+	Hostname           string         `json:"hostname"`
+	IPv4Addr           string         `json:"ipv4_addr"`
+	OS                 string         `json:"os"`
+	OSVersion          string         `json:"os_version"`
+	OSDistribution     string         `json:"os_distribution"`
+	Version            string         `json:"version"`
+	Status             string         `json:"status"`
+	LifecycleState     string         `json:"lifecycle_state"`
+	Usage24hBytes      int64          `json:"usage_24h_bytes"`
+	RelayUsage24hBytes int64          `json:"relay_usage_24h_bytes"`
+	CreatedAt          string         `json:"created_at"`
+	UpdatedAt          string         `json:"updated_at"`
+	CurrentOperationID *string        `json:"current_operation_id"`
+	NodeOperation      *NodeOperation `json:"node_operation,omitempty"`
+	LastOperationError *string        `json:"last_operation_error"`
+}
+
+type NodeOperation struct {
+	ID            string  `json:"id"`
+	Status        string  `json:"status"`
+	Phase         string  `json:"phase"`
+	WaitReason    *string `json:"wait_reason"`
+	NextAttemptAt *string `json:"next_attempt_at"`
+	LastError     *string `json:"last_error"`
 }
 
 type AuditLog struct {
