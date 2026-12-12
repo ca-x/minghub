@@ -4,6 +4,7 @@ package netcfg
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -81,7 +82,27 @@ func ApplyNodeOverrides(cfg map[string]any, overrides map[string]any, peerRelay 
 				values = append(values, p)
 			}
 		}
-		cfg["listener_urls"] = ListenerURLs(values)
+		settings, _ := overrides["listener_settings"].(map[string]any)
+		if len(settings) == 0 {
+			cfg["listener_urls"] = ListenerURLs(values)
+		} else {
+			listeners := make([]string, 0, len(values))
+			mapped := make([]string, 0, len(values))
+			for _, protocol := range values {
+				setting, _ := settings[protocol].(map[string]any)
+				port, _ := setting["port"].(float64)
+				if port == 0 {
+					listeners = append(listeners, ListenerURLs([]string{protocol})...)
+				} else {
+					listeners = append(listeners, listenerURL(protocol, int(port)))
+				}
+				if address, ok := setting["mapped_address"].(string); ok && address != "" {
+					mapped = append(mapped, address)
+				}
+			}
+			cfg["listener_urls"] = listeners
+			cfg["mapped_listeners"] = mapped
+		}
 	}
 	if hostname, ok := overrides["hostname"].(string); ok && hostname != "" {
 		cfg["hostname"] = hostname
@@ -95,6 +116,13 @@ func ApplyNodeOverrides(cfg map[string]any, overrides map[string]any, peerRelay 
 	if peerRelay != nil {
 		cfg["disable_relay_data"] = !*peerRelay
 	}
+}
+
+func listenerURL(protocol string, port int) string {
+	if protocol == "ws" || protocol == "wss" {
+		return fmt.Sprintf("%s://0.0.0.0:%d/", protocol, port)
+	}
+	return fmt.Sprintf("%s://0.0.0.0:%d", protocol, port)
 }
 
 func ApplyManualRoutes(cfg map[string]any, enabled bool, routes []string) {

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 
 	"github.com/easytier/private-console/server/internal/netcfg"
 	"github.com/easytier/private-console/server/internal/store"
@@ -17,6 +19,7 @@ var nodeConfigKeys = map[string]bool{
 	"magic_dns_enabled": true, "latency_first": true, "userspace_stack": true, "listener_protocols": true,
 	"socks5_enabled": true, "socks5_port": true,
 	"manual_routes_enabled": true, "manual_route_ids": true,
+	"listener_settings": true,
 }
 
 func nodeConfigSettings(c *store.NetworkConfig) map[string]any {
@@ -32,6 +35,7 @@ func nodeConfigSettings(c *store.NetworkConfig) map[string]any {
 		"latency_first": c.LatencyFirst, "userspace_stack": c.UserspaceStack,
 		"listener_protocols": c.ListenerProtocols, "socks5_enabled": false, "socks5_port": 1080,
 		"manual_routes_enabled": false, "manual_route_ids": []string{},
+		"listener_settings": map[string]any{},
 	}
 }
 
@@ -237,6 +241,32 @@ func validateNodeConfigValue(key string, value any) error {
 	case "manual_route_ids":
 		if _, ok := value.([]any); !ok {
 			return &nodeConfigValueError{key}
+		}
+	case "listener_settings":
+		settings, ok := value.(map[string]any)
+		if !ok {
+			return &nodeConfigValueError{key}
+		}
+		allowed := map[string]bool{"tcp": true, "udp": true, "ws": true, "wss": true, "quic": true, "wg": true, "faketcp": true}
+		for protocol, raw := range settings {
+			setting, ok := raw.(map[string]any)
+			if !allowed[protocol] || !ok {
+				return &nodeConfigValueError{key}
+			}
+			port, portOK := setting["port"].(float64)
+			address, addressOK := setting["mapped_address"].(string)
+			if !portOK || port < 0 || port > 65535 || port != float64(int(port)) || !addressOK {
+				return &nodeConfigValueError{key}
+			}
+			if address != "" {
+				parsed, err := url.Parse(address)
+				if err != nil || parsed.Scheme != protocol || parsed.Hostname() == "" || parsed.Port() == "" {
+					return &nodeConfigValueError{key}
+				}
+				if _, err := strconv.Atoi(parsed.Port()); err != nil {
+					return &nodeConfigValueError{key}
+				}
+			}
 		}
 	default:
 		if _, ok := value.(bool); !ok {

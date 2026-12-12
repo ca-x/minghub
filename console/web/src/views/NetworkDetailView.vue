@@ -227,6 +227,10 @@
                 <label>P2P 策略<n-select v-model:value="nodeConfigDraft.p2p_mode" size="small" :options="p2pNodeOptions" @update:value="markNodeConfigDirty" /></label>
                 <label>监听协议<n-select v-model:value="nodeConfigDraft.listener_protocols" size="small" multiple :options="protoOptions" @update:value="markNodeConfigDirty" /></label>
               </div>
+              <div class="node-listener-settings">
+                <div><strong>高级监听设置</strong><div class="muted">设置监听端口及 NAT 公网映射。</div></div>
+                <n-button size="small" @click="openListenerSettings">配置监听器</n-button>
+              </div>
               <div class="node-config-toggles">
                 <label v-for="field in nodeConfigToggles" :key="field.key"><span>{{ field.label }}</span><n-switch v-model:value="nodeConfigDraft[field.key]" size="small" @update:value="markNodeConfigDirty" /></label>
               </div>
@@ -275,6 +279,23 @@
           <n-button @click="showRenameNode = false">取消</n-button>
           <n-button type="primary" :loading="savingNodeName" :disabled="!renameNodeValue.trim()" @click="saveNodeName">保存</n-button>
         </n-space>
+      </template>
+    </n-modal>
+
+    <n-modal v-model:show="showListenerSettings" preset="card" title="高级监听设置" style="width: min(720px, calc(100vw - 24px))">
+      <n-alert type="info" :bordered="false" style="margin-bottom:14px">
+        公网映射需要固定本地监听端口。公网地址与端口需一起填写；未使用端口映射时留空。
+      </n-alert>
+      <div class="listener-settings-list">
+        <div v-for="protocol in nodeConfigDraft.listener_protocols || []" :key="protocol" class="listener-settings-row">
+          <strong>{{ protocol.toUpperCase() }}</strong>
+          <label>本地监听端口<n-input-number v-model:value="nodeConfigDraft.listener_settings[protocol].port" :min="1" :max="65535" :precision="0" size="small" @update:value="markNodeConfigDirty" /></label>
+          <label>公网映射地址<n-input v-model:value="nodeConfigDraft.listener_settings[protocol].mapped_address" :placeholder="`${protocol}://公网地址:端口`" size="small" @update:value="markNodeConfigDirty" /></label>
+        </div>
+        <n-empty v-if="!(nodeConfigDraft.listener_protocols || []).length" description="先选择至少一个监听协议" size="small" />
+      </div>
+      <template #footer>
+        <n-space justify="end"><n-button @click="showListenerSettings = false">关闭</n-button><n-button type="primary" @click="saveNodeConfig">保存并应用</n-button></n-space>
       </template>
     </n-modal>
 
@@ -507,6 +528,7 @@ const selectedNode = ref(null)
 const showRenameNode = ref(false)
 const renameNodeValue = ref('')
 const savingNodeName = ref(false)
+const showListenerSettings = ref(false)
 const nodeConfigLoading = ref(false)
 const nodeConfigLoaded = ref(false)
 const nodeConfigError = ref('')
@@ -706,6 +728,14 @@ watch(nodeTrafficRange, () => loadNodeTraffic())
 
 function markNodeConfigDirty() {
   nodeConfigDirty.value = true
+}
+
+function openListenerSettings() {
+  if (!nodeConfigDraft.listener_settings) nodeConfigDraft.listener_settings = {}
+  for (const protocol of nodeConfigDraft.listener_protocols || []) {
+    if (!nodeConfigDraft.listener_settings[protocol]) nodeConfigDraft.listener_settings[protocol] = { port: 0, mapped_address: '' }
+  }
+  showListenerSettings.value = true
 }
 
 async function loadNodeConfig(node) {
@@ -1428,6 +1458,12 @@ onBeforeUnmount(() => {
 .node-config-toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 20px; }
 .node-config-toggles label { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 40px; border-bottom: 1px solid var(--line-subtle); color: var(--text-strong); font-size: 13px; }
 .node-socks5-port { align-items: end; margin-top: 12px; }
+.node-listener-settings { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 10px; padding: 12px 0; border-top: 1px solid var(--line-subtle); }
+.node-listener-settings > div { display: grid; gap: 4px; }
+.node-listener-settings .muted { font-size: 12px; }
+.listener-settings-list { display: grid; gap: 12px; }
+.listener-settings-row { display: grid; grid-template-columns: 64px minmax(120px, 180px) minmax(0, 1fr); align-items: end; gap: 12px; padding: 12px; border: 1px solid var(--line-subtle); border-radius: 8px; }
+.listener-settings-row label { display: grid; gap: 6px; color: var(--text-muted); font-size: 12px; }
 .node-traffic-chart { width: 100%; height: 190px; margin-top: 10px; }
 .network-summary { position: sticky; top: 12px; padding: 18px; border: 1px solid var(--line-subtle); border-radius: 10px; background: var(--surface-card); }
 .network-summary h2 { margin: 0 0 14px; color: var(--text-strong); font-size: 16px; }
@@ -1453,6 +1489,7 @@ onBeforeUnmount(() => {
   .runtime-dialog { width: calc(100vw - 24px) !important; max-width: calc(100vw - 24px); }
   .runtime-facts { grid-template-columns: minmax(0, 1fr); }
   .node-config-grid, .node-config-toggles { grid-template-columns: minmax(0, 1fr); }
+  .listener-settings-row { grid-template-columns: minmax(0, 1fr); }
   .network-actions { gap: 6px; }
   .network-actions :deep(.n-button) { padding-inline: 10px; }
 }
