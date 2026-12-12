@@ -1,0 +1,7 @@
+node_modules/
+server/cmd/console/webdist/
+data/
+*.db
+*.db-wal
+*.db-shm
+console-bin

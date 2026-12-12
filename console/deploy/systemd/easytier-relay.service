@@ -1,0 +1,21 @@
+[Unit]
+Description=EasyTier Self-hosted Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/easytier/relay.env
+ExecStart=/opt/easytier/easytier-core \
+  --network-name ${RELAY_NETWORK_NAME} \
+  --network-secret ${RELAY_NETWORK_SECRET} \
+  --no-tun true --private-mode false --relay-all-peer-rpc true \
+  --listeners tcp://0.0.0.0:11010 udp://0.0.0.0:11010 \
+  --instance-name relay \
+  --rpc-portal 127.0.0.1:15899
+Restart=always
+RestartSec=3
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=EasyTier Private Console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/opt/easytier-console/console.env
+WorkingDirectory=/opt/easytier-console
+ExecStart=/opt/easytier-console/console-bin
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
