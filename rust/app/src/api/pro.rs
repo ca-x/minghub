@@ -51,6 +51,10 @@ mod tests {
             "https://example.org/%2fconsole",
             "https://example.org//console",
             "https://example.org/<script>",
+            "https://example.org/healthz",
+            "https://example.org/healthz/",
+            "https://example.org/console//",
+            "https://example.org///",
         ] {
             assert!(public_url(input).is_err(), "{input}");
         }
@@ -231,7 +235,7 @@ impl Grants {
 
 fn public_url(value: &str) -> Result<String> {
     let url = url::Url::parse(value)?;
-    let path = url.path().trim_end_matches('/');
+    let path = url.path().strip_suffix('/').unwrap_or(url.path());
     ensure!(
         (url.scheme() == "https"
             || (url.scheme() == "http"
@@ -240,6 +244,7 @@ fn public_url(value: &str) -> Result<String> {
             && url.password().is_none()
             && url.query().is_none()
             && url.fragment().is_none()
+            && path != "/healthz"
             && (path.is_empty()
                 || path
                     .strip_prefix('/')
@@ -251,7 +256,7 @@ fn public_url(value: &str) -> Result<String> {
                                 .bytes()
                                 .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
                     }))
-            && value.trim_end_matches('/')
+            && value.strip_suffix('/').unwrap_or(value)
                 == format!("{}{path}", url.origin().ascii_serialization()),
         "MINGHUB_PUBLIC_URL must be an HTTPS URL (or local HTTP loopback) with an optional plain path and no credentials, query or fragment"
     );

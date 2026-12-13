@@ -140,7 +140,7 @@ HTTP 和 HTTPS 的打开按钮指向来源设备的回环地址，RDP 下载 `.r
 
 使用内置中继和上面的专用 SSH CA，设置 `MINGHUB_PUBLIC_URL` 为控制台的完整 HTTPS 地址（例如 `https://hub.example.org` 或 `https://hub.example.org/console`），反向代理需允许对应路径下 `/api/ssh/stream` 的 WebSocket 升级并保留浏览器的 Origin。网页终端通过中继的虚拟地址 `.1` 访问目标设备，不经过笔记本的本地端口。请在目标机允许该来源。
 
-子路径部署时，设置 `MINGHUB_PUBLIC_URL=https://hub.example.org/console`，将 `/console/` 请求连同前缀原样转发到管理 HTTP 端口，不要在代理中剥离前缀。静态资源、API、设备登录跳转及网页终端共用该路径；`/console` 自动跳转到 `/console/` 并保留查询参数。未设置或使用根地址时保持原有根路径部署。`/healthz` 始终保留用于健康检查。路径段只支持字母、数字、连字符和下划线，不允许凭据、查询参数或片段。浏览器 Origin 校验仍只比较协议、主机与端口，不包含路径。
+子路径部署时，设置 `MINGHUB_PUBLIC_URL=https://hub.example.org/console`，将 `/console/` 请求连同前缀原样转发到管理 HTTP 端口，不要在代理中剥离前缀。静态资源、API、设备登录跳转及网页终端共用该路径；`/console` 自动跳转到 `/console/` 并保留查询参数。未设置或使用根地址时保持原有根路径部署。`/healthz` 始终保留用于健康检查，不可用作控制台前缀。最多允许一个尾斜杠。路径段只支持字母、数字、连字符和下划线，不允许凭据、查询参数或片段。浏览器 Origin 校验仍只比较协议、主机与端口，不包含路径。
 
 请用户在「服务穿透 → 网页终端」复制终端授权标识。管理员从目标主机的可信渠道核对 Ed25519 主机密钥的 SHA256 指纹。将以下 `web` 对象加入对应的 `grants.json` 授权项，替换标识、指纹及端口。只使用网页时可以省略 `public_key`，避免开放独立的本地证书下载。改名、修改密码或重建账号后需重新登记授权标识。
 
