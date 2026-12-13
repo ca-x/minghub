@@ -177,6 +177,10 @@ Administrators can set a domain or IPv4 address in **Relay checks**. It defaults
 
 ## Members and backups
 
+- **Members → Workspace name**: admins and workspace owners can change the header for everyone in the workspace without changing its ID. Leave blank to restore the default.
+- **Expand a device → Edit device note**: add a searchable note even when a device is offline. Notes belong to the current network and never change the hostname or DNS. Save an empty note to clear it.
+- **Profile → Mask addresses**: off by default. Hide relay and enrollment addresses in this browser. The eye reveals one address for 30 seconds or until you switch tabs. Clipboard contents, QR codes and exports still contain the original data.
+
 Select your username in the header to edit your display name, username or password. Leave the display name blank to show your username. Changing the username ends all sessions. Sign in again with the new username.
 
 Member accounts are created directly, without email invitations. Viewers can inspect device status. Operators can approve devices, retrieve enrollment keys and edit policies. Administrators can create isolated workspaces. Changing a password ends every session for that account. Filter the audit log by account and event keyword and export the current page of up to 50 records as JSON.

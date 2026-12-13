@@ -342,6 +342,28 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         );
     }
     headers.insert("authorization", "Bearer admin".parse()?);
+    let label = |name: &str| Json(Change::WorkspaceName { name: name.into() });
+    let _ = change(state.clone(), headers.clone(), label("  家庭网络  "))
+        .await
+        .unwrap();
+    for (user, expected) in [("guest", json!("家庭网络")), ("other", Value::Null)] {
+        let mut member = headers.clone();
+        member.insert("authorization", format!("Bearer {user}").parse()?);
+        assert_eq!(
+            overview(state.clone(), member.clone()).await.unwrap().0["workspaceName"],
+            expected
+        );
+        if user == "guest" {
+            assert_eq!(
+                change(state.clone(), member, label("")).await.unwrap_err(),
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+    let _ = change(state.clone(), headers.clone(), label(""))
+        .await
+        .unwrap();
+    assert!(overview(state.clone(), headers.clone()).await.unwrap().0["workspaceName"].is_null());
     let create = Change::Create {
         shared: false,
         name: "test".into(),
@@ -367,7 +389,41 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         ..Default::default()
     };
     let (_, first) = store::heartbeat(&db, &heartbeat).await?;
+    let set_note = |note: &str| {
+        Json(Change::SetDeviceNote {
+            id: first.id.clone(),
+            note: note.into(),
+        })
+    };
+    for (user, expected) in [
+        ("guest", StatusCode::FORBIDDEN),
+        ("other", StatusCode::NOT_FOUND),
+    ] {
+        let mut denied = headers.clone();
+        denied.insert("authorization", format!("Bearer {user}").parse()?);
+        assert_eq!(
+            change(state.clone(), denied, set_note("test"))
+                .await
+                .unwrap_err(),
+            expected
+        );
+    }
+    assert_eq!(
+        change(state.clone(), headers.clone(), set_note(&"a".repeat(49)))
+            .await
+            .unwrap_err(),
+        StatusCode::BAD_REQUEST
+    );
+    let _ = change(state.clone(), headers.clone(), set_note("  客厅电脑  "))
+        .await
+        .unwrap();
     let (_, again) = store::heartbeat(&db, &heartbeat).await?;
+    assert_eq!(again.note.as_deref(), Some("客厅电脑"));
+    assert_eq!(again.hostname, first.hostname);
+    let _ = change(state.clone(), headers.clone(), set_note(""))
+        .await
+        .unwrap();
+    assert!(store::heartbeat(&db, &heartbeat).await?.1.note.is_none());
     assert_eq!(first.id, again.id);
     assert_eq!(first.ip, again.ip);
     let assign = |suffix, revision| Change::Assign {

@@ -1,7 +1,7 @@
 import { t, Preferences, brand } from './locale'
 import { About, NetworkOption, RelayCheck, type License } from './Settings'
 import {
-  ActivityIcon, AuditIcon, CheckIcon, CopyIcon, FileClockIcon, InfoIcon, KeyIcon,
+  ActivityIcon, AuditIcon, CheckIcon, CopyIcon, EditIcon, FileClockIcon, InfoIcon, KeyIcon,
   LoginIcon, LogoutIcon, PlusIcon, RadioTowerIcon, RefreshIcon, RouterIcon, SaveIcon,
   TrashIcon, UserCircleIcon, UserMinusIcon, UserPlusIcon, UsersIcon, UserXIcon,
 } from 'naive-icons'
@@ -19,6 +19,7 @@ import { Sessions, type Session } from './Sessions'
 import { QRCodeCanvas } from 'qrcode.react'
 import { QrCodeIcon } from 'naive-icons'
 import { AuditLog, WireGuard, PolicyDiff } from './NetworkTools'
+import { Address, AddressEditor, AddressPreference, AddressPrivacy } from './Address'
 
 type Network = {
   id: number
@@ -35,6 +36,7 @@ type Device = {
   id: string
   network: number
   hostname: string
+  note: string | null
   os: string
   version: string
   machine: string
@@ -46,6 +48,7 @@ type Device = {
 }
 type User = { name: string; nickname: string | null; role: string; workspace: string }
 export type Overview = {
+  workspaceName: string | null
   tier: number
   tunnels: Tunnel[]
   sshCa: boolean
@@ -639,7 +642,7 @@ function App() {
       (filter === 'failed' && node.failed)
     return (
       matches &&
-      [node.hostname, node.os, node.ip, node.machine, node.version].some((value) =>
+      [node.note ?? '', node.hostname, node.os, node.ip, node.machine, node.version].some((value) =>
         value.toLowerCase().includes(query.trim().toLowerCase()),
       )
     )
@@ -688,7 +691,7 @@ function App() {
           <img width="58" height="58" src={logo} alt="" />
           <div>
             <h1>{brand}</h1>
-            <small>{data.user.workspace === 'default' ? t('默认工作区') : data.user.workspace} · EasyTier</small>
+            <small>{data.workspaceName || (data.user.workspace === 'default' ? t('默认工作区') : data.user.workspace)} · EasyTier</small>
           </div>
         </div>
         <div className="row">
@@ -828,9 +831,9 @@ function App() {
                       <Input name="peer" required placeholder="tcp://relay.example.com:11010" />
                       <small>{t('支持 wg:// 等 EasyTier 节点地址。原生 WireGuard 客户端请使用内置中继。')}</small>
                     </label>
-                  ) : mode === 'shared' ? <p>{data.host} · {t('多个网络共用一组 TCP 和 UDP 端口，各自使用独立密钥。')}</p> : (
+                  ) : mode === 'shared' ? <p><Address>{data.host}</Address> · {t('多个网络共用一组 TCP 和 UDP 端口，各自使用独立密钥。')}</p> : (
                     <p>
-                      {t('将在')} {data.host} {t('启动独立中继，请在创建后查看需映射的端口。')}
+                      {t('将在')} <Address>{data.host}</Address> {t('启动独立中继，请在创建后查看需映射的端口。')}
                     </p>
                   )}
                   {settings(noTun, relayOnly, setNoTun, setRelayOnly)}
@@ -850,9 +853,7 @@ function App() {
                     <div className="row"><h2>{net.name}</h2><Tag color="app-teal">{net.subnet}.0/24</Tag></div>
                     <strong>{t('在线')} {devices.filter(node => online(data,node)).length} / {devices.length}</strong>
                   </div>
-                  <div>
-                    {net.embedded ? net.shared ? t('共享中继') : t('独立中继') : t('外部中继')} · {net.peer}
-                  </div>
+                  <div>{net.embedded ? net.shared ? t('共享中继') : t('独立中继') : t('外部中继')} · <Address>{net.peer}</Address></div>
                   {editable && (
                     <>
                       <div className="row">
@@ -879,7 +880,7 @@ function App() {
                       {key && (
                         <div className="stack">
                           <strong>{t('官方 GUI · 配置服务器地址')}</strong>
-                          <div className="address">{endpoint}</div>
+                          <div className="address"><Address>{endpoint}</Address></div>
                           <AccessCode key={net.id} endpoint={endpoint} />
                           <div className="row">
                             <Button icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制地址')}</Button>
@@ -1003,7 +1004,7 @@ function App() {
                   <Input
                     type="search"
                     aria-label={t('搜索设备')}
-                    placeholder={t('搜索主机名、虚拟 IP、系统、版本或机器 ID')}
+                    placeholder={t('搜索备注、主机名、虚拟 IP、系统、版本或机器 ID')}
                     value={query}
                     onChange={(event) => search(event.target.value)}
                   />
@@ -1027,7 +1028,7 @@ function App() {
                       if (event.currentTarget.open) visit(previous => previous.has(node.id) ? previous : new Set(previous).add(node.id))
                     }}>
                       <summary><span className="device-summary">
-                        <span><strong>{node.hostname || t('未命名设备')}</strong><small>{node.ip} · {node.os}</small></span>
+                        <span><strong>{node.hostname || t('未命名设备')}</strong>{node.note && <span className="device-note">{node.note}</span>}<small>{node.ip} · {node.os}</small></span>
                         <span className="row">
                         {node.status !== 'approved' || node.failed ? <Tag color="app-orange">{node.status === 'pending' ? t('待审批') : node.status === 'paused' ? t('授权额度不足，已暂停') : node.status === 'revoked' ? t('已撤销') : t('启动失败')}</Tag> : null}
                         <Tag color={online(data, node) ? 'app-green' : 'default'}>
@@ -1036,6 +1037,24 @@ function App() {
                         </span>
                       </span></summary>
                       <div className="snapshot stack">
+                      {editable && <details>
+                        <summary><EditIcon /> {t('更新设备备注')}</summary>
+                        <form className="stack" key={node.note} onSubmit={event => {
+                          event.preventDefault()
+                          const form = event.currentTarget
+                          const note = String(new FormData(form).get('note')).trim()
+                          run(async () => {
+                            await request('change', { action: 'set_device_note', id: node.id, note })
+                            form.closest('details')?.removeAttribute('open')
+                            setData(await request('overview'))
+                            notify(t('设备备注已更新'))
+                          })
+                        }}>
+                          <label>{t('设备备注')}<Input name="note" maxLength={48} defaultValue={node.note ?? ''} autoComplete="off" /></label>
+                          <small>{t('此网络的成员可见，留空可清除备注。')}</small>
+                          <Button icon={<SaveIcon />} htmlType="submit" disabled={busy}>{t('保存备注')}</Button>
+                        </form>
+                      </details>}
                       {dnsName(data, net, node) && <div className="row spread"><span>{t('预期域名')} · {dnsName(data,net,node)}</span>
                         <Button icon={<CopyIcon />} onClick={() => copy(dnsName(data,net,node))}>{t('复制域名')}</Button></div>}
                       <small>
@@ -1178,7 +1197,7 @@ function App() {
           {data.networks.map((item) => (
             <article key={item.id}>
               <strong>
-                {item.name} · {item.peer}
+                {item.name} · <Address>{item.peer}</Address>
               </strong>
               {item.embedded ? (
                 <div>
@@ -1203,7 +1222,8 @@ function App() {
         <Card>
           <h2>{t('中继自检')}</h2>
           {data.user.role === 'admin' ? (
-            <form className="relay-address" key={data.host} onSubmit={event => saveRelayHost(String(form(event).host).trim())}>
+            <AddressEditor key={data.host} host={data.host}>
+            <form className="relay-address" onSubmit={event => saveRelayHost(String(form(event).host).trim())}>
               <label htmlFor="relay-host">{t('中继域名或 IPv4 地址')}</label>
               <Input id="relay-host" name="host" required maxLength={253} defaultValue={data.host ?? ''}
                 placeholder="relay.example.org" aria-describedby="relay-help" autoCapitalize="none" spellCheck={false} />
@@ -1215,10 +1235,11 @@ function App() {
                     {t('恢复安装默认值')}
                   </Button>
                 )}
-                {data.defaultHost && <small>{t('安装默认值：')}{data.defaultHost}</small>}
+                {data.defaultHost && <small>{t('安装默认值：')}<Address>{data.defaultHost}</Address></small>}
               </div>
             </form>
-          ) : data.host ? <p>{t('中继域名或 IPv4 地址')} · {data.host}</p> : <p>{t('请让管理员设置中继地址。')}</p>}
+            </AddressEditor>
+          ) : data.host ? <p>{t('中继域名或 IPv4 地址')} · <Address>{data.host}</Address></p> : <p>{t('请让管理员设置中继地址。')}</p>}
           {!data.host ? null : !data.networks.some(item => item.embedded) ? (
             <div className="row">
               <p>{t('当前工作区还没有内置中继。创建网络后即可检查监听端口和连接。')}</p>
@@ -1267,6 +1288,7 @@ function App() {
             <small>{t('更改账号后，所有会话将退出。请用新账号重新登录。')}</small>
             <Button type="primary" icon={<SaveIcon />} htmlType="submit" loading={busy}>{t('保存资料')}</Button>
           </form>
+          <AddressPreference />
           <details>
             <summary>{t('修改我的密码')}</summary>
             <form
@@ -1306,6 +1328,21 @@ function App() {
             <h2>{t('工作区成员')} · {data.members.length}</h2>
             {canInvite && <Button icon={<UserPlusIcon />} type="primary" onClick={() => invite.current?.showModal()}>{t('添加成员')}</Button>}
           </div>
+          {canInvite && <details>
+            <summary><EditIcon /> {t('工作区名称')}</summary>
+            <form key={data.workspaceName} onSubmit={event => {
+              const name = String(form(event).name).trim()
+              run(async () => {
+                await request('change', { action: 'workspace_name', name })
+                setData(await request('overview'))
+                notify(t('工作区名称已更新'))
+              })
+            }}>
+              <label>{t('显示名称')}<Input name="name" maxLength={32} defaultValue={data.workspaceName ?? ''} placeholder={data.user.workspace === 'default' ? t('默认工作区') : data.user.workspace} /></label>
+              <small>{t('所有成员可见，留空恢复默认名称。')}</small>
+              <Button icon={<SaveIcon />} htmlType="submit" disabled={busy}>{t('保存名称')}</Button>
+            </form>
+          </details>}
           <ul className="members">
           {data.members.map((member) => (
             <li key={member.name}>
@@ -1395,4 +1432,4 @@ function App() {
   )
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(<AddressPrivacy><App /></AddressPrivacy>)

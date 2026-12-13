@@ -3,6 +3,7 @@ import { Button, Card, Input, Tag, Title } from 'animal-island-ui'
 import { DownloadIcon, PlusIcon, QrCodeIcon, RefreshIcon, SearchIcon, TrashIcon } from 'naive-icons'
 import { QRCodeCanvas } from 'qrcode.react'
 import { auditEvent, t } from './locale'
+import { Address } from './Address'
 import type { Overview } from './main'
 
 export function download(name: string, text: string) {
@@ -53,7 +54,7 @@ export function WireGuard({ network, host, request }: { network: number; host: s
     </div>
     <p>{t('每个客户端占用一个设备名额。请将独立的 UDP 端口转发到鸣枢，撤销最后一个客户端后关闭监听。')}</p>
     {error && <strong role="alert">{error}</strong>}
-    {gateway?.port && <div className="row"><Tag color={gateway.active ? 'app-green' : 'app-orange'}>{gateway.active ? t('监听中') : t('未监听')}</Tag>UDP · {host}:{gateway.port}</div>}
+    {gateway?.port && <div className="row"><Tag color={gateway.active ? 'app-green' : 'app-orange'}>{gateway.active ? t('监听中') : t('未监听')}</Tag>UDP · <Address>{`${host}:${gateway.port}`}</Address></div>}
     {adding && gateway && <form className="snapshot" onSubmit={event => {
       event.preventDefault()
       const fields = new FormData(event.currentTarget)
@@ -119,7 +120,8 @@ export function AuditLog({ request }: { request: Request }) {
     </form>
     {error && <strong role="alert">{error}</strong>}
     {!busy && !page.rows.length && <p>{t('没有匹配的记录')}</p>}
-    {page.rows.map(entry => <article key={entry.id} className="row spread"><strong>{entry.actor} · {auditEvent(entry.event)}</strong>
+    {page.rows.map(entry => <article key={entry.id} className="row spread"><strong>{entry.actor} · {entry.event.startsWith('更新中继地址：')
+      ? <>{auditEvent('更新中继地址')} · <Address>{entry.event.slice('更新中继地址：'.length)}</Address></> : auditEvent(entry.event)}</strong>
       <small>{new Date(entry.time * 1000).toLocaleString(document.documentElement.lang)}</small></article>)}
     <div className="row spread"><Button disabled={!cursors.length || busy} onClick={() => load(cursors.slice(0, -1))}>{t('上一页')}</Button>
       {cursors.length + 1}<Button disabled={!page.more || busy} onClick={() => load([...cursors, page.rows[page.rows.length - 1].id])}>{t('下一页')}</Button></div>

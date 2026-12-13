@@ -181,6 +181,9 @@ html {
   font-variant-numeric: tabular-nums;
 }
 .device-summary small { display: block; font-weight: 500; }
+.device-note { margin-inline-start: .6em; font-size: .9em; font-weight: 500; overflow-wrap: anywhere; }
+.masked-address { overflow-wrap: anywhere; }
+.masked-address button { vertical-align: middle; }
 .device-summary > span { min-width: 0; }
 .device-summary .row { justify-content: end; gap: 6px; }
 .device-item[open] > summary { margin-bottom: 10px; }

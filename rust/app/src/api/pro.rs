@@ -666,6 +666,7 @@ async fn attach(
             network: Set(id),
             machine: Set(row.machine),
             hostname: Set(row.hostname),
+            note: Set(None),
             os: Set(row.os),
             version: Set(row.version),
             ip: Set(ip),

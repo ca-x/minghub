@@ -40,6 +40,8 @@ const actions: Record<string, string> = {
   删除网络: 'Deleted network',
   分配地址: 'Assigned IP',
   批准设备: 'Approved device',
+  更新设备备注: 'Updated device note',
+  更新工作区名称: 'Updated workspace name',
   撤销设备: 'Revoked device',
   更新策略: 'Updated policy',
   更新配置: 'Updated configuration',

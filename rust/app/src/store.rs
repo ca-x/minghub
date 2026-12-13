@@ -28,6 +28,21 @@ pub mod account {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod workspace_label {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, DeriveEntityModel, Debug, PartialEq)]
+    #[sea_orm(table_name = "workspace_labels")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub workspace: String,
+        pub name: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod relay_address {
     use sea_orm::entity::prelude::*;
 
@@ -131,6 +146,7 @@ pub mod device {
         pub network: i32,
         pub machine: String,
         pub hostname: String,
+        pub note: Option<String>,
         pub version: String,
         pub os: String,
         pub ip: String,
@@ -294,6 +310,7 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         schema.create_table_from_entity(portal::Entity),
         schema.create_table_from_entity(wg_client::Entity),
         schema.create_table_from_entity(relay_address::Entity),
+        schema.create_table_from_entity(workspace_label::Entity),
         schema.create_table_from_entity(account::Entity),
         schema.create_table_from_entity(device::Entity),
         schema.create_table_from_entity(audit::Entity),
@@ -306,6 +323,17 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         schema.create_table_from_entity(membership::Entity),
     ] {
         tx.execute(table.if_not_exists()).await?;
+    }
+    if tx
+        .query_one_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            "SELECT name FROM pragma_table_info('devices') WHERE name='note'",
+        ))
+        .await?
+        .is_none()
+    {
+        tx.execute_unprepared("ALTER TABLE devices ADD COLUMN note TEXT")
+            .await?;
     }
     if tx
         .query_one_raw(sea_orm::Statement::from_string(

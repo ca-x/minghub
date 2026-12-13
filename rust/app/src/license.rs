@@ -245,6 +245,7 @@ mod tests {
                 network: Set(index / 51),
                 machine: Set(format!("machine-{:02}", index % 51)),
                 hostname: Set(String::new()),
+                note: Set(None),
                 version: Set(String::new()),
                 os: Set(String::new()),
                 ip: Set(format!("10.77.1.{}", index + 2)),

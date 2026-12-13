@@ -315,6 +315,11 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
             .await
             .map_err(internal)?
     };
+    let workspace_name = store::workspace_label::Entity::find_by_id(workspace.clone())
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .map(|row| row.name);
     let members = account::Entity::find()
         .filter(account::Column::Workspace.eq(workspace))
         .all(&hub.db)
@@ -369,7 +374,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .filter(|_| user.role != "viewer")
         .and_then(|_| terminal::subject(&user));
     Ok(Json(
-        json!({"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -510,6 +515,13 @@ async fn access(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<i3
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Change {
+    WorkspaceName {
+        name: String,
+    },
+    SetDeviceNote {
+        id: String,
+        note: String,
+    },
     ServiceTunnel(services::Input),
     DeleteTunnel {
         id: i32,
@@ -767,6 +779,50 @@ async fn change(
                 .map_err(internal)?;
             retired = Some(net.clone());
             format!("删除网络：{}", net.name)
+        }
+        Change::WorkspaceName { name } => {
+            if !matches!(actor.role.as_str(), "admin" | "owner") {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            let name = name.trim();
+            if name.chars().count() > 32 || name.chars().any(char::is_control) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            store::workspace_label::Entity::delete_by_id(workspace.clone())
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
+            if !name.is_empty() {
+                store::workspace_label::ActiveModel {
+                    workspace: Set(workspace.clone()),
+                    name: Set(name.to_owned()),
+                }
+                .insert(&tx)
+                .await
+                .map_err(internal)?;
+            }
+            "更新工作区名称".to_owned()
+        }
+        Change::SetDeviceNote { id, note } => {
+            let note = note.trim();
+            if note.chars().count() > 48 || note.chars().any(char::is_control) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let node = device::Entity::find_by_id(id)
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            network::Entity::find_by_id(node.network)
+                .filter(network::Column::Workspace.eq(workspace))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            let mut row = node.into_active_model();
+            row.note = Set((!note.is_empty()).then(|| note.to_owned()));
+            let updated = row.update(&tx).await.map_err(internal)?;
+            format!("更新设备备注：{} ({})", updated.hostname, updated.ip)
         }
         Change::Assign { id, ip, revision } => {
             let node = device::Entity::find_by_id(id.clone())

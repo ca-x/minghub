@@ -5,6 +5,7 @@ import {
   FileLockIcon, InfoIcon, LeafIcon, ShieldCheckIcon, UploadIcon,
 } from 'naive-icons'
 import { brand, t } from './locale'
+import { Address } from './Address'
 import logo from '../../logo.png'
 
 export function NetworkOption({ label, help, value, toggle }: {
@@ -118,7 +119,7 @@ export function RelayCheck({ name, peer, host, control, check }: {
   ] : []
   return <article>
     <div className="row spread">
-      <div><h3>{name}</h3><small>{host}:{address.port}</small></div>
+      <div><h3>{name}</h3><small><Address>{`${host}:${address.port}`}</Address></small></div>
       <Button type="primary" icon={<ActivityIcon />} loading={busy} disabled={busy} onClick={async () => {
         setBusy(true); report(''); show(undefined)
         try { show(await check()) }
@@ -126,7 +127,7 @@ export function RelayCheck({ name, peer, host, control, check }: {
         finally { setBusy(false) }
       }}>{result ? t('重新检查') : t('开始检查')}</Button>
     </div>
-    {address.hostname !== host.toLowerCase() && <p>{t('中继地址与当前主机不一致，请核对网络配置。')} {peer}</p>}
+    {address.hostname !== host.toLowerCase() && <p>{t('中继地址与当前主机不一致，请核对网络配置。')} <Address>{peer}</Address></p>}
     <details>
       <summary>{t('懒猫微服如何转发端口？')}</summary>
       <p>{t('打开「局域网端口转发工具」，入口选微服物理网卡，目标选鸣枢，启用以下三项：')}</p>
@@ -135,7 +136,7 @@ export function RelayCheck({ name, peer, host, control, check }: {
     </details>
     <div aria-live="polite" aria-busy={busy}>
       {error || (result && <>
-        <p>{result.ip ? `IPv4 · ${result.ip}` : t('域名未解析到 IPv4，请检查 A 记录和服务器 DNS。')}</p>
+        <p>{result.ip ? <>IPv4 · <Address>{result.ip}</Address></> : t('域名未解析到 IPv4，请检查 A 记录和服务器 DNS。')}</p>
         {rows.map(([label, port, passed]) => <div key={label + port} className="probe">
           <span>{label}</span><strong>{port}</strong>
           <span>{passed === undefined ? t('未检测') : passed ? <><CheckCircleIcon color="currentColor" /> {t('通过')}</> : <><AlertCircleIcon color="currentColor" /> {t('未通过')}</>}</span>
