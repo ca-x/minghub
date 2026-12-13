@@ -33,6 +33,57 @@ pub(super) fn valid_host(host: &str) -> bool {
         && matches!(url::Host::parse(host), Ok(url::Host::Domain(_)))
 }
 
+pub(super) async fn check_device_hostname(
+    tx: &sea_orm::DatabaseTransaction,
+    node: &device::Model,
+    hostname: Option<&str>,
+) -> Result<(), StatusCode> {
+    let policies = policy::Entity::find()
+        .filter(policy::Column::Network.eq(node.network))
+        .all(tx)
+        .await
+        .map_err(internal)?;
+    let mut overrides = HashMap::new();
+    for row in policies {
+        let fields: Value = serde_json::from_str(&row.body).map_err(internal)?;
+        if let Some(name) = fields["hostname"].as_str() {
+            overrides.insert(row.target, name.to_owned());
+        }
+    }
+    if let Some(label) = hostname
+        && (!(1..=32).contains(&label.len())
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let inherited = overrides.get(&node.network.to_string()).map(String::as_str);
+    let desired = hostname.or(inherited).unwrap_or(&node.hostname);
+    let peers = device::Entity::find()
+        .filter(device::Column::Network.eq(node.network))
+        .filter(device::Column::Status.eq("approved"))
+        .filter(device::Column::Id.ne(&node.id))
+        .all(tx)
+        .await
+        .map_err(internal)?;
+    if !desired.is_empty()
+        && peers.iter().any(|peer| {
+            let name = overrides
+                .get(&peer.id)
+                .map(String::as_str)
+                .or(inherited)
+                .unwrap_or(&peer.hostname);
+            name.eq_ignore_ascii_case(desired)
+        })
+    {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok(())
+}
+
 impl Hub {
     pub(super) async fn relay_host(
         &self,

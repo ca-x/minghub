@@ -289,6 +289,19 @@ function Policy({
   const exits = Array.isArray(fields?.exit_nodes) ? fields.exit_nodes : []
   const [lan, setLan] = useState('')
   const advertised = Array.isArray(fields?.proxy_cidrs) ? fields.proxy_cidrs.map(String) : []
+  const inherited = node ? JSON.parse(data.policies.find(row => row.target === String(net.id))?.body ?? '{}') : undefined
+  function hostnameError(fields: { hostname?: unknown } | null) {
+    if (!node || !fields || !draft || data.tier < 2 || fields.hostname === JSON.parse(original).hostname) return ''
+    if (fields.hostname !== undefined && (typeof fields.hostname !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/i.test(fields.hostname))) {
+      return t('主机名限 1 至 32 个英文字母、数字或短横线，不能以短横线开头或结尾。')
+    }
+    const desired = fields.hostname ?? inherited.hostname ?? node.hostname
+    const names = new Map(data.policies.map(row => [row.target, JSON.parse(row.body).hostname]))
+    const conflict = data.devices.some(peer => peer.network === net.id && peer.id !== node.id && peer.status === 'approved' &&
+      String(names.get(peer.id) ?? inherited.hostname ?? peer.hostname).toLowerCase() === String(desired).toLowerCase())
+    return desired && conflict ? t('此网络已有设备使用该主机名，请换一个。') : ''
+  }
+  const hostError = hostnameError(fields)
   return (
     <details>
       <summary>
@@ -379,7 +392,7 @@ function Policy({
           </label>
         ) : fields && (
           <PolicyEditor fields={fields} subnet={net.subnet} tier={data.tier} relayOnly={net.disable_p2p}
-            inherited={node ? JSON.parse(data.policies.find(row => row.target === String(net.id))?.body ?? '{}') : undefined}
+            inherited={inherited} deviceHost={node?.hostname} hostError={hostError}
             update={preset} />
         )}
         <div className="row spread">
@@ -391,6 +404,7 @@ function Policy({
           {draft && <small>{t('草稿未保存')}</small>}
         </div>
         {warning && <strong role="alert">{warning}</strong>}
+        {hostError && (advanced || !(fields?.enable_magic_dns ?? inherited?.enable_magic_dns)) && <strong role="alert">{hostError}</strong>}
         {draft && draft.revision !== net.revision && (
           <small>
             {t('服务器已更新至版本')} {net.revision}
@@ -401,7 +415,7 @@ function Policy({
           <Button
             icon={<SaveIcon />}
             type="primary"
-            disabled={busy || !draft || draft.revision !== net.revision}
+            disabled={busy || !draft || !!hostError || draft.revision !== net.revision}
             onClick={submit}
           >
             {t('保存策略')}

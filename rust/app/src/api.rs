@@ -938,18 +938,20 @@ async fn change(
             let config = crate::policy::validate(&fields).map_err(|_| StatusCode::BAD_REQUEST)?;
             crate::policy::validate_gateway(&config, &net.subnet, device.is_some())
                 .map_err(|_| StatusCode::BAD_REQUEST)?;
-            let target = match device {
-                Some(node) => {
+            let member = match device {
+                Some(node) => Some(
                     device::Entity::find_by_id(node)
                         .filter(device::Column::Network.eq(id))
                         .one(&tx)
                         .await
                         .map_err(internal)?
-                        .ok_or(StatusCode::NOT_FOUND)?
-                        .id
-                }
-                None => id.to_string(),
+                        .ok_or(StatusCode::NOT_FOUND)?,
+                ),
+                None => None,
             };
+            let target = member
+                .as_ref()
+                .map_or_else(|| id.to_string(), |node| node.id.clone());
             services::check_policy(&tx, id, &target, &config.port_forwards).await?;
             for ip in &config.exit_nodes {
                 let provider = device::Entity::find()
@@ -976,8 +978,18 @@ async fn change(
                 .await
                 .map_err(internal)?;
             let mut fields = fields;
-            if let Some(entry) = &previous {
-                let prior: Value = serde_json::from_str(&entry.body).map_err(internal)?;
+            let prior = previous
+                .as_ref()
+                .map(|entry| serde_json::from_str::<Value>(&entry.body))
+                .transpose()
+                .map_err(internal)?;
+            if let Some(node) = member.as_ref()
+                && prior.as_ref().and_then(|body| body["hostname"].as_str())
+                    != config.hostname.as_deref()
+            {
+                settings::check_device_hostname(&tx, node, config.hostname.as_deref()).await?;
+            }
+            if let Some(prior) = prior {
                 for (key, minimum) in [("enable_magic_dns", 2), ("dns", 3)] {
                     if tier < minimum
                         && let Some(value) = prior.get(key)

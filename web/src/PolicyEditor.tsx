@@ -7,6 +7,7 @@ type Forward = { proto: string; bind_ip: string; bind_port: number; dst_ip: stri
 type Rule = { name: string; enabled: boolean; priority: number; protocol: number; ports?: string[]; source_ips?: string[]; action: number }
 type Chain = { name: string; chain_type: number; enabled: boolean; default_action: number; rules?: Rule[] }
 type Policy = {
+  hostname?: string
   enable_magic_dns?: boolean
   dns?: { domain?: string }
   lazy_p2p?: boolean
@@ -47,13 +48,17 @@ const directions = [t('入站'), t('出站'), t('子网转发')]
 const actions = [t('允许'), t('拒绝')]
 const titles = { route: t('手动路由'), forward: t('端口转发'), rule: t('访问控制') }
 
-export function PolicyEditor({ fields, inherited, subnet, update, tier, relayOnly }: {
+export function PolicyEditor({ fields, inherited, subnet, update, tier, relayOnly, deviceHost, hostError }: {
+  deviceHost?: string; hostError?: string
   tier: number; relayOnly: boolean
   fields: Policy; inherited?: Policy; subnet: string; update: (value: Policy) => void
 }) {
   const [selection, select] = useState<Selection>()
   const [direction, setDirection] = useState(1)
   const current = { ...inherited, ...fields }
+  const suffix = tier === 3 && typeof current.dns?.domain === 'string' ? current.dns.domain.replace(/\.$/, '') || 'et.net' : 'et.net'
+  const fallback = inherited?.hostname || deviceHost || ''
+  const hostname = typeof fields.hostname === 'string' ? fields.hostname : ''
   const acl = current.acl
   const chains = acl?.acl_v1?.chains ?? []
   const forwards = current.port_forwards ?? []
@@ -103,8 +108,18 @@ export function PolicyEditor({ fields, inherited, subnet, update, tier, relayOnl
       {current.enable_magic_dns && <>
         {tier === 3 && !inherited ? <label>{t('域名后缀')}<Input placeholder="et.net" value={current.dns?.domain ?? ''} maxLength={253}
           onChange={event => update({ dns: { ...current.dns, domain: event.target.value.trim().toLowerCase() || undefined } })} /></label>
-          : <strong>{t('域名后缀')} · {tier === 3 ? current.dns?.domain || 'et.net' : 'et.net'}</strong>}
-        <small>{t('示例域名')} · nas.{tier === 3 ? current.dns?.domain || 'et.net' : 'et.net'} · {t('需客户端支持系统 DNS 接管。')}</small>
+          : <strong>{t('域名后缀')} · {suffix}</strong>}
+        {inherited ? <>
+          <label>{t('Magic DNS 主机名')}
+            <Input value={hostname} placeholder={fallback || 'nas'} maxLength={32} autoComplete="off" autoCapitalize="none" spellCheck={false}
+              aria-invalid={!!hostError} onChange={event => update({ hostname: event.target.value.trim().toLowerCase() || undefined })} />
+          </label>
+          <small>{t('只填前缀，留空恢复默认。不会修改系统主机名或设备备注。')}</small>
+          {hostError ? <strong role="alert">{hostError}</strong> : (hostname || fallback) &&
+            <div aria-live="polite">{t('预期域名')} · <strong>{hostname || fallback}.{suffix}</strong></div>}
+          {fields.hostname !== undefined && <Button size="small" onClick={() => update({ hostname: undefined })}>{t('恢复默认主机名')}</Button>}
+        </> : <small>{t('示例域名')} · nas.{suffix}</small>}
+        <small>{t('需客户端支持系统 DNS 接管。')}</small>
       </>}
     </section>}
     <details className="snapshot"><summary>{t('直连与选路')}</summary><div className="stack">

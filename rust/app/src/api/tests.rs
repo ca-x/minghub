@@ -385,6 +385,7 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
     assert!(summary["user"].get("password").is_none());
     let heartbeat = HeartbeatRequest {
         machine_id: Some(Uuid::new_v4().into()),
+        hostname: "aa".into(),
         user_token: token.into(),
         ..Default::default()
     };
@@ -535,18 +536,42 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
     )
     .await
     .unwrap();
+    assert_eq!(
+        change(
+            state.clone(),
+            headers.clone(),
+            gateway(&second.id, 14, json!({"hostname":"AA"}))
+        )
+        .await
+        .unwrap_err(),
+        StatusCode::CONFLICT
+    );
     let _ = change(
         state.clone(),
         headers.clone(),
         gateway(
             &first.id,
             14,
-            json!({"enable_exit_node":true,"proxy_cidrs":["192.168.20.0/24"]}),
+            json!({"hostname":"cc","enable_exit_node":true,"proxy_cidrs":["192.168.20.0/24"]}),
         ),
     )
     .await
     .unwrap();
+    assert_eq!(
+        change(
+            state.clone(),
+            headers.clone(),
+            gateway(&second.id, 15, json!({"hostname":"CC"}))
+        )
+        .await
+        .unwrap_err(),
+        StatusCode::CONFLICT
+    );
     for invalid in [
+        json!({"hostname":"cc.home.arpa"}),
+        json!({"hostname":"-nas"}),
+        json!({"hostname":"nas-"}),
+        json!({"hostname":"a".repeat(33)}),
         json!({"exit_nodes":["10.77.2.3"]}),
         json!({"exit_nodes":["10.77.1.2"]}),
         json!({"enable_exit_node":true,"exit_nodes":["10.77.1.3"]}),

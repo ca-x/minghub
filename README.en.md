@@ -94,6 +94,8 @@ Under **Settings → Network policy**, tune TCP/UDP hole punching, low-latency r
 
 Professional offers Magic DNS with the fixed suffix `et.net`. Ultimate also supports custom suffixes such as `home.arpa` for `nas.home.arpa`. Clients need system DNS integration. Free hides this setting.
 
+**To change `aa.home.arpa` to `cc.home.arpa`**, expand device `aa` and its device overrides. With Magic DNS enabled, enter only `cc` in **Magic DNS hostname**, check the preview and select **Save policy**. Use 1–32 ASCII letters, digits or hyphens, without leading or trailing hyphens. Avoid names already used by approved devices on this network. Select **Restore default hostname** and save again to remove the override. This changes the EasyTier instance hostname, not the system hostname or device note.
+
 If your router's WAN address is private or in `100.64.0.0/10`, check for upstream NAT. Forward ports at every NAT layer. If your ISP blocks inbound access, request a public address or use a public VPS. For LAN clients that cannot reach the public name, use split DNS or NAT loopback.
 
 ## Edit network policies
