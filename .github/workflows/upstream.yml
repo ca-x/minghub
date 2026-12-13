@@ -1,0 +1,64 @@
+name: Track EasyTier protocol
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 1'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.candidate.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check wire compatibility and compile candidate
+        id: candidate
+        run: |
+          next=$(git ls-remote https://github.com/EasyTier/EasyTier.git HEAD | cut -f1)
+          test -n "$next"
+          if [ "$next" = "$(cat upstream.rev)" ]; then exit 0; fi
+          sudo apt-get update && sudo apt-get install -y protobuf-compiler
+          npm install -g @bufbuild/buf@1.76.0
+          python3 scripts/prepare.py
+          mv .upstream "$RUNNER_TEMP/old"
+          echo "$next" > upstream.rev
+          python3 scripts/prepare.py
+          proto=source/easytier-proto/proto
+          (cd ".upstream/$proto" && buf breaking . --against "$RUNNER_TEMP/old/$proto" --config '{"version":"v2","breaking":{"use":["WIRE"]}}')
+          npm ci --prefix web && npm run build --prefix web
+          cargo test
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.candidate.outputs.changed == 'true'
+        with:
+          name: candidate
+          path: |
+            upstream.rev
+            Cargo.lock
+  propose:
+    needs: verify
+    if: needs.verify.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate
+      - uses: peter-evans/create-pull-request@v7
+        with:
+          branch: automation/easytier-sync
+          title: 'Update EasyTier core and protobuf definitions'
+          commit-message: 'Update EasyTier core and protobuf definitions'
+          add-paths: |
+            upstream.rev
+            Cargo.lock

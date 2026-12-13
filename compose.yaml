@@ -1,0 +1,15 @@
+services:
+  minghub:
+    image: ${MINGHUB_IMAGE:-ghcr.io/ca-x/minghub:latest}
+    restart: unless-stopped
+    environment:
+      MINGHUB_ADMIN_PASSWORD: ${MINGHUB_ADMIN_PASSWORD:?set a strong password in .env}
+    ports:
+      - "127.0.0.1:8080:8080/tcp"
+      - "22020:22020/tcp"
+    volumes:
+      - data:/data
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+volumes:
+  data:

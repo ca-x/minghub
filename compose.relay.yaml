@@ -1,0 +1,8 @@
+services:
+  minghub:
+    environment:
+      MINGHUB_HOST: ${MINGHUB_HOST:?set the reachable DNS name or IPv4 in .env}
+      MINGHUB_RELAY_BASE: "11010"
+    ports:
+      - "11010-11013:11010-11013/tcp"
+      - "11010-11013:11010-11013/udp"

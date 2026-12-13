@@ -1,0 +1,690 @@
+use std::{collections::HashMap, sync::Arc};
+
+use crate::{
+    relay,
+    store::{self, account, audit, device, network, now, policy},
+};
+use anyhow::{Result, ensure};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use easytier::instance::factory::NativeCoreInstance;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter,
+    QueryOrder, QuerySelect, Set, TransactionTrait,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, Semaphore};
+use uuid::Uuid;
+
+#[cfg(test)]
+mod tests;
+
+pub struct Hub {
+    pub db: DatabaseConnection,
+    pub host: Option<String>,
+    pub config_port: u16,
+    pub base: u16,
+    relays: Mutex<HashMap<i32, Arc<NativeCoreInstance>>>,
+    sessions: Mutex<HashMap<String, Session>>,
+    login_slots: Semaphore,
+}
+
+type Shared = Arc<Hub>;
+#[derive(Clone)]
+struct Session {
+    name: String,
+    hash: String,
+    expires: i64,
+}
+type Reply = Result<Json<Value>, StatusCode>;
+
+fn internal(error: impl std::fmt::Display) -> StatusCode {
+    eprintln!("database operation failed: {error}");
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
+fn port(peer: &str) -> Result<u16> {
+    let url = url::Url::parse(peer)?;
+    ensure!(
+        matches!(url.scheme(), "tcp" | "udp" | "ws" | "wss" | "quic")
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "invalid peer"
+    );
+    url.port_or_known_default()
+        .filter(|p| *p > 0)
+        .ok_or_else(|| anyhow::anyhow!("missing port"))
+}
+
+async fn password_hash(password: String) -> Result<String> {
+    ensure!(
+        (12..=256).contains(&password.len()),
+        "password must contain 12–256 bytes"
+    );
+    tokio::task::spawn_blocking(move || {
+        minghub::password::hash(&password).map_err(|error| anyhow::anyhow!("{error}"))
+    })
+    .await?
+}
+
+impl Hub {
+    pub async fn new(
+        db: DatabaseConnection,
+        host: Option<String>,
+        config_port: u16,
+        base: u16,
+    ) -> Result<Shared> {
+        if let Some(name) = &host {
+            ensure!(
+                name.bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte))
+                    && !name.is_empty(),
+                "invalid MINGHUB_HOST"
+            );
+        }
+        if account::Entity::find_by_id("admin")
+            .one(&db)
+            .await?
+            .is_none()
+        {
+            let password = std::env::var("MINGHUB_ADMIN_PASSWORD").map_err(|_| {
+                anyhow::anyhow!("set MINGHUB_ADMIN_PASSWORD for first start (12–256 bytes)")
+            })?;
+            account::ActiveModel {
+                name: Set("admin".into()),
+                password: Set(password_hash(password).await?),
+                workspace: Set("default".into()),
+                role: Set("admin".into()),
+            }
+            .insert(&db)
+            .await?;
+        }
+        let mut relays = HashMap::new();
+        for net in network::Entity::find()
+            .filter(network::Column::Embedded.eq(true))
+            .all(&db)
+            .await?
+        {
+            relays.insert(net.id, relay::start(&net, port(&net.peer)?).await?);
+        }
+        Ok(Arc::new(Self {
+            db,
+            host,
+            config_port,
+            base,
+            relays: Mutex::new(relays),
+            sessions: Mutex::default(),
+            login_slots: Semaphore::new(3),
+        }))
+    }
+
+    pub async fn stop(&self) {
+        for (_, instance) in self.relays.lock().await.drain() {
+            instance.stop().await;
+        }
+    }
+
+    async fn user(&self, headers: &HeaderMap) -> Result<account::Model, StatusCode> {
+        let session = self
+            .sessions
+            .lock()
+            .await
+            .get(bearer(headers)?)
+            .filter(|session| session.expires > now())
+            .cloned()
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        account::Entity::find_by_id(session.name)
+            .one(&self.db)
+            .await
+            .map_err(internal)?
+            .filter(|user| user.password == session.hash)
+            .ok_or(StatusCode::UNAUTHORIZED)
+    }
+}
+
+fn bearer(headers: &HeaderMap) -> Result<&str, StatusCode> {
+    headers
+        .get("authorization")
+        .and_then(|header| header.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or(StatusCode::UNAUTHORIZED)
+}
+
+#[derive(Deserialize)]
+struct Credentials {
+    name: String,
+    password: String,
+}
+
+async fn login(State(hub): State<Shared>, Json(input): Json<Credentials>) -> Reply {
+    let _slot = hub
+        .login_slots
+        .try_acquire()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let user = account::Entity::find_by_id(input.name)
+        .one(&hub.db)
+        .await
+        .map_err(internal)?;
+    let valid = tokio::task::spawn_blocking(move || {
+        user.filter(|user| minghub::password::verify(&user.password, &input.password))
+    })
+    .await
+    .map_err(internal)?;
+    let Some(user) = valid else {
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+    store::log(&hub.db, &user, "登录".into())
+        .await
+        .map_err(internal)?;
+    let token = Uuid::new_v4().simple().to_string();
+    let mut sessions = hub.sessions.lock().await;
+    sessions.retain(|_, session| session.expires > now());
+    sessions.insert(
+        token.clone(),
+        Session {
+            name: user.name,
+            hash: user.password,
+            expires: now() + 28800,
+        },
+    );
+    Ok(Json(json!({"token":token})))
+}
+
+async fn logout(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
+    hub.sessions.lock().await.remove(bearer(&headers)?);
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct NewPassword {
+    current: String,
+    replacement: String,
+}
+
+async fn update_password(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<NewPassword>,
+) -> Reply {
+    let actor = hub.user(&headers).await?;
+    let _slot = hub
+        .login_slots
+        .try_acquire()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let hash = actor.password.clone();
+    if input.current == input.replacement
+        || !tokio::task::spawn_blocking(move || minghub::password::verify(&hash, &input.current))
+            .await
+            .map_err(internal)?
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let replacement = password_hash(input.replacement)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let tx = hub.db.begin().await.map_err(internal)?;
+    let mut row = account::Entity::find_by_id(actor.name.clone())
+        .one(&tx)
+        .await
+        .map_err(internal)?
+        .filter(|user| user.password == actor.password)
+        .ok_or(StatusCode::UNAUTHORIZED)?
+        .into_active_model();
+    row.password = Set(replacement);
+    row.update(&tx).await.map_err(internal)?;
+    store::log(&tx, &actor, "修改密码".into())
+        .await
+        .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    hub.sessions
+        .lock()
+        .await
+        .retain(|_, session| session.name != actor.name);
+    Ok(Json(json!({})))
+}
+
+async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
+    let user = hub.user(&headers).await?;
+    let workspace = &user.workspace;
+    let networks = network::Entity::find()
+        .filter(network::Column::Workspace.eq(workspace))
+        .order_by_asc(network::Column::Id)
+        .all(&hub.db)
+        .await
+        .map_err(internal)?;
+    let devices = device::Entity::find()
+        .filter(device::Column::Network.is_in(networks.iter().map(|net| net.id)))
+        .order_by_desc(device::Column::Seen)
+        .all(&hub.db)
+        .await
+        .map_err(internal)?;
+    let members = account::Entity::find()
+        .filter(account::Column::Workspace.eq(workspace))
+        .all(&hub.db)
+        .await
+        .map_err(internal)?;
+    let audit = audit::Entity::find()
+        .filter(audit::Column::Workspace.eq(workspace))
+        .order_by_desc(audit::Column::Id)
+        .limit(100)
+        .all(&hub.db)
+        .await
+        .map_err(internal)?;
+    let mut peers = HashMap::new();
+    let policies = if user.role == "viewer" {
+        Vec::new()
+    } else {
+        policy::Entity::find()
+            .filter(policy::Column::Network.is_in(networks.iter().map(|net| net.id)))
+            .all(&hub.db)
+            .await
+            .map_err(internal)?
+    };
+    let relays = hub.relays.lock().await.clone();
+    for net in &networks {
+        if let Some(instance) = relays.get(&net.id) {
+            let snapshots = instance.peer_manager().list_peer_snapshots().await;
+            let connections: Vec<_> = snapshots.iter().flat_map(|peer| &peer.conns)
+                .filter_map(|conn| conn.stats.as_ref().map(|stats| json!({
+                    "peer":conn.peer_id,"rx":stats.rx_bytes,"tx":stats.tx_bytes,"latency":stats.latency_us
+                }))).collect();
+            peers.insert(
+                net.id,
+                json!({"count":snapshots.len(),"connections":connections}),
+            );
+        }
+    }
+    Ok(Json(
+        json!({"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"host":hub.host,"port":hub.config_port,"now":now()}),
+    ))
+}
+
+async fn access(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<i32>) -> Reply {
+    let actor = hub.user(&headers).await?;
+    if actor.role == "viewer" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let net = network::Entity::find_by_id(id)
+        .filter(network::Column::Workspace.eq(&actor.workspace))
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    store::log(&hub.db, &actor, format!("查看接入密钥：{}", net.name))
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({"key":net.token})))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Change {
+    Create {
+        name: String,
+        peer: String,
+        no_tun: bool,
+        disable_p2p: bool,
+    },
+    Approve {
+        id: String,
+    },
+    Revoke {
+        id: String,
+    },
+    Rotate {
+        id: i32,
+    },
+    DeleteNetwork {
+        id: i32,
+    },
+    Policy {
+        id: i32,
+        device: Option<String>,
+        revision: i32,
+        fields: serde_json::Map<String, Value>,
+    },
+    Configure {
+        id: i32,
+        no_tun: bool,
+        disable_p2p: bool,
+    },
+    Invite {
+        name: String,
+        password: String,
+        role: String,
+    },
+    Remove {
+        name: String,
+    },
+}
+
+async fn change(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Json(change): Json<Change>,
+) -> Reply {
+    let actor = hub.user(&headers).await?;
+    if actor.role == "viewer" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let workspace = &actor.workspace;
+    let tx = hub.db.begin().await.map_err(internal)?;
+    let mut started = None;
+    let mut created = None;
+    let mut retired = None;
+    let event = match change {
+        Change::Create {
+            name,
+            peer,
+            no_tun,
+            disable_p2p,
+        } => {
+            let name = name.trim();
+            if name.is_empty() || name.len() > 128 {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let existing = network::Entity::find().all(&tx).await.map_err(internal)?;
+            if existing
+                .iter()
+                .any(|net| net.workspace == *workspace && net.name == name)
+            {
+                return Err(StatusCode::CONFLICT);
+            }
+            let subnet = (1..=254)
+                .map(|index| format!("10.77.{index}"))
+                .find(|candidate| existing.iter().all(|net| net.subnet != *candidate))
+                .ok_or(StatusCode::CONFLICT)?;
+            let embedded = peer.is_empty();
+            let peer = if embedded {
+                let host = hub.host.as_ref().ok_or(StatusCode::BAD_REQUEST)?;
+                let used = existing
+                    .iter()
+                    .filter(|net| net.embedded)
+                    .map(|net| port(&net.peer))
+                    .collect::<Result<Vec<_>>>()
+                    .map_err(internal)?;
+                let port = (hub.base..=u16::MAX)
+                    .find(|candidate| !used.contains(candidate))
+                    .ok_or(StatusCode::CONFLICT)?;
+                format!("tcp://{host}:{port}")
+            } else {
+                peer
+            };
+            let port = port(&peer).map_err(|_| StatusCode::BAD_REQUEST)?;
+            let net = network::ActiveModel {
+                workspace: Set(workspace.clone()),
+                name: Set(name.into()),
+                mesh: Set(format!("mh_{}", Uuid::new_v4().simple())),
+                secret: Set(Uuid::new_v4().simple().to_string()),
+                token: Set(format!("dek_{}", Uuid::new_v4().simple())),
+                subnet: Set(subnet),
+                peer: Set(peer),
+                embedded: Set(embedded),
+                no_tun: Set(no_tun),
+                disable_p2p: Set(disable_p2p),
+                revision: Set(1),
+                ..Default::default()
+            }
+            .insert(&tx)
+            .await
+            .map_err(internal)?;
+            created = Some(net.id);
+            if embedded {
+                let instance = relay::start(&net, port).await.map_err(|error| {
+                    eprintln!("{error}");
+                    StatusCode::CONFLICT
+                })?;
+                started = Some((net.id, instance));
+            }
+            format!("创建网络：{name}")
+        }
+        Change::DeleteNetwork { id } => {
+            if !matches!(actor.role.as_str(), "admin" | "owner") {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            let net = network::Entity::find_by_id(id)
+                .filter(network::Column::Workspace.eq(workspace))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            let nodes = device::Entity::find()
+                .filter(device::Column::Network.eq(id))
+                .all(&tx)
+                .await
+                .map_err(internal)?;
+            if nodes
+                .iter()
+                .any(|node| node.status == "approved" || (node.running && now() - node.seen < 20))
+            {
+                return Err(StatusCode::CONFLICT);
+            }
+            device::Entity::delete_many()
+                .filter(device::Column::Network.eq(id))
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
+            policy::Entity::delete_many()
+                .filter(policy::Column::Network.eq(id))
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
+            network::Entity::delete_by_id(id)
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
+            retired = Some(id);
+            format!("删除网络：{}", net.name)
+        }
+        Change::Approve { ref id } | Change::Revoke { ref id } => {
+            let node = device::Entity::find_by_id(id.clone())
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            network::Entity::find_by_id(node.network)
+                .filter(network::Column::Workspace.eq(workspace))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            let approve = matches!(change, Change::Approve { .. });
+            let mut row = node.into_active_model();
+            row.status = Set(if approve { "approved" } else { "revoked" }.into());
+            let updated = row.update(&tx).await.map_err(internal)?;
+            format!(
+                "{}设备：{} ({})",
+                if approve { "批准" } else { "撤销" },
+                updated.hostname,
+                updated.ip
+            )
+        }
+        Change::Policy {
+            id,
+            device,
+            revision,
+            fields,
+        } => {
+            let net = network::Entity::find_by_id(id)
+                .filter(network::Column::Workspace.eq(workspace))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            if net.revision != revision {
+                return Err(StatusCode::CONFLICT);
+            }
+            let target = match device {
+                Some(node) => {
+                    device::Entity::find_by_id(node)
+                        .filter(device::Column::Network.eq(id))
+                        .one(&tx)
+                        .await
+                        .map_err(internal)?
+                        .ok_or(StatusCode::NOT_FOUND)?
+                        .id
+                }
+                None => id.to_string(),
+            };
+            crate::policy::validate(&fields).map_err(|_| StatusCode::BAD_REQUEST)?;
+            policy::Entity::delete_by_id(target.clone())
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
+            if !fields.is_empty() {
+                policy::ActiveModel {
+                    target: Set(target.clone()),
+                    network: Set(id),
+                    body: Set(serde_json::to_string(&fields).map_err(internal)?),
+                }
+                .insert(&tx)
+                .await
+                .map_err(internal)?;
+            }
+            let mut row = net.into_active_model();
+            row.revision = Set(revision + 1);
+            row.update(&tx).await.map_err(internal)?;
+            format!("更新策略：{target} · 版本 {}", revision + 1)
+        }
+        Change::Rotate { id } | Change::Configure { id, .. } => {
+            let net = network::Entity::find_by_id(id)
+                .filter(network::Column::Workspace.eq(workspace))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            let revision = net.revision;
+            let mut row = net.into_active_model();
+            let action = if let Change::Configure {
+                no_tun,
+                disable_p2p,
+                ..
+            } = change
+            {
+                row.no_tun = Set(no_tun);
+                row.disable_p2p = Set(disable_p2p);
+                row.revision = Set(revision + 1);
+                "更新配置"
+            } else {
+                row.token = Set(format!("dek_{}", Uuid::new_v4().simple()));
+                "轮换接入密钥"
+            };
+            let updated = row.update(&tx).await.map_err(internal)?;
+            format!("{action}：{}", updated.name)
+        }
+        Change::Invite {
+            name,
+            password,
+            role,
+        } => {
+            if !matches!(actor.role.as_str(), "admin" | "owner")
+                || (role == "owner" && actor.role != "admin")
+            {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            if !matches!(role.as_str(), "viewer" | "operator" | "owner")
+                || name.is_empty()
+                || name.len() > 48
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let space = if role == "owner" {
+                format!("ws-{name}")
+            } else {
+                workspace.clone()
+            };
+            let password = password_hash(password)
+                .await
+                .map_err(|_| StatusCode::BAD_REQUEST)?;
+            account::ActiveModel {
+                name: Set(name.clone()),
+                password: Set(password),
+                workspace: Set(space),
+                role: Set(role),
+            }
+            .insert(&tx)
+            .await
+            .map_err(|_| StatusCode::CONFLICT)?;
+            format!("新建成员：{name}")
+        }
+        Change::Remove { name } => {
+            if !matches!(actor.role.as_str(), "admin" | "owner") || name == actor.name {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            let removed = account::Entity::delete_by_id(name.clone())
+                .filter(account::Column::Workspace.eq(workspace))
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
+            if removed.rows_affected == 0 {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            hub.sessions
+                .lock()
+                .await
+                .retain(|_, session| session.name != name);
+            format!("移除成员：{name}")
+        }
+    };
+    store::log(&tx, &actor, event).await.map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    if let Some(id) = retired {
+        let instance = hub.relays.lock().await.remove(&id);
+        if let Some(instance) = instance {
+            instance.stop().await;
+        }
+    }
+    if let Some((id, instance)) = started {
+        hub.relays.lock().await.insert(id, instance);
+    }
+    Ok(Json(json!({"created": created})))
+}
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../../web/dist"]
+struct Assets;
+
+async fn asset(uri: axum::http::Uri) -> Response {
+    let path = match uri.path() {
+        "/" => "index.html",
+        path => path.trim_start_matches('/'),
+    };
+    match Assets::get(path) {
+        Some(file) => (
+            [(
+                "content-type",
+                mime_guess::from_path(path)
+                    .first_or_octet_stream()
+                    .to_string(),
+            )],
+            file.data,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+pub fn router(hub: Shared) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout))
+        .route("/api/password", post(update_password))
+        .route("/api/overview", get(overview))
+        .route("/api/access/{id}", post(access))
+        .route("/api/change", post(change))
+        .fallback(get(asset))
+        .layer(axum::extract::DefaultBodyLimit::max(16384))
+        .with_state(hub)
+}

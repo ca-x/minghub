@@ -1,0 +1,10 @@
+[workspace]
+members = ["rust/app"]
+resolver = "3"
+exclude = [".upstream"]
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true

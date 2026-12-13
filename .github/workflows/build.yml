@@ -1,0 +1,114 @@
+name: Build and release
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: 3
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: |
+          sudo apt-get update && sudo apt-get install -y protobuf-compiler
+          npm install -g @bufbuild/buf@1.76.0
+          python3 scripts/prepare.py
+          npm ci --prefix web
+          npm run build --prefix web
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}-${{ hashFiles('upstream.rev') }}
+      - run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked
+          cargo build --release --locked
+          MINGHUB_ADMIN_PASSWORD=$(openssl rand -hex 24) MINGHUB_HOST=relay.example.org docker compose -f compose.yaml -f compose.relay.yaml config -q
+      - name: Package and smoke test
+        run: |
+          mkdir -p out/${{ matrix.arch }}
+          cp target/release/minghub out/${{ matrix.arch }}/
+          cd out/${{ matrix.arch }}
+          MINGHUB_ADMIN_PASSWORD=$(openssl rand -hex 24) ./minghub &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          curl -fsS --retry 10 --retry-connrefused http://localhost:8080/ | grep MingHub
+          curl -fsS http://localhost:8080/healthz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: minghub-linux-${{ matrix.arch }}
+          path: out/${{ matrix.arch }}/minghub
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - run: |
+          for arch in amd64 arm64; do
+            install -Dm755 "artifacts/minghub-linux-$arch/minghub" "dist/$arch/minghub"
+            tar czf "minghub-linux-$arch.tar.gz" LICENSE README.md PORTING.md logo.png compose.yaml compose.relay.yaml .env.example -C "dist/$arch" minghub
+          done
+          sha256sum minghub-linux-*.tar.gz > SHA256SUMS
+          sed -n '/^FROM debian:/,$p' Dockerfile > Dockerfile.runtime
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=edge,enable={{is_default_branch}}
+            type=sha
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.runtime
+          build-contexts: binaries=./dist
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          push: true
+      - if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes minghub-linux-*.tar.gz SHA256SUMS

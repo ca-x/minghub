@@ -1,0 +1,57 @@
+#![forbid(unsafe_code)]
+
+mod api;
+mod control;
+mod policy;
+mod relay;
+mod store;
+#[cfg(test)]
+mod tests;
+
+#[allow(dead_code, clippy::all)]
+mod wire {
+    include!(concat!(env!("OUT_DIR"), "/web.rs"));
+    include!(concat!(env!("OUT_DIR"), "/api.manage.rs"));
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    use std::env;
+    let url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://minghub.db?mode=rwc".into());
+    let db = store::open(&url).await?;
+    let http = tokio::net::TcpListener::bind(
+        env::var("MINGHUB_HTTP").unwrap_or_else(|_| "127.0.0.1:8080".into()),
+    )
+    .await?;
+    let rpc = env::var("MINGHUB_CONTROL")
+        .unwrap_or_else(|_| "0.0.0.0:22020".into())
+        .parse::<std::net::SocketAddr>()?;
+    let listener = control::listen(rpc).await?;
+    let base: u16 = env::var("MINGHUB_RELAY_BASE")
+        .unwrap_or_else(|_| "11010".into())
+        .parse()?;
+    anyhow::ensure!(base != 0 && rpc.port() != 0, "ports must be non-zero");
+    let hub = api::Hub::new(db.clone(), env::var("MINGHUB_HOST").ok(), rpc.port(), base).await?;
+    eprintln!(
+        "MingHub http://{} | EasyTier tcp://{rpc}",
+        http.local_addr()?
+    );
+    let result = tokio::select! {
+        result = control::serve(listener, db) => result,
+        result = axum::serve(http, api::router(hub.clone())) => result.map_err(Into::into),
+        _ = shutdown() => Ok(()),
+    };
+    hub.stop().await;
+    result
+}
+
+async fn shutdown() {
+    #[cfg(unix)]
+    if let Ok(mut signal) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! { _ = signal.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}

@@ -1,0 +1,67 @@
+import io
+import os
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+import tempfile
+import tomllib
+
+root = Path(__file__).resolve().parents[1]
+revision = (root / 'upstream.rev').read_text().strip()
+if not re.fullmatch('[0-9a-f]{40}', revision):
+    raise SystemExit('upstream.rev must contain a full Git commit SHA')
+destination = root / '.upstream'
+
+
+def unpack(name, commit, directory):
+    if not re.fullmatch('[a-zA-Z0-9_-]+', name) or not re.fullmatch('[0-9a-f]{40}', commit):
+        raise ValueError('invalid upstream dependency reference')
+    url = f'https://codeload.github.com/EasyTier/{name}/tar.gz/{commit}'
+    data = subprocess.check_output(['curl', '-fsSL', '--connect-timeout', '30', '--max-time', '600', '--retry', '3', url])
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        prefix = archive.next().name
+        archive.extractall(directory.parent, filter='data')
+        (directory.parent / prefix).rename(directory)
+
+
+def prepare(tmp):
+    source = tmp / 'source'
+    if local := os.getenv('EASYTIER_SRC'):
+        source.mkdir()
+        data = subprocess.check_output(['git', '-C', local, 'archive', revision])
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            archive.extractall(source, filter='data')
+    else:
+        unpack('EasyTier', revision, source)
+    lock = tomllib.loads((source / 'Cargo.lock').read_text())
+    for package in lock['package']:
+        ref = package.get('source', '')
+        if not ref.startswith('git+https://github.com/EasyTier/'):
+            continue
+        url, commit = ref.split('#')
+        url = url[4:].split('?')[0]
+        name = url.split('/')[-1].removesuffix('.git')
+        folder = tmp / name
+        if not folder.exists():
+            unpack(name, commit, folder)
+        manifests = [path for path in folder.rglob('Cargo.toml') if
+                     tomllib.loads(path.read_text()).get('package', {}).get('name') == package['name']]
+        if not manifests:
+            continue
+        for path in [source / 'Cargo.toml', source / 'easytier/Cargo.toml']:
+            relative = os.path.relpath(manifests[0].parent, path.parent)
+            text = re.sub(r'git = "' + re.escape(url) + r'"(?:, (?:rev|branch) = "[^"]+")?',
+                          f'path = "{relative}"', path.read_text())
+            path.write_text(text)
+    (tmp / 'revision').write_text(revision)
+
+
+if not destination.exists():
+    with tempfile.TemporaryDirectory(dir=root) as staging:
+        tmp = Path(staging) / 'deps'
+        tmp.mkdir()
+        prepare(tmp)
+        tmp.rename(destination)
+elif (destination / 'revision').read_text() != revision:
+    raise SystemExit('Move .upstream aside and rerun to update EasyTier')

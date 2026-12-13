@@ -1,0 +1,11 @@
+**
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!upstream.rev
+!scripts/prepare.py
+!logo.png
+!web/**
+web/node_modules
+web/dist
+!rust/app/**

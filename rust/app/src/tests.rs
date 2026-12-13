@@ -1,0 +1,161 @@
+use super::*;
+use anyhow::Result;
+use easytier::{
+    instance::factory::native_instance_manager_with_runtime,
+    proto::rpc::standalone::runtime_rpc_dialer, web_client::WebClient,
+};
+use easytier_core::socket::SocketListener;
+use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
+use std::{sync::Arc, time::Duration};
+use store::{device, network};
+use tokio::time::{sleep, timeout};
+use uuid::Uuid;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn official_client_lifecycle() -> Result<()> {
+    let db = store::open("sqlite::memory:").await?;
+    let listener = control::listen("127.0.0.1:0".parse()?).await?;
+    let endpoint = listener.local_url();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let net = network::ActiveModel {
+        workspace: Set("home".into()),
+        name: Set("test".into()),
+        mesh: Set(Uuid::new_v4().to_string()),
+        secret: Set(Uuid::new_v4().to_string()),
+        token: Set(Uuid::new_v4().to_string()),
+        subnet: Set("10.77.1".into()),
+        peer: Set(format!("tcp://127.0.0.1:{port}")),
+        embedded: Set(true),
+        no_tun: Set(true),
+        disable_p2p: Set(true),
+        revision: Set(1),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await?;
+    let relay = relay::start(&net, port).await?;
+    let server = tokio::spawn(control::serve(listener, db.clone()));
+    let manager = Arc::new(native_instance_manager_with_runtime(
+        tokio::runtime::Handle::current(),
+    ));
+    let client = WebClient::new(
+        runtime_rpc_dialer(endpoint.clone()),
+        &net.token,
+        Uuid::new_v4(),
+        "test-host",
+        true,
+        manager.clone(),
+        None,
+    );
+    let pending = timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(row) = device::Entity::find().one(&db).await.unwrap() {
+                break row;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("official heartbeat");
+    assert!(client.is_connected());
+    assert!(manager.instance_ids().is_empty());
+    assert_eq!(pending.status, "pending");
+    let mut row = pending.into_active_model();
+    row.status = Set("approved".into());
+    let approved = row.update(&db).await?;
+    timeout(Duration::from_secs(20), async {
+        while relay.peer_manager().list_peer_snapshots().await.is_empty() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("approved client reaches relay");
+    assert_eq!(manager.instance_ids(), vec![Uuid::parse_str(&approved.id)?]);
+    let second = Arc::new(native_instance_manager_with_runtime(
+        tokio::runtime::Handle::current(),
+    ));
+    let _second_client = WebClient::new(
+        runtime_rpc_dialer(endpoint),
+        &net.token,
+        Uuid::new_v4(),
+        "second",
+        true,
+        second.clone(),
+        None,
+    );
+    let other = timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(row) = device::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|node| node.hostname == "second")
+            {
+                break row;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("second heartbeat");
+    assert_ne!(other.ip, approved.ip);
+    let mut row = other.into_active_model();
+    row.status = Set("approved".into());
+    let other = row.update(&db).await?;
+    timeout(Duration::from_secs(20), async {
+        while relay.peer_manager().list_peer_snapshots().await.len() < 2 {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("both clients reach relay");
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let deadline = Duration::from_secs(10);
+    let mut socket = second
+        .data_plane_tcp_bind(&Uuid::parse_str(&other.id)?, 0, deadline)
+        .await?;
+    let dest = std::net::SocketAddr::new(other.ip.parse()?, socket.local_addr().port());
+    let sender = manager.instances().pop().expect("sender running");
+    let receiver = second.instances().pop().expect("receiver running");
+    timeout(deadline, async {
+        while sender
+            .peer_manager()
+            .get_msg_dst_peer(&dest.ip())
+            .await
+            .0
+            .is_empty()
+        {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("overlay route");
+    assert!(
+        !sender
+            .peer_manager()
+            .has_directly_connected_conn(receiver.peer_id())
+    );
+    let mut stream = sender.data_plane_tcp_connect(dest, deadline).await?;
+    stream.write_all(b"minghub").await?;
+    let (mut incoming, _) = timeout(deadline, socket.accept()).await??;
+    let mut bytes = [0; 7];
+    timeout(deadline, incoming.read_exact(&mut bytes)).await??;
+    assert_eq!(&bytes, b"minghub");
+    drop((incoming, stream, socket, receiver, sender));
+    let mut row = approved.into_active_model();
+    row.status = Set("revoked".into());
+    row.update(&db).await?;
+    timeout(Duration::from_secs(15), async {
+        while !manager.instance_ids().is_empty() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("revoked instance removed");
+    server.abort();
+    relay.stop().await;
+    Ok(())
+}
