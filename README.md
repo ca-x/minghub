@@ -47,6 +47,8 @@ export MINGHUB_HOST=et.example.org
 
 ## 接入两台设备
 
+请选择标准版 EasyTier 的「配置服务器」模式。MingHub v0.1.0 未实现 [EasyTier Pro App](https://github.com/EasyTier-Pro/easytier-pro-app) 的账号登录、工作区和运行时版本接口。Pro 的「设备令牌」栏不接受完整接入地址，不能直接把 MingHub 当作 Pro 控制台。
+
 1. 选择「新建网络」，输入名称。使用外部共享节点时填写它的地址，例如 `tcp://relay.example.org:11010`。普通客户端保留默认设置。无 TUN 模式不创建系统虚拟网卡。
 2. 点「接入设备」，复制配置服务器地址。把它粘贴到官方 GUI 的「配置服务器」栏，或复制控制台给出的完整命令。通过 SSH 管理时，检查地址中的主机名是否能从客户端访问。
 

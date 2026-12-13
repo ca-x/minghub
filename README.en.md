@@ -47,6 +47,8 @@ Open <http://127.0.0.1:8080> and sign in as `admin`. For a remote server, run `s
 
 ## Connect two devices
 
+Use **Config server** in the standard EasyTier client. MingHub v0.1.0 does not implement the [EasyTier Pro App](https://github.com/EasyTier-Pro/easytier-pro-app) sign-in, workspace or runtime release APIs. The Pro device token field rejects full enrollment URLs. MingHub cannot replace the Pro console directly.
+
 1. Select **New network**. Name the network. If using an external shared peer, enter its URL, for example `tcp://relay.example.org:11010`. Keep the defaults for regular devices. No TUN skips the system virtual adapter.
 2. Select **Connect device**. Paste the URL into the configuration server field of the official GUI, or copy the CLI command. Verify the hostname is reachable from the device, especially when using an SSH tunnel.
 
