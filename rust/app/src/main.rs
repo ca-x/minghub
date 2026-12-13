@@ -2,6 +2,7 @@
 
 mod api;
 mod control;
+mod license;
 mod policy;
 mod relay;
 mod store;

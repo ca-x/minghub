@@ -95,6 +95,57 @@ pub mod policy {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod enrollment {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "pro_enrollments")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        pub owner: String,
+        pub workspace: String,
+        pub name: String,
+        #[sea_orm(unique)]
+        pub token: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod registration {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "pro_devices")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        pub key: String,
+        pub machine: String,
+        pub hostname: String,
+        pub os: String,
+        pub version: String,
+        pub seen: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod membership {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "pro_memberships")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub node: String,
+        pub registration: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod history {
     use sea_orm::entity::prelude::*;
 
@@ -153,6 +204,10 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         schema.create_table_from_entity(audit::Entity),
         schema.create_table_from_entity(policy::Entity),
         schema.create_table_from_entity(history::Entity),
+        schema.create_table_from_entity(crate::license::record::Entity),
+        schema.create_table_from_entity(enrollment::Entity),
+        schema.create_table_from_entity(registration::Entity),
+        schema.create_table_from_entity(membership::Entity),
     ] {
         tx.execute(table.if_not_exists()).await?;
     }
@@ -162,6 +217,14 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
     .await?;
     tx.execute_unprepared("CREATE UNIQUE INDEX IF NOT EXISTS device_ip ON devices(network,ip)")
         .await?;
+    tx.execute_unprepared(
+        "CREATE INDEX IF NOT EXISTS approved_machines ON devices(status,machine)",
+    )
+    .await?;
+    tx.execute_unprepared(
+        "CREATE UNIQUE INDEX IF NOT EXISTS pro_machine ON pro_devices(key,machine)",
+    )
+    .await?;
     tx.commit().await?;
     Ok(db)
 }
@@ -179,10 +242,7 @@ pub async fn log(db: &impl ConnectionTrait, actor: &account::Model, event: Strin
     Ok(())
 }
 
-pub async fn heartbeat(
-    db: &DatabaseConnection,
-    request: &HeartbeatRequest,
-) -> Result<(network::Model, device::Model)> {
+pub fn identity(request: &HeartbeatRequest) -> Result<String> {
     let machine = request
         .machine_id
         .as_ref()
@@ -195,6 +255,74 @@ pub async fn heartbeat(
             && request.user_token.len() <= 128,
         "invalid heartbeat"
     );
+    Ok(machine)
+}
+
+pub async fn pro_heartbeat(
+    db: &DatabaseConnection,
+    request: &HeartbeatRequest,
+) -> Result<Vec<(network::Model, device::Model)>> {
+    let machine = identity(request)?;
+    let tx = db.begin().await?;
+    let key = enrollment::Entity::find()
+        .filter(enrollment::Column::Token.eq(&request.user_token))
+        .one(&tx)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("unknown enrollment"))?;
+    let current = registration::Entity::find()
+        .filter(registration::Column::Key.eq(&key.id))
+        .filter(registration::Column::Machine.eq(&machine))
+        .one(&tx)
+        .await?;
+    let row = registration::ActiveModel {
+        id: Set(current
+            .as_ref()
+            .map_or_else(|| Uuid::new_v4().to_string(), |row| row.id.clone())),
+        key: Set(key.id),
+        machine: Set(machine),
+        hostname: Set(request.hostname.clone()),
+        version: Set(request.easytier_version.clone()),
+        seen: Set(now()),
+        os: Set(request
+            .device_os
+            .as_ref()
+            .map(|os| os.os_type.chars().take(64).collect())
+            .unwrap_or_default()),
+    };
+    let registered = if current.is_some() {
+        row.update(&tx).await?
+    } else {
+        row.insert(&tx).await?
+    };
+    let links = membership::Entity::find()
+        .filter(membership::Column::Registration.eq(registered.id))
+        .all(&tx)
+        .await?;
+    let nodes = device::Entity::find()
+        .filter(device::Column::Id.is_in(links.into_iter().map(|link| link.node)))
+        .all(&tx)
+        .await?;
+    let mut pairs = Vec::new();
+    for node in nodes {
+        let network = network::Entity::find_by_id(node.network)
+            .filter(network::Column::Workspace.eq(&key.workspace))
+            .one(&tx)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("missing network"))?;
+        pairs.push((
+            network,
+            update_node(&tx, node.into_active_model(), false, request).await?,
+        ));
+    }
+    tx.commit().await?;
+    Ok(pairs)
+}
+
+pub async fn heartbeat(
+    db: &DatabaseConnection,
+    request: &HeartbeatRequest,
+) -> Result<(network::Model, device::Model)> {
+    let machine = identity(request)?;
     let tx = db.begin().await?;
     let network = network::Entity::find()
         .filter(network::Column::Token.eq(&request.user_token))
@@ -208,8 +336,17 @@ pub async fn heartbeat(
         .one(&tx)
         .await?;
     let is_new = existing.is_none();
-    let mut row = match existing {
-        Some(device) => device.into_active_model(),
+    let row = match existing {
+        Some(device) => {
+            ensure!(
+                membership::Entity::find_by_id(device.id.clone())
+                    .one(&tx)
+                    .await?
+                    .is_none(),
+                "separate enrollment required"
+            );
+            device.into_active_model()
+        }
         None => {
             let occupied = devices.all(&tx).await?;
             let ip = (2..=254)
@@ -226,6 +363,17 @@ pub async fn heartbeat(
             }
         }
     };
+    let device = update_node(&tx, row, is_new, request).await?;
+    tx.commit().await?;
+    Ok((network, device))
+}
+
+async fn update_node(
+    tx: &impl ConnectionTrait,
+    mut row: device::ActiveModel,
+    is_new: bool,
+    request: &HeartbeatRequest,
+) -> Result<device::Model> {
     let id = Uuid::parse_str(row.id.as_ref())?.into();
     row.running = Set(request.running_network_instances.contains(&id));
     row.failed = Set(request.failed_network_instances.contains(&id));
@@ -237,11 +385,9 @@ pub async fn heartbeat(
         .map(|os| os.os_type.chars().take(64).collect())
         .unwrap_or_default());
     row.seen = Set(now());
-    let device = if is_new {
-        row.insert(&tx).await?
+    Ok(if is_new {
+        row.insert(tx).await?
     } else {
-        row.update(&tx).await?
-    };
-    tx.commit().await?;
-    Ok((network, device))
+        row.update(tx).await?
+    })
 }

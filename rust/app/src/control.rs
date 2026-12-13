@@ -47,7 +47,13 @@ impl Clients {
             .and_then(Weak::upgrade)
             .ok_or_else(|| anyhow::anyhow!("offline"))?;
         let remote = session.try_lock()?;
-        ensure!(remote.token == token, "stale session");
+        ensure!(
+            remote
+                .tokens
+                .get(id)
+                .is_some_and(|current| current == token),
+            "stale session"
+        );
         let response = tokio::time::timeout(
             Duration::from_secs(3),
             remote.client.collect_network_info(
@@ -87,16 +93,16 @@ impl Clients {
         Ok(
             json!({"time":store::now(), "peer":node.peer_id, "running":info.running,
             "udp":stun.udp_nat_type().as_str_name(), "tcp":stun.tcp_nat_type().as_str_name(),
-            "routes":routes, "links":links, "revision":remote.applied}),
+            "routes":routes, "links":links, "revision":remote.applied.get(id)}),
         )
     }
 }
 
 struct Remote {
     client: Box<dyn WebClientService<Controller = BaseController> + Send>,
-    device: Option<String>,
-    applied: Option<i32>,
-    token: String,
+    identity: Option<(String, String)>,
+    applied: HashMap<String, i32>,
+    tokens: HashMap<String, String>,
 }
 
 impl Remote {
@@ -106,24 +112,21 @@ impl Remote {
         net: store::network::Model,
         node: store::device::Model,
     ) -> Result<()> {
-        ensure!(
-            self.device.get_or_insert_with(|| node.id.clone()) == &node.id,
-            "identity changed"
-        );
+        self.tokens.insert(node.id.clone(), net.token.clone());
         let id = Uuid::parse_str(&node.id)?.into();
         if node.status != "approved" {
-            if node.running || node.failed || self.applied.is_some() {
+            if node.running || node.failed || self.applied.contains_key(&node.id) {
                 self.client
                     .delete_network_instance(
                         BaseController::default(),
                         manage::DeleteNetworkInstanceRequest { inst_ids: vec![id] },
                     )
                     .await?;
-                self.applied = None;
+                self.applied.remove(&node.id);
             }
             return Ok(());
         }
-        if self.applied == Some(net.revision) && node.running && !node.failed {
+        if self.applied.get(&node.id) == Some(&net.revision) && node.running && !node.failed {
             return Ok(());
         }
         let base = store::policy::Entity::find_by_id(net.id.to_string())
@@ -149,7 +152,7 @@ impl Remote {
                 },
             )
             .await?;
-        self.applied = Some(net.revision);
+        self.applied.insert(node.id, net.revision);
         Ok(())
     }
 }
@@ -178,18 +181,34 @@ impl WebServerService for Session {
         }
         let request = wire::HeartbeatRequest::decode(request.encode_to_vec().as_slice())?;
         let mut remote = self.remote.lock().await;
-        let (network, device) = store::heartbeat(&self.db, &request)
-            .await
-            .map_err(|_| error::Error::Shutdown)?;
-        let id = device.id.clone();
-        remote.token.clone_from(&network.token);
-        remote
-            .reconcile(&self.db, network, device)
-            .await
-            .map_err(|_| error::Error::Shutdown)?;
+        let identity = (
+            store::identity(&request).map_err(|_| error::Error::Shutdown)?,
+            request.user_token.clone(),
+        );
+        if remote.identity.get_or_insert_with(|| identity.clone()) != &identity {
+            return Err(error::Error::Shutdown);
+        }
+        let pairs = if request.user_token.starts_with("prok_") {
+            store::pro_heartbeat(&self.db, &request).await
+        } else {
+            store::heartbeat(&self.db, &request)
+                .await
+                .map(|pair| vec![pair])
+        }
+        .map_err(|_| error::Error::Shutdown)?;
+        let mut ids = Vec::new();
+        for (network, device) in pairs {
+            ids.push(device.id.clone());
+            remote
+                .reconcile(&self.db, network, device)
+                .await
+                .map_err(|_| error::Error::Shutdown)?;
+        }
         let mut clients = self.clients.0.lock().await;
         clients.retain(|_, client| client.strong_count() > 0);
-        clients.insert(id, Arc::downgrade(&self.remote));
+        for id in ids {
+            clients.insert(id, Arc::downgrade(&self.remote));
+        }
         Ok(web::HeartbeatResponse {
             heartbeat_interval_ms: Some(5000),
             heartbeat_timeout_ms: Some(10000),
@@ -205,9 +224,9 @@ async fn session(db: DatabaseConnection, tunnel: Box<dyn Tunnel>, clients: Clien
         .scoped_client::<WebClientServiceClientFactory<BaseController>>(1, 1, String::new());
     let remote = Mutex::new(Remote {
         client,
-        device: None,
-        applied: None,
-        token: String::new(),
+        identity: None,
+        applied: HashMap::new(),
+        tokens: HashMap::new(),
     });
     rpc.rpc_server().registry().register(
         WebServerServiceServer::new(Session {

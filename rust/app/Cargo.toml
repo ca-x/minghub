@@ -1,6 +1,6 @@
 [package]
 name = "minghub"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -27,6 +27,7 @@ hex = "0.4"
 pbkdf2 = "0.12"
 sha2 = "0.10"
 subtle = "2.6"
+vouchkit-core = "=0.2.0"
 
 [build-dependencies]
 anyhow = "1"

@@ -1,0 +1,678 @@
+use super::*;
+use crate::store::{enrollment, membership, registration};
+use axum::{Form, routing::delete};
+
+struct Challenge {
+    code: String,
+    expires: i64,
+    grant: Option<Session>,
+    denied: bool,
+}
+
+pub(super) struct Grants {
+    origin: Option<String>,
+    challenges: Mutex<HashMap<String, Challenge>>,
+    refresh: Mutex<HashMap<String, Session>>,
+}
+
+impl Grants {
+    pub(super) fn new() -> Result<Self> {
+        let origin = std::env::var("MINGHUB_PUBLIC_URL")
+            .ok()
+            .filter(|value| !value.is_empty());
+        if let Some(value) = &origin {
+            let url = url::Url::parse(value)?;
+            ensure!(
+                url.origin().ascii_serialization() == value.trim_end_matches('/')
+                    && (url.scheme() == "https"
+                        || (url.scheme() == "http"
+                            && matches!(url.host_str(), Some("127.0.0.1" | "localhost")))),
+                "MINGHUB_PUBLIC_URL must be an HTTPS origin or local HTTP loopback"
+            );
+        }
+        Ok(Self {
+            origin,
+            challenges: Mutex::default(),
+            refresh: Mutex::default(),
+        })
+    }
+}
+
+pub(super) fn router() -> Router<Shared> {
+    Router::new()
+        .route("/auth/device", post(start))
+        .route("/auth/device/confirm", post(confirm))
+        .route("/auth/device/token", post(exchange))
+        .route("/auth/device/refresh", post(refresh))
+        .route("/auth/me", get(me))
+        .route("/releases/latest", get(release))
+        .route("/regions", get(regions))
+        .route("/tenants/{tenant}/networks", get(networks).post(create))
+        .route("/tenants/{tenant}/networks/{net}", delete(remove_network))
+        .route("/tenants/{tenant}/devices", get(devices))
+        .route(
+            "/tenants/{tenant}/networks/{net}/nodes",
+            get(nodes).post(attach),
+        )
+        .route(
+            "/tenants/{tenant}/networks/{net}/subnet-routes",
+            get(routes),
+        )
+        .route("/tenants/{tenant}/nodes/{id}/config", get(config))
+        .route("/tenants/{tenant}/nodes/{id}/remove", post(detach))
+        .route(
+            "/tenants/{tenant}/device-enrollment-keys",
+            get(keys).post(create_key),
+        )
+        .route(
+            "/tenants/{tenant}/device-enrollment-keys/{key}/secret",
+            get(secret),
+        )
+        .layer(axum::middleware::map_response(
+            |mut response: Response| async move {
+                response.headers_mut().insert(
+                    "cache-control",
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                response
+            },
+        ))
+}
+
+async fn start(State(hub): State<Shared>) -> Reply {
+    let origin = hub
+        .pro
+        .origin
+        .as_deref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+        .trim_end_matches('/');
+    let mut pending = hub.pro.challenges.lock().await;
+    pending.retain(|_, challenge| challenge.expires > now());
+    if pending.len() >= 256 {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    let device = Uuid::new_v4().simple().to_string();
+    let code = Uuid::new_v4().simple().to_string()[..10].to_uppercase();
+    if pending.values().any(|item| item.code == code) {
+        return Err(StatusCode::CONFLICT);
+    }
+    pending.insert(
+        device.clone(),
+        Challenge {
+            code: code.clone(),
+            grant: None,
+            denied: false,
+            expires: now() + 600,
+        },
+    );
+    Ok(Json(
+        json!({"device_code":device,"user_code":code,"verification_uri":format!("{origin}/?device"),"verification_uri_complete":format!("{origin}/?device={code}"),"interval":5,"expires_in":600}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct Decision {
+    code: String,
+    approve: bool,
+}
+
+async fn confirm(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<Decision>,
+) -> Reply {
+    let user = hub.user(&headers).await?;
+    if bearer(&headers)?.starts_with("pro_") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let mut challenges = hub.pro.challenges.lock().await;
+    let pending = challenges
+        .values_mut()
+        .find(|entry| {
+            entry.code.eq_ignore_ascii_case(input.code.trim())
+                && entry.expires > now()
+                && entry.grant.is_none()
+                && !entry.denied
+        })
+        .ok_or(StatusCode::NOT_FOUND)?;
+    store::log(
+        &hub.db,
+        &user,
+        if input.approve {
+            "授权 Pro 客户端"
+        } else {
+            "拒绝 Pro 客户端"
+        }
+        .into(),
+    )
+    .await
+    .map_err(internal)?;
+    pending.denied = !input.approve;
+    if input.approve {
+        pending.grant = Some(Session {
+            name: user.name,
+            hash: user.password,
+            expires: now() + 30 * 86400,
+        });
+    }
+    Ok(Json(json!({})))
+}
+
+type OAuthReply = Result<Json<Value>, (StatusCode, Json<Value>)>;
+fn oauth_error(error: &str) -> (StatusCode, Json<Value>) {
+    (StatusCode::BAD_REQUEST, Json(json!({"error":error})))
+}
+
+async fn issue(hub: &Hub, session: Session) -> OAuthReply {
+    let valid = account::Entity::find_by_id(session.name.clone())
+        .one(&hub.db)
+        .await
+        .map_err(|_| oauth_error("server_error"))?;
+    if session.expires <= now() || !valid.is_some_and(|user| user.password == session.hash) {
+        return Err(oauth_error("invalid_grant"));
+    }
+    let access = format!("pro_{}", Uuid::new_v4().simple());
+    let refresh = Uuid::new_v4().simple().to_string();
+    let lifetime = 3600.min(session.expires - now());
+    let mut tokens = hub.pro.refresh.lock().await;
+    tokens.retain(|_, value| value.expires > now());
+    tokens.insert(refresh.clone(), session.clone());
+    let mut sessions = hub.sessions.lock().await;
+    sessions.retain(|_, value| value.expires > now());
+    sessions.insert(
+        access.clone(),
+        Session {
+            expires: now() + lifetime,
+            ..session
+        },
+    );
+    Ok(Json(
+        json!({"access_token":access,"refresh_token":refresh,"token_type":"Bearer","expires_in":lifetime}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct Poll {
+    device_code: String,
+    grant_type: String,
+}
+async fn exchange(State(hub): State<Shared>, Form(input): Form<Poll>) -> OAuthReply {
+    if input.grant_type != "urn:ietf:params:oauth:grant-type:device_code" {
+        return Err(oauth_error("unsupported_grant_type"));
+    }
+    let session = {
+        let mut pending = hub.pro.challenges.lock().await;
+        let entry = pending
+            .get_mut(&input.device_code)
+            .ok_or_else(|| oauth_error("expired_token"))?;
+        if entry.expires <= now() {
+            return Err(oauth_error("expired_token"));
+        }
+        if entry.denied {
+            return Err(oauth_error("access_denied"));
+        }
+        let session = entry
+            .grant
+            .take()
+            .ok_or_else(|| oauth_error("authorization_pending"))?;
+        pending.remove(&input.device_code);
+        session
+    };
+    issue(&hub, session).await
+}
+
+#[derive(Deserialize)]
+struct Refresh {
+    refresh_token: String,
+}
+async fn refresh(State(hub): State<Shared>, Form(input): Form<Refresh>) -> OAuthReply {
+    let session = hub
+        .pro
+        .refresh
+        .lock()
+        .await
+        .remove(&input.refresh_token)
+        .ok_or_else(|| oauth_error("invalid_grant"))?;
+    issue(&hub, session).await
+}
+
+async fn me(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
+    let actor = hub.user(&headers).await?;
+    Ok(Json(
+        json!({"user":{"id":actor.name,"display_name":actor.name},"tenants":[{"id":actor.workspace,"name":actor.workspace}]}),
+    ))
+}
+
+async fn release(State(hub): State<Shared>) -> Reply {
+    let endpoint = hub
+        .host
+        .as_ref()
+        .map(|host| format!("tcp://{host}:{}", hub.config_port));
+    Ok(Json(
+        json!({"stable":{"version":"v2.7.1"},"web_config_server_url":endpoint}),
+    ))
+}
+
+async fn regions(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
+    hub.user(&headers).await?;
+    Ok(Json(
+        json!([{"id":"local","code":"local","display_name":"MingHub","status":"active"}]),
+    ))
+}
+
+async fn actor(
+    hub: &Hub,
+    headers: &HeaderMap,
+    tenant: &str,
+    write: bool,
+) -> Result<account::Model, StatusCode> {
+    let user = hub.user(headers).await?;
+    if user.workspace != tenant || (write && user.role == "viewer") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(user)
+}
+
+fn network_view(net: &network::Model) -> Value {
+    json!({"id":net.id.to_string(),"name":net.name,"regions":["local"],"network_name":net.mesh,"ipv4_cidr":format!("{}.0/24",net.subnet),"lifecycle_state":"active"})
+}
+
+async fn networks(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path(tenant): Path<String>,
+) -> Reply {
+    actor(&hub, &headers, &tenant, false).await?;
+    let rows = network::Entity::find()
+        .filter(network::Column::Workspace.eq(tenant))
+        .all(&hub.db)
+        .await
+        .map_err(internal)?;
+    Ok(Json(Value::Array(rows.iter().map(network_view).collect())))
+}
+
+#[derive(Deserialize)]
+struct Create {
+    name: String,
+    regions: Vec<String>,
+    ipv4_cidr: Option<String>,
+}
+async fn create(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path(tenant): Path<String>,
+    Json(input): Json<Create>,
+) -> Reply {
+    actor(&hub, &headers, &tenant, true).await?;
+    if input.regions.iter().any(|region| region != "local") || input.ipv4_cidr.is_some() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let Json(result) = change(
+        State(hub.clone()),
+        headers,
+        Json(Change::Create {
+            name: input.name,
+            peer: String::new(),
+            no_tun: false,
+            disable_p2p: false,
+        }),
+    )
+    .await?;
+    let id = serde_json::from_value(result["created"].clone()).map_err(internal)?;
+    Ok(Json(network_view(&find_net(&hub, &tenant, id).await?)))
+}
+
+async fn remove_network(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path((tenant, id)): Path<(String, i32)>,
+) -> Reply {
+    actor(&hub, &headers, &tenant, true).await?;
+    change(State(hub), headers, Json(Change::DeleteNetwork { id })).await
+}
+
+async fn find_net(hub: &Hub, tenant: &str, id: i32) -> Result<network::Model, StatusCode> {
+    network::Entity::find_by_id(id)
+        .filter(network::Column::Workspace.eq(tenant))
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+fn key_view(key: &enrollment::Model) -> Value {
+    json!({"id":key.id,"display_name":key.name,"reusable":true,"lifecycle_state":"active"})
+}
+
+fn owned(user: &account::Model) -> sea_orm::Select<enrollment::Entity> {
+    enrollment::Entity::find()
+        .filter(enrollment::Column::Workspace.eq(&user.workspace))
+        .filter(enrollment::Column::Owner.eq(&user.name))
+}
+
+async fn keys(State(hub): State<Shared>, headers: HeaderMap, Path(tenant): Path<String>) -> Reply {
+    let user = actor(&hub, &headers, &tenant, true).await?;
+    let rows = owned(&user).all(&hub.db).await.map_err(internal)?;
+    Ok(Json(Value::Array(rows.iter().map(key_view).collect())))
+}
+
+#[derive(Deserialize)]
+struct NewKey {
+    display_name: String,
+}
+async fn create_key(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path(tenant): Path<String>,
+    Json(input): Json<NewKey>,
+) -> Reply {
+    let user = actor(&hub, &headers, &tenant, true).await?;
+    if !(1..=128).contains(&input.display_name.trim().len()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let tx = hub.db.begin().await.map_err(internal)?;
+    let key = match owned(&user)
+        .filter(enrollment::Column::Name.eq(&input.display_name))
+        .one(&tx)
+        .await
+        .map_err(internal)?
+    {
+        Some(existing) => existing,
+        None => enrollment::ActiveModel {
+            id: Set(Uuid::new_v4().to_string()),
+            owner: Set(user.name.clone()),
+            workspace: Set(tenant),
+            name: Set(input.display_name),
+            token: Set(format!("prok_{}", Uuid::new_v4().simple())),
+        }
+        .insert(&tx)
+        .await
+        .map_err(internal)?,
+    };
+    store::log(&tx, &user, "签发 Pro 接入密钥".into())
+        .await
+        .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    Ok(Json(
+        json!({"enrollment_key":key_view(&key),"bootstrap_token":key.token}),
+    ))
+}
+
+async fn secret(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path((tenant, id)): Path<(String, String)>,
+) -> Reply {
+    let user = actor(&hub, &headers, &tenant, true).await?;
+    let key = owned(&user)
+        .filter(enrollment::Column::Id.eq(id))
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    store::log(&hub.db, &user, "查看 Pro 接入密钥".into())
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({"bootstrap_token":key.token})))
+}
+
+fn connection(seen: i64) -> &'static str {
+    if now() - seen < 20 {
+        "online"
+    } else {
+        "offline"
+    }
+}
+
+async fn devices(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path(tenant): Path<String>,
+) -> Reply {
+    let user = actor(&hub, &headers, &tenant, false).await?;
+    let ids = owned(&user)
+        .all(&hub.db)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .map(|key| key.id);
+    let rows = registration::Entity::find()
+        .filter(registration::Column::Key.is_in(ids))
+        .all(&hub.db)
+        .await
+        .map_err(internal)?;
+    Ok(Json(Value::Array(rows.iter().map(|row|json!({"id":row.id,"machine_id":row.machine,"hostname":row.hostname,"os":row.os,"tenant_id":tenant,"enrollment_key_id":row.key,"approval_state":"approved","desired_state":"present","lifecycle_state":"active","permissions":{"can_manage_nodes":user.role!="viewer"},"connectivity_state":connection(row.seen)})).collect())))
+}
+
+async fn nodes(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path((tenant, id)): Path<(String, i32)>,
+) -> Reply {
+    actor(&hub, &headers, &tenant, false).await?;
+    find_net(&hub, &tenant, id).await?;
+    let rows = device::Entity::find()
+        .filter(device::Column::Network.eq(id))
+        .filter(device::Column::Status.eq("approved"))
+        .all(&hub.db)
+        .await
+        .map_err(internal)?;
+    let bindings: HashMap<_, _> = membership::Entity::find()
+        .filter(membership::Column::Node.is_in(rows.iter().map(|node| &node.id)))
+        .all(&hub.db)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .map(|link| (link.node, link.registration))
+        .collect();
+    Ok(Json(Value::Array(rows.iter().map(|node|json!({"id":node.id,"device_id":bindings.get(&node.id).unwrap_or(&node.id),"machine_id":node.machine,"hostname":node.hostname,"ipv4_addr":node.ip,"os":node.os,"status":connection(node.seen),"desired_state":"present","lifecycle_state":"active"})).collect())))
+}
+
+#[derive(Deserialize)]
+struct Attach {
+    device_id: String,
+}
+async fn attach(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path((tenant, id)): Path<(String, i32)>,
+    Json(input): Json<Attach>,
+) -> Reply {
+    let user = actor(&hub, &headers, &tenant, true).await?;
+    let tx = hub.db.begin().await.map_err(internal)?;
+    let net = network::Entity::find_by_id(id)
+        .filter(network::Column::Workspace.eq(&tenant))
+        .one(&tx)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let row = registration::Entity::find_by_id(input.device_id)
+        .one(&tx)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    owned(&user)
+        .filter(enrollment::Column::Id.eq(&row.key))
+        .one(&tx)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if !license::available(&tx, hub.host.as_deref(), &row.machine)
+        .await
+        .map_err(internal)?
+    {
+        return Err(StatusCode::PAYMENT_REQUIRED);
+    }
+    let peers = device::Entity::find()
+        .filter(device::Column::Network.eq(id))
+        .all(&tx)
+        .await
+        .map_err(internal)?;
+    let node = if let Some(previous) = peers.iter().find(|node| node.machine == row.machine) {
+        membership::Entity::find_by_id(previous.id.clone())
+            .filter(membership::Column::Registration.eq(&row.id))
+            .one(&tx)
+            .await
+            .map_err(internal)?
+            .ok_or(StatusCode::CONFLICT)?;
+        let mut update = previous.clone().into_active_model();
+        update.status = Set("approved".into());
+        update.update(&tx).await.map_err(internal)?
+    } else {
+        let ip = (2..=254)
+            .map(|last| format!("{}.{last}", net.subnet))
+            .find(|ip| peers.iter().all(|node| &node.ip != ip))
+            .ok_or(StatusCode::CONFLICT)?;
+        let node = device::ActiveModel {
+            id: Set(Uuid::new_v4().to_string()),
+            network: Set(id),
+            machine: Set(row.machine),
+            hostname: Set(row.hostname),
+            os: Set(row.os),
+            version: Set(row.version),
+            ip: Set(ip),
+            status: Set("approved".into()),
+            seen: Set(row.seen),
+            running: Set(false),
+            failed: Set(false),
+        }
+        .insert(&tx)
+        .await
+        .map_err(internal)?;
+        membership::ActiveModel {
+            node: Set(node.id.clone()),
+            registration: Set(row.id),
+        }
+        .insert(&tx)
+        .await
+        .map_err(internal)?;
+        node
+    };
+    store::log(
+        &tx,
+        &user,
+        format!("Pro 加入网络：{} · {}", net.name, node.id),
+    )
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    Ok(Json(json!({"node":{"id":node.id}})))
+}
+
+async fn detach(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path((tenant, id)): Path<(String, String)>,
+) -> Reply {
+    actor(&hub, &headers, &tenant, true).await?;
+    change(State(hub), headers, Json(Change::Revoke { id })).await
+}
+
+async fn routes(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path((tenant, id)): Path<(String, i32)>,
+) -> Reply {
+    actor(&hub, &headers, &tenant, false).await?;
+    find_net(&hub, &tenant, id).await?;
+    let rows = device::Entity::find()
+        .filter(device::Column::Network.eq(id))
+        .filter(device::Column::Status.eq("approved"))
+        .all(&hub.db)
+        .await
+        .map_err(internal)?;
+    let mut routes = Vec::new();
+    for entry in policy::Entity::find()
+        .filter(policy::Column::Network.eq(id))
+        .all(&hub.db)
+        .await
+        .map_err(internal)?
+    {
+        let Some(node) = rows.iter().find(|node| node.id == entry.target) else {
+            continue;
+        };
+        let fields: Value = serde_json::from_str(&entry.body).map_err(internal)?;
+        for cidr in fields["proxy_cidrs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            routes.push(json!({"id":format!("{}:{cidr}",node.id),"cidr":cidr,"nodes":[{"id":node.id,"machine_id":node.machine,"hostname":node.hostname,"status":connection(node.seen)}]}));
+        }
+    }
+    Ok(Json(json!({"routes":routes,"quota_used":routes.len()})))
+}
+
+async fn config(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path((tenant, id)): Path<(String, String)>,
+) -> Reply {
+    actor(&hub, &headers, &tenant, false).await?;
+    let node = device::Entity::find_by_id(id.clone())
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let net = find_net(&hub, &tenant, node.network).await?;
+    let mut base =
+        json!({"no_tun":net.no_tun,"p2p_mode":if net.disable_p2p {"disabled"} else {"auto"}});
+    let mut local = json!({"ipv4":node.ip,"hostname":node.hostname});
+    let mut subnets = Vec::new();
+    for row in policy::Entity::find()
+        .filter(policy::Column::Network.eq(node.network))
+        .filter(policy::Column::Target.is_in([id.clone(), node.network.to_string()]))
+        .all(&hub.db)
+        .await
+        .map_err(internal)?
+    {
+        let fields: Value = serde_json::from_str(&row.body).map_err(internal)?;
+        let target = if row.target == id {
+            &mut local
+        } else {
+            &mut base
+        };
+        for name in [
+            "hostname",
+            "latency_first",
+            "proxy_forward_by_system",
+            "lazy_p2p",
+            "need_p2p",
+            "disable_sym_hole_punching",
+        ] {
+            if !fields[name].is_null() {
+                target[name] = fields[name].clone();
+            }
+        }
+        for (name, source, reverse) in [
+            ("hole_punch_udp_enabled", "disable_udp_hole_punching", true),
+            ("hole_punch_tcp_enabled", "disable_tcp_hole_punching", true),
+            ("kcp_input_enabled", "disable_kcp_input", true),
+            ("quic_input_enabled", "disable_quic_input", true),
+            ("magic_dns_enabled", "enable_magic_dns", false),
+            ("userspace_stack", "use_smoltcp", false),
+            ("quic_proxy_enabled", "enable_quic_proxy", false),
+            ("kcp_proxy_enabled", "enable_kcp_proxy", false),
+        ] {
+            if let Some(value) = fields[source].as_bool() {
+                target[name] = json!(value ^ reverse);
+            }
+        }
+        for cidr in fields["proxy_cidrs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            subnets.push(json!({"id":format!("{id}:{cidr}"),"cidr":cidr}));
+        }
+    }
+    let mut effective = base.clone();
+    if let (Some(dest), Some(source)) = (effective.as_object_mut(), local.as_object()) {
+        dest.extend(source.clone());
+    }
+    Ok(Json(
+        json!({"defaults":base,"override":local,"effective":effective,"assigned_subnet_routes":subnets,"config_scope":"node","apply_status":if node.failed {"failed"} else if node.running {"applied"} else {"pending"}}),
+    ))
+}

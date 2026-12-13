@@ -8,6 +8,12 @@ document.documentElement.lang = english ? 'en' : 'zh-CN'
 document.title = english ? 'MingHub · EasyTier console' : 'MingHub · EasyTier 控制台'
 
 const actions: Record<string, string> = {
+  导入授权: 'Imported license',
+  '授权 Pro 客户端': 'Authorized Pro client',
+  '拒绝 Pro 客户端': 'Denied Pro client',
+  '查看 Pro 接入密钥': 'Viewed Pro enrollment key',
+  '签发 Pro 接入密钥': 'Issued Pro enrollment key',
+  'Pro 加入网络': 'Pro joined network',
   登录: 'Signed in',
   修改密码: 'Changed password',
   查看接入密钥: 'Viewed access key',

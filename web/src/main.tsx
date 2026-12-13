@@ -32,6 +32,7 @@ type Device = {
 }
 type User = { name: string; role: string; workspace: string }
 type Overview = {
+  license: { used: number; plan: { tier: number; limit: number | null; expires_at: number | null; inactive: boolean } } | null
   user: User
   networks: Network[]
   devices: Device[]
@@ -443,6 +444,7 @@ function Policy({
 }
 
 function App() {
+  const [deviceCode, setDeviceCode] = useState(new URLSearchParams(location.search).get('device'))
   const [token, setToken] = useState(sessionStorage.getItem('session') ?? '')
   const [data, setData] = useState<Overview>()
   const [page, setPage] = useState(pages[0])
@@ -490,6 +492,9 @@ function App() {
               '请检查地址、密码长度或策略字段。子网需为不与虚拟网重叠的私有 IPv4 CIDR，出口需为同网络已批准的出口设备。',
             ),
             403: t('当前账号没有操作权限'),
+            402: t('设备已达授权上限，请先撤销其他设备或升级授权'),
+            404: t('记录不存在，或授权码已失效'),
+            422: t('请检查授权签名、绑定地址和有效期'),
             409: t('名称、IP、端口、设备状态或配置版本发生冲突，请刷新后重试'),
             429: t('请求过于频繁，请稍后重试'),
           } as Record<number, string>
@@ -669,6 +674,28 @@ function App() {
         ))}
       </nav>
       {message}
+      {deviceCode !== null && (
+        <Card pattern="app-green">
+          <h2>{t('授权 Pro 客户端')}</h2>
+          <p>{t('请核对客户端上的设备码。仅允许本人发起的请求，授权后客户端可以使用当前账号的网络管理权限。')}</p>
+          <form onSubmit={(event) => {
+            const { code } = form(event)
+            const approve = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'yes'
+            run(async () => {
+              await request('v1/auth/device/confirm', { code, approve })
+              history.replaceState(null, '', location.pathname)
+              setDeviceCode(null)
+              notify(approve ? t('已授权，请返回 Pro 客户端') : t('已拒绝授权'))
+            })
+          }}>
+            <Input name="code" required defaultValue={deviceCode} autoComplete="off" aria-label={t('设备码')} />
+            <div className="row">
+              <Button htmlType="submit" value="no" disabled={busy}>{t('拒绝')}</Button>
+              <Button htmlType="submit" value="yes" type="primary" disabled={busy}>{t('确认授权')}</Button>
+            </div>
+          </form>
+        </Card>
+      )}
       <section className="stats">
         {[
           [t('虚拟网络'), data.networks.length],
@@ -1069,6 +1096,25 @@ function App() {
       {page === pages[2] && (
         <Card>
           <h2>{t('工作区成员')}</h2>
+          {data.license && (
+            <details>
+              <summary>{t('实例授权')} · {[null, t('免费版'), t('专业版'), t('旗舰版')][data.license.plan.tier]} · {data.license.used} / {data.license.plan.limit ?? t('不限')}</summary>
+              <p>{data.license.plan.inactive ? t('授权已失效，当前按免费额度运行') : data.license.plan.expires_at ? `${t('有效期至')} ${date(data.license.plan.expires_at)}` : t('永久离线')}</p>
+              <p>{t('同一机器跨网络只计一次。导入签发给本机域名或 IPv4 的 .vk 文件。')}</p>
+              <form onSubmit={(event) => {
+                const { file } = form(event)
+                run(async () => {
+                  if (!(file instanceof File) || file.size > 8192) throw Error(t('授权文件过大'))
+                  await request('change', { action: 'license', document: await file.text() })
+                  setData(await request('overview'))
+                  notify(t('授权已更新'))
+                })
+              }}>
+                <input name="file" type="file" accept=".vk" required aria-label={t('导入授权')} />
+                <Button htmlType="submit" disabled={busy}>{t('导入授权')}</Button>
+              </form>
+            </details>
+          )}
           <details>
             <summary>{t('修改我的密码')}</summary>
             <form

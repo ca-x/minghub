@@ -101,9 +101,47 @@ jobs:
           path: minghub-image-${{ matrix.arch }}.tar.gz
           compression-level: 0
 
+  pro-client:
+    runs-on: ubuntu-24.04
+    needs: build
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: EasyTier-Pro/easytier-pro-app
+          ref: fc61a5c88ffde0602cfbd151addfa2007c37ca45
+          path: pro
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: minghub-linux-amd64
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.3'
+      - name: Run official Pro v1.0.8 client service against MingHub
+        run: |
+          curl -fsSL --retry 3 https://github.com/EasyTier/EasyTier/releases/download/v2.7.1/easytier-linux-x86_64-v2.7.1.zip -o core.zip
+          echo '8dc4f8576c7a4978c1f000630014b75ec88d172f6cb10935e72092ddd5ec7a9a  core.zip' | sha256sum -c -
+          unzip -j core.zip '*/easytier-core'
+          chmod +x minghub easytier-core
+          export TEST_CORE="$PWD/easytier-core" MINGHUB_HOST=127.0.0.1 MINGHUB_PUBLIC_URL=http://127.0.0.1:8080
+          MINGHUB_ADMIN_PASSWORD=$(openssl rand -hex 24)
+          export MINGHUB_ADMIN_PASSWORD
+          ./minghub &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          cp scripts/pro_client_test.dart pro/test/
+          cd pro
+          flutter pub get
+          flutter test --no-pub --reporter expanded test/pro_client_test.dart
+
   publish:
     if: github.event_name == 'push'
-    needs: build
+    needs: [build, pro-client]
     runs-on: ubuntu-24.04
     permissions:
       packages: write

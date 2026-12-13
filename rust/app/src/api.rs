@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
-    relay,
+    license, relay,
     store::{self, account, audit, device, history, network, now, policy},
 };
 use anyhow::{Result, ensure};
@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
+mod pro;
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +35,7 @@ pub struct Hub {
     relays: Mutex<HashMap<i32, Arc<NativeCoreInstance>>>,
     sessions: Mutex<HashMap<String, Session>>,
     login_slots: Semaphore,
+    pro: pro::Grants,
 }
 
 type Shared = Arc<Hub>;
@@ -124,6 +126,7 @@ impl Hub {
             relays: Mutex::new(relays),
             sessions: Mutex::default(),
             login_slots: Semaphore::new(3),
+            pro: pro::Grants::new()?,
         }))
     }
 
@@ -304,8 +307,16 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
             );
         }
     }
+    let subscription = if user.role == "admin" {
+        let plan = license::plan(&hub.db, hub.host.as_deref())
+            .await
+            .map_err(internal)?;
+        json!({"plan":plan,"used":license::seats(&hub.db).await.map_err(internal)?.len()})
+    } else {
+        Value::Null
+    };
     Ok(Json(
-        json!({"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"host":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"host":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -378,6 +389,9 @@ async fn access(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<i3
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Change {
+    License {
+        document: String,
+    },
     Create {
         name: String,
         peer: String,
@@ -437,6 +451,15 @@ async fn change(
     let mut created = None;
     let mut retired = None;
     let event = match change {
+        Change::License { document } => {
+            if actor.role != "admin" {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            license::install(&tx, document, hub.host.as_deref())
+                .await
+                .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+            "导入授权".to_owned()
+        }
         Change::Create {
             name,
             peer,
@@ -528,6 +551,11 @@ async fn change(
                 .exec(&tx)
                 .await
                 .map_err(internal)?;
+            store::membership::Entity::delete_many()
+                .filter(store::membership::Column::Node.is_in(nodes.iter().map(|node| &node.id)))
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
             policy::Entity::delete_many()
                 .filter(policy::Column::Network.eq(id))
                 .exec(&tx)
@@ -611,6 +639,13 @@ async fn change(
                 .map_err(internal)?
                 .ok_or(StatusCode::NOT_FOUND)?;
             let approve = matches!(change, Change::Approve { .. });
+            if approve
+                && !license::available(&tx, hub.host.as_deref(), &node.machine)
+                    .await
+                    .map_err(internal)?
+            {
+                return Err(StatusCode::PAYMENT_REQUIRED);
+            }
             let mut row = node.into_active_model();
             row.status = Set(if approve { "approved" } else { "revoked" }.into());
             let updated = row.update(&tx).await.map_err(internal)?;
@@ -796,6 +831,12 @@ async fn change(
             if removed.rows_affected == 0 {
                 return Err(StatusCode::NOT_FOUND);
             }
+            store::enrollment::Entity::delete_many()
+                .filter(store::enrollment::Column::Owner.eq(&name))
+                .filter(store::enrollment::Column::Workspace.eq(workspace))
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
             hub.sessions
                 .lock()
                 .await
@@ -852,6 +893,15 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/history/{id}/{target}", get(versions))
         .route("/api/access/{id}", post(access))
         .route("/api/change", post(change))
+        .route_layer(axum::middleware::from_fn(
+            |request: axum::extract::Request, next: axum::middleware::Next| async move {
+                if bearer(request.headers()).is_ok_and(|token| token.starts_with("pro_")) {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                next.run(request).await
+            },
+        ))
+        .nest("/api/v1", pro::router())
         .fallback(get(asset))
         .layer(axum::extract::DefaultBodyLimit::max(16384))
         .with_state(hub)
