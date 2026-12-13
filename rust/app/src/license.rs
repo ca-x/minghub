@@ -2,7 +2,8 @@ use crate::store::{device, now};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
+    QueryOrder, QuerySelect, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -120,7 +121,7 @@ pub async fn plan(db: &impl ConnectionTrait, host: Option<&str>) -> Result<Plan>
         return Plan::new(1, None);
     };
     let time = now().max(row.watermark);
-    if time > row.watermark {
+    if time - row.watermark >= 60 {
         record::Entity::update_many()
             .col_expr(
                 record::Column::Watermark,
@@ -141,10 +142,40 @@ pub async fn seats(db: &impl ConnectionTrait) -> Result<Vec<String>> {
         .filter(device::Column::Status.eq("approved"))
         .select_only()
         .column(device::Column::Machine)
+        .order_by_asc(device::Column::Machine)
         .distinct()
         .into_tuple::<String>()
         .all(db)
         .await?)
+}
+
+pub async fn reconcile(db: &DatabaseConnection, host: Option<&str>) -> Result<()> {
+    let tx = db.begin().await?;
+    if let Some(limit) = plan(&tx, host).await?.limit {
+        let approved = seats(&tx).await?;
+        if approved.len() > limit {
+            device::Entity::update_many()
+                .col_expr(
+                    device::Column::Status,
+                    sea_orm::sea_query::Expr::value("paused"),
+                )
+                .filter(device::Column::Status.eq("approved"))
+                .filter(device::Column::Machine.is_not_in(approved.into_iter().take(limit)))
+                .exec(&tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn monitor(db: &DatabaseConnection, host: Option<&str>) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        if let Err(error) = reconcile(db, host).await {
+            eprintln!("license reconciliation failed: {error}");
+        }
+    }
 }
 
 pub async fn available(
@@ -157,4 +188,50 @@ pub async fn available(
     };
     let approved = seats(db).await?;
     Ok(approved.len() < limit || approved.iter().any(|id| id == machine))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store;
+
+    #[tokio::test]
+    async fn device_limits_and_expiry_fallback() -> Result<()> {
+        assert_eq!(Plan::new(2, Some(100))?.limit, Some(200));
+        assert_eq!(Plan::new(3, None)?.limit, None);
+        assert!(Plan::new(4, None).is_err());
+        let db = store::open("sqlite::memory:").await?;
+        assert!(install(&db, "{}".into(), None).await.is_err());
+        for index in 0..52 {
+            device::ActiveModel {
+                id: Set(index.to_string()),
+                network: Set(index / 51),
+                machine: Set(format!("machine-{:02}", index % 51)),
+                hostname: Set(String::new()),
+                version: Set(String::new()),
+                os: Set(String::new()),
+                ip: Set(format!("10.77.1.{}", index + 2)),
+                status: Set("approved".into()),
+                seen: Set(0),
+                running: Set(false),
+                failed: Set(false),
+            }
+            .insert(&db)
+            .await?;
+        }
+        assert_eq!(seats(&db).await?.len(), 51);
+        reconcile(&db, None).await?;
+        assert_eq!(seats(&db).await?.len(), 50);
+        assert!(!available(&db, None, "new-machine").await?);
+        assert!(available(&db, None, "machine-00").await?);
+        assert_eq!(
+            device::Entity::find_by_id("50".to_owned())
+                .one(&db)
+                .await?
+                .unwrap()
+                .status,
+            "paused"
+        );
+        Ok(())
+    }
 }

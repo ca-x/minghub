@@ -47,8 +47,6 @@ Open <http://127.0.0.1:8080> and sign in as `admin`. For a remote server, run `s
 
 ## Connect two devices
 
-Use **Config server** in the standard EasyTier client. MingHub v0.1.0 does not implement the [EasyTier Pro App](https://github.com/EasyTier-Pro/easytier-pro-app) sign-in, workspace or runtime release APIs. The Pro device token field rejects full enrollment URLs. MingHub cannot replace the Pro console directly.
-
 1. Select **New network**. Name the network. If using an external shared peer, enter its URL, for example `tcp://relay.example.org:11010`. Keep the defaults for regular devices. No TUN skips the system virtual adapter.
 2. Select **Connect device**. Paste the URL into the configuration server field of the official GUI, or copy the CLI command. Verify the hostname is reachable from the device, especially when using an SSH tunnel.
 
@@ -110,6 +108,14 @@ Choose an online device and select **View traffic**. Samples arrive every four s
 ## Members and backups
 
 Viewers can inspect device status. Operators can approve devices, retrieve enrollment keys and edit policies. Administrators can create isolated workspaces. Changing a password ends every session for that account. The audit view lists the latest 100 actions.
+
+### Instance licensing
+
+Free allows 50 approved devices, Professional allows 200, and Ultimate has no device limit. All workspaces share the quota. A machine ID counts once across networks. Pending and revoked devices do not count.
+
+An administrator can import a `.vk` file under **Workspace members → Instance license** for offline activation. For a host-bound license, set `MINGHUB_HOST` to the domain or IPv4 address used at issuance. Perpetual licenses need no renewal. When a timed license expires, the free limit applies. Devices over the limit pause without losing their configuration. Approve them again after renewal.
+
+![Instance license](docs/screenshots/license.png)
 
 | [Members](docs/screenshots/members.png) | [Audit log](docs/screenshots/audit.png) |
 |---|---|

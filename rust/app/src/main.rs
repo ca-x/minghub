@@ -32,12 +32,17 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "11010".into())
         .parse()?;
     anyhow::ensure!(base != 0 && rpc.port() != 0, "ports must be non-zero");
-    let hub = api::Hub::new(db.clone(), env::var("MINGHUB_HOST").ok(), rpc.port(), base).await?;
+    let host = env::var("MINGHUB_HOST")
+        .ok()
+        .filter(|name| !name.is_empty());
+    let hub = api::Hub::new(db.clone(), host, rpc.port(), base).await?;
+    license::reconcile(&db, hub.host.as_deref()).await?;
     eprintln!(
         "MingHub http://{} | EasyTier tcp://{rpc}",
         http.local_addr()?
     );
     let result = tokio::select! {
+        _ = license::monitor(&hub.db,hub.host.as_deref()) => Ok(()),
         result = control::serve(listener, db, hub.clients.clone()) => result,
         result = axum::serve(http, api::router(hub.clone())) => result.map_err(Into::into),
         _ = shutdown() => Ok(()),

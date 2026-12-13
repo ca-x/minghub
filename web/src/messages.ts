@@ -1,4 +1,5 @@
 export const messages = {
+  '授权额度不足，已暂停': 'Paused: license limit reached',
   '设备已达授权上限，请先撤销其他设备或升级授权': 'Device limit reached. Revoke another device or upgrade your license.',
   '记录不存在，或授权码已失效': 'Record not found or device code expired.',
   '请检查授权签名、绑定地址和有效期': 'Check the license signature, hostname and expiry.',

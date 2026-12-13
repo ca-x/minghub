@@ -3,6 +3,7 @@ services:
     image: ${MINGHUB_IMAGE:-ghcr.io/ca-x/minghub:latest}
     restart: unless-stopped
     environment:
+      MINGHUB_HOST: ${MINGHUB_HOST:-}
       MINGHUB_PUBLIC_URL: ${MINGHUB_PUBLIC_URL:-}
       MINGHUB_ADMIN_PASSWORD: ${MINGHUB_ADMIN_PASSWORD:?set a strong password in .env}
     ports:

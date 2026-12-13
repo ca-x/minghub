@@ -2,6 +2,139 @@ use super::*;
 use crate::store::{enrollment, membership, registration};
 use axum::{Form, routing::delete};
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::HeartbeatRequest;
+
+    #[tokio::test]
+    async fn device_grants_rotate_and_memberships_are_scoped() -> Result<()> {
+        let db = store::open("sqlite::memory:").await?;
+        account::ActiveModel {
+            name: Set("admin".into()),
+            role: Set("admin".into()),
+            workspace: Set("home".into()),
+            password: Set("fixture".into()),
+        }
+        .insert(&db)
+        .await?;
+        let mut hub = Hub::new(db.clone(), None, 22020, 11010).await?;
+        Arc::get_mut(&mut hub).unwrap().pro.origin = Some("https://example.org".into());
+        let state = State(hub.clone());
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer browser".parse()?);
+        hub.sessions.lock().await.insert(
+            "browser".into(),
+            Session {
+                name: "admin".into(),
+                hash: "fixture".into(),
+                expires: now() + 600,
+            },
+        );
+        let Json(info) = start(state.clone()).await.unwrap();
+        let poll = || {
+            Form(Poll {
+                device_code: info["device_code"].as_str().unwrap().into(),
+                grant_type: "urn:ietf:params:oauth:grant-type:device_code".into(),
+            })
+        };
+        assert_eq!(
+            exchange(state.clone(), poll()).await.unwrap_err().1["error"],
+            "authorization_pending"
+        );
+        let _ = confirm(
+            state.clone(),
+            headers.clone(),
+            Json(Decision {
+                code: info["user_code"].as_str().unwrap().into(),
+                approve: true,
+            }),
+        )
+        .await
+        .unwrap();
+        let Json(session) = exchange(state.clone(), poll()).await.unwrap();
+        assert!(exchange(state.clone(), poll()).await.is_err());
+        let request = || {
+            Form(Refresh {
+                refresh_token: session["refresh_token"].as_str().unwrap().into(),
+            })
+        };
+        let Json(rotated) = refresh(state.clone(), request()).await.unwrap();
+        assert!(refresh(state.clone(), request()).await.is_err());
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", rotated["access_token"].as_str().unwrap()).parse()?,
+        );
+        assert_eq!(
+            networks(state.clone(), headers.clone(), Path("other".into()))
+                .await
+                .unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
+        let Json(key) = create_key(
+            state.clone(),
+            headers.clone(),
+            Path("home".into()),
+            Json(NewKey {
+                display_name: "test".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let heartbeat = HeartbeatRequest {
+            machine_id: Some(Uuid::new_v4().into()),
+            user_token: key["bootstrap_token"].as_str().unwrap().into(),
+            ..Default::default()
+        };
+        assert!(store::pro_heartbeat(&db, &heartbeat).await?.is_empty());
+        let Json(list) = devices(state.clone(), headers.clone(), Path("home".into()))
+            .await
+            .unwrap();
+        let device_id = list[0]["id"].as_str().unwrap();
+        let mut ids = Vec::new();
+        for name in ["studio", "home"] {
+            let Json(created) = change(
+                state.clone(),
+                headers.clone(),
+                Json(Change::Create {
+                    name: name.into(),
+                    peer: "tcp://localhost:11010".into(),
+                    no_tun: true,
+                    disable_p2p: false,
+                }),
+            )
+            .await
+            .unwrap();
+            let net = serde_json::from_value(created["created"].clone())?;
+            let Json(joined) = attach(
+                state.clone(),
+                headers.clone(),
+                Path(("home".into(), net)),
+                Json(Attach {
+                    device_id: device_id.into(),
+                }),
+            )
+            .await
+            .unwrap();
+            ids.push(joined["node"]["id"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(license::seats(&db).await?.len(), 1);
+        assert_eq!(store::pro_heartbeat(&db, &heartbeat).await?.len(), 2);
+        let _ = detach(state, headers, Path(("home".into(), ids[0].clone())))
+            .await
+            .unwrap();
+        assert_eq!(
+            store::pro_heartbeat(&db, &heartbeat)
+                .await?
+                .iter()
+                .filter(|(_, node)| node.status == "approved")
+                .count(),
+            1
+        );
+        Ok(())
+    }
+}
+
 struct Challenge {
     code: String,
     expires: i64,

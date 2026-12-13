@@ -921,6 +921,7 @@ function App() {
                       options={Object.entries({
                         all: t('全部状态'),
                         pending: t('待审批'),
+                        paused: t('授权额度不足，已暂停'),
                         approved: t('已批准'),
                         revoked: t('已撤销'),
                         online: t('在线'),
@@ -969,7 +970,7 @@ function App() {
                       </small>
                       <div className="row spread">
                         <span>
-                          {node.status === 'pending'
+                          {node.status === 'paused' ? t('授权额度不足，已暂停') : node.status === 'pending'
                             ? t('待审批')
                             : node.status === 'revoked'
                               ? t('已撤销')
