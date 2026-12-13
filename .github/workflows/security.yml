@@ -1,0 +1,49 @@
+name: Security checks
+on:
+  schedule:
+    - cron: '41 3 * * 2'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dependencies:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm audit --prefix web
+      - uses: taiki-e/install-action@d5571feaf0c8ff6854640432b6470e113fcd17d1
+        with:
+          tool: cargo-audit
+      - name: Report RustSec advisories
+        run: |
+          status=0
+          cargo audit --json > rustsec.json || status=$?
+          jq -e '.database and (.vulnerabilities.count | type == "number")' rustsec.json
+          jq -r '.vulnerabilities.list[] | [.advisory.id, .package.name, .package.version] | @tsv' rustsec.json
+          if [[ $status != 0 ]]; then
+            jq -e '.vulnerabilities.count > 0' rustsec.json
+            echo "::warning::RustSec reported dependency advisories. Review the full report and SECURITY.md."
+          fi
+          jq -r '"RustSec: \(.vulnerabilities.count) advisories, \([.warnings[][]] | length) warnings"' rustsec.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustsec-report
+          path: rustsec.json
+  release-integrity:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify latest release archives and protocol
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R "$GITHUB_REPOSITORY"
+          for item in minghub-{linux,image}-{amd64,arm64}.tar.gz easytier.bin; do
+            test -s "$item"
+            sha256sum "$item" >> actual
+          done
+          diff -u <(sort SHA256SUMS) <(sort actual)
