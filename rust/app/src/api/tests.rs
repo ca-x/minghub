@@ -116,12 +116,65 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
     assert_eq!(rows.as_array().unwrap().len(), 10);
     assert_eq!(rows[0]["revision"], 13);
     assert_eq!(rows[0]["body"], r#"{"latency_first":true}"#);
+    let gateway = |target: &str, revision, fields: Value| {
+        Json(Change::Policy {
+            id,
+            revision,
+            device: Some(target.into()),
+            fields: fields.as_object().unwrap().clone(),
+        })
+    };
+    let exit = json!({"exit_nodes":["10.77.1.3"]});
+    assert_eq!(
+        change(
+            state.clone(),
+            headers.clone(),
+            gateway(&second.id, 14, exit.clone())
+        )
+        .await
+        .unwrap_err(),
+        StatusCode::BAD_REQUEST
+    );
     let _ = change(
         state.clone(),
         headers.clone(),
         Json(Change::Approve {
             id: first.id.clone(),
         }),
+    )
+    .await
+    .unwrap();
+    let _ = change(
+        state.clone(),
+        headers.clone(),
+        gateway(
+            &first.id,
+            14,
+            json!({"enable_exit_node":true,"proxy_cidrs":["192.168.20.0/24"]}),
+        ),
+    )
+    .await
+    .unwrap();
+    for invalid in [
+        json!({"exit_nodes":["10.77.2.3"]}),
+        json!({"exit_nodes":["10.77.1.2"]}),
+        json!({"enable_exit_node":true,"exit_nodes":["10.77.1.3"]}),
+    ] {
+        assert_eq!(
+            change(
+                state.clone(),
+                headers.clone(),
+                gateway(&second.id, 15, invalid)
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let _ = change(
+        state.clone(),
+        headers.clone(),
+        gateway(&second.id, 15, exit),
     )
     .await
     .unwrap();

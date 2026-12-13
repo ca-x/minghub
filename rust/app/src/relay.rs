@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub async fn start(network: &network::Model, port: u16) -> Result<Arc<NativeCoreInstance>> {
     let config = TomlConfigLoader::default();
     config.set_inst_name(network.mesh.clone());
+    config.set_hostname(Some(format!("minghub-relay-{}", network.id)));
     config.set_network_identity(NetworkIdentity::new(
         network.mesh.clone(),
         network.secret.clone(),

@@ -1,6 +1,6 @@
 # MingHub 迁移验证
 
-基线为 `origin/easytier-console` 的 `b9abb2d:console/server`，使用 Go 1.27.3。Go `netcfg`、`nodeauth`、`store` 测试通过；`cmd/console` 缺少预构建的 `webdist`，`api.TestCheckWebSocketTLSSuccess` 返回证书校验警告，原工程全量测试未通过。
+Go 版归档标签 [`go-console-archive`](https://github.com/ca-x/minghub/tree/go-console-archive) 指向 `b9abb2d:console/server` 所在提交，使用 Go 1.27.3。Go `netcfg`、`nodeauth`、`store` 测试通过；`cmd/console` 缺少预构建的 `webdist`，`api.TestCheckWebSocketTLSSuccess` 返回证书校验警告，原工程全量测试未通过。
 
 ## hashutil
 

@@ -63,6 +63,16 @@ async fn official_client_lifecycle() -> Result<()> {
     assert!(client.is_connected());
     assert!(manager.instance_ids().is_empty());
     assert_eq!(pending.status, "pending");
+    store::policy::ActiveModel {
+        network: Set(net.id),
+        target: Set(pending.id.clone()),
+        body: Set(
+            r#"{"enable_exit_node":true,"proxy_cidrs":["192.168.123.0/24"],"use_smoltcp":true}"#
+                .into(),
+        ),
+    }
+    .insert(&db)
+    .await?;
     let mut row = pending.into_active_model();
     row.status = Set("approved".into());
     let approved = row.update(&db).await?;
@@ -103,6 +113,13 @@ async fn official_client_lifecycle() -> Result<()> {
     .await
     .expect("second heartbeat");
     assert_ne!(other.ip, approved.ip);
+    store::policy::ActiveModel {
+        network: Set(net.id),
+        target: Set(other.id.clone()),
+        body: Set(serde_json::json!({"exit_nodes":[approved.ip]}).to_string()),
+    }
+    .insert(&db)
+    .await?;
     let mut row = other.into_active_model();
     row.status = Set("approved".into());
     let other = row.update(&db).await?;
@@ -145,6 +162,26 @@ async fn official_client_lifecycle() -> Result<()> {
     let mut bytes = [0; 7];
     timeout(deadline, incoming.read_exact(&mut bytes)).await??;
     assert_eq!(&bytes, b"minghub");
+    let gateway = sender.peer_id();
+    timeout(deadline, async {
+        while receiver
+            .peer_manager()
+            .get_msg_dst_peer_ipv4(&std::net::Ipv4Addr::new(192, 168, 123, 2))
+            .await
+            != (vec![gateway], false)
+        {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("advertised LAN route");
+    assert_eq!(
+        receiver
+            .peer_manager()
+            .get_msg_dst_peer_ipv4(&"203.0.113.1".parse()?)
+            .await,
+        (vec![gateway], true)
+    );
     assert!(clients.inspect(&approved.id, "expired").await.is_err());
     let snapshot = clients.inspect(&approved.id, &net.token).await?;
     assert_eq!(snapshot["peer"], sender.peer_id());

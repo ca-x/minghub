@@ -1,9 +1,11 @@
+import { t, Preferences, auditEvent } from './locale'
 import 'animal-island-ui/style'
 import { Button, Card, Input, Select, Switch, Tag, Title } from 'animal-island-ui'
 import { useEffect, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import logo from '../../logo.png'
 import './style.css'
+import { Topology } from './Topology'
 
 type Network = {
   id: number
@@ -45,16 +47,17 @@ type Overview = {
   now: number
 }
 const roles: Record<string, string> = {
-  admin: '管理员',
-  viewer: '只读成员',
-  operator: '运维成员',
-  owner: '独立工作区',
+  admin: t('管理员'),
+  viewer: t('只读成员'),
+  operator: t('运维成员'),
+  owner: t('独立工作区'),
 }
-const date = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-CN', { hour12: false })
-const pages = ['网络与设备', '中继监控', '工作区成员', '审计日志']
+const date = (seconds: number) =>
+  new Date(seconds * 1000).toLocaleString(document.documentElement.lang, { hour12: false })
+const pages = [t('网络与设备'), t('中继监控'), t('工作区成员'), t('审计日志')]
 const online = (data: Overview, node: Device) => data.now - node.seen < 20
 
-type Snapshot = {
+export type Snapshot = {
   peer: number
   time: number
   running: boolean
@@ -70,6 +73,7 @@ type Snapshot = {
     cost: number
   }[]
   links: {
+    id: string
     peer: number
     protocol: string | null
     latency: number | null
@@ -90,7 +94,7 @@ function Diagnostics({ load, revision }: { load: () => Promise<Snapshot>; revisi
       show(await load())
     } catch {
       show(undefined)
-      warn('未取得实例快照，请确认客户端已启动并保持连接后重试。')
+      warn(t('未取得实例快照，请确认客户端已启动并保持连接后重试。'))
     } finally {
       setBusy(false)
     }
@@ -99,37 +103,42 @@ function Diagnostics({ load, revision }: { load: () => Promise<Snapshot>; revisi
     <div className="stack">
       <div className="row">
         <Button loading={busy} disabled={busy} onClick={refresh}>
-          {snapshot ? '刷新诊断' : '连接诊断'}
+          {snapshot ? t('刷新诊断') : t('连接诊断')}
         </Button>
-        {snapshot && <Button onClick={() => show(undefined)}>收起</Button>}
+        {snapshot && <Button onClick={() => show(undefined)}>{t('收起')}</Button>}
         {error && <small role="alert">{error}</small>}
       </div>
       {snapshot && (
-        <section className="snapshot stack" aria-label="实例快照">
+        <section className="snapshot stack" aria-label={t('实例快照')}>
           <strong>
-            Peer {snapshot.peer} · {snapshot.running ? '运行中' : '未运行'} · {date(snapshot.time)}
+            Peer {snapshot.peer} · {snapshot.running ? t('运行中') : t('未运行')} · {date(snapshot.time)}
           </strong>
           <small>
-            最近下发版本 {snapshot.revision ?? '—'} / 目标版本 {revision} · UDP NAT {snapshot.udp} · TCP
-            NAT {snapshot.tcp}
+            {t('最近下发版本')} {snapshot.revision ?? '—'} {t('/ 目标版本')} {revision} · UDP NAT{' '}
+            {snapshot.udp} · TCP NAT {snapshot.tcp}
           </small>
-          <strong>活动连接 · {snapshot.links.length}</strong>
+          <strong>
+            {t('活动连接 ·')} {snapshot.links.length}
+          </strong>
           {snapshot.links.map((link, index) => (
             <div key={index}>
-              <Tag color="app-green">{link.protocol || '未知协议'}</Tag> Peer {link.peer} ·{' '}
-              {link.latency ? `${(link.latency / 1000).toFixed(1)} ms` : '延迟未知'} · 丢包{' '}
+              <Tag color="app-green">{link.protocol || t('未知协议')}</Tag> Peer {link.peer} ·{' '}
+              {link.latency ? `${(link.latency / 1000).toFixed(1)} ms` : t('延迟未知')} {t('· 丢包')}{' '}
               {link.loss == null ? '—' : `${(link.loss * 100).toFixed(1)}%`}
               <br />
               <small>
-                接收 {link.rx?.toLocaleString() ?? '—'} B · 发送 {link.tx?.toLocaleString() ?? '—'} B
+                {t('接收')} {link.rx?.toLocaleString() ?? '—'} {t('B · 发送')}{' '}
+                {link.tx?.toLocaleString() ?? '—'} B
               </small>
             </div>
           ))}
-          <strong>路由 · {snapshot.routes.length}</strong>
+          <strong>
+            {t('路由 ·')} {snapshot.routes.length}
+          </strong>
           {snapshot.routes.map((route, index) => (
             <div className="route" key={index}>
               <div>
-                {route.host || `Peer ${route.peer}`} · {route.ip || '无虚拟地址'}
+                {route.host || `Peer ${route.peer}`} · {route.ip || t('无虚拟地址')}
                 <br />
                 <small>
                   Peer {route.peer} {route.subnets.join(' · ')}
@@ -137,17 +146,17 @@ function Diagnostics({ load, revision }: { load: () => Promise<Snapshot>; revisi
               </div>
               <strong>
                 {route.peer === snapshot.peer
-                  ? '本机'
+                  ? t('本机')
                   : !route.via
-                    ? '下一跳未知'
+                    ? t('下一跳未知')
                     : route.peer === route.via
-                      ? '直连'
-                      : `经 Peer ${route.via} 中转`}{' '}
-                · 开销 {route.cost}
+                      ? t('直连')
+                      : `${t('经 Peer')} ${route.via} ${t('中转')}`}{' '}
+                {t('· 开销')} {route.cost}
               </strong>
             </div>
           ))}
-          <small>来自客户端的瞬时快照，每项最多 512 条。路由可见不代表业务端口可达。</small>
+          <small>{t('来自客户端的瞬时快照，每项最多 512 条。路由可见不代表业务端口可达。')}</small>
         </section>
       )}
     </div>
@@ -190,7 +199,7 @@ function Policy({
     try {
       set(JSON.stringify({ ...parse(), ...value }, null, 2))
     } catch {
-      warn('请先修正 JSON 格式')
+      warn(t('请先修正 JSON 格式'))
     }
   }
   function submit() {
@@ -210,23 +219,113 @@ function Policy({
         },
       )
     } catch {
-      warn('需要 JSON 对象，请检查字段、引号和逗号')
+      warn(t('需要 JSON 对象，请检查字段、引号和逗号'))
     }
   }
+  const gateways = data.devices.filter(
+    (candidate) =>
+      candidate.network === net.id &&
+      candidate.id !== node?.id &&
+      candidate.status === 'approved' &&
+      JSON.parse(data.policies.find((row) => row.target === candidate.id)?.body ?? '{}')
+        .enable_exit_node === true,
+  )
+  let fields
+  try {
+    fields = parse()
+  } catch {
+    fields = null
+  }
+  const exits = Array.isArray(fields?.exit_nodes) ? fields.exit_nodes : []
+  const [lan, setLan] = useState('')
+  const advertised = Array.isArray(fields?.proxy_cidrs) ? fields.proxy_cidrs.map(String) : []
   return (
     <details>
-      <summary>{node ? '设备覆盖' : '网络策略'} · ACL / 路由 / 端口转发</summary>
+      <summary>
+        {node ? t('设备覆盖 · 子网与出口节点') : t('网络策略')} {t('· ACL / 路由 / 端口转发')}
+      </summary>
       <div className="stack">
         <small>
-          {node ? '同名字段优先使用设备值，列表整体替换。' : '应用到本网络所有已批准设备。'} 使用官方
-          NetworkConfig 字段，保存空对象可清除。以下示例只写入草稿。
+          {node ? t('同名字段优先使用设备值，列表整体替换。') : t('应用到本网络所有已批准设备。')}{' '}
+          {t('使用官方 NetworkConfig 字段，保存空对象可清除。以下示例只写入草稿。')}
         </small>
+        {node && fields && (
+          <section className="snapshot stack">
+            <strong>{t('宣告局域网 · Advertise routes')}</strong>
+            <small>
+              {t('仅在能访问目标局域网的设备上设置私有 IPv4 网段。应用前请检查访问权限和网段冲突。')}
+            </small>
+            <Input
+              aria-label={t('局域网 CIDR')}
+              placeholder="192.168.10.0/24"
+              value={lan}
+              onChange={(event) => setLan(event.target.value)}
+            />
+            <div className="row">
+              <Button
+                disabled={!lan.trim()}
+                onClick={() => {
+                  preset({ proxy_cidrs: [...new Set([...advertised, lan.trim()])] })
+                  setLan('')
+                }}
+              >
+                {t('添加网段')}
+              </Button>
+              {advertised.map((cidr: string, index: number) => (
+                <Button
+                  key={index}
+                  onClick={() =>
+                    preset({
+                      proxy_cidrs: advertised.filter(
+                        (_: string, position: number) => position !== index,
+                      ),
+                    })
+                  }
+                >
+                  {cidr} ×
+                </Button>
+              ))}
+            </div>
+            <div className="row spread">
+              <strong>{t('允许作为出口节点')}</strong>
+              <Switch
+                aria-label={t('允许作为出口节点')}
+                checked={fields.enable_exit_node === true}
+                disabled={exits.length > 0}
+                onChange={(enabled) => preset({ enable_exit_node: enabled })}
+              />
+            </div>
+            {!fields.enable_exit_node && (
+              <>
+                <strong>{t('使用出口节点 · Exit node')}</strong>
+                <Select
+                  aria-label={t('使用出口节点')}
+                  value={exits.length ? String(exits[0]) : 'none'}
+                  onChange={(ip) => preset({ exit_nodes: ip === 'none' ? [] : [ip] })}
+                  options={[
+                    { key: 'none', label: t('不使用出口') },
+                    ...gateways.map((candidate) => ({
+                      key: candidate.ip,
+                      label: `${candidate.hostname} · ${candidate.ip}${online(data, candidate) ? '' : ' ' + t('· 离线')}`,
+                    })),
+                    ...(exits.length && !gateways.some((candidate) => candidate.ip === exits[0])
+                      ? [{ key: String(exits[0]), label: `${t('不可用 ·')} ${exits[0]}` }]
+                      : []),
+                  ]}
+                />
+                {exits.length > 1 && <small>{t('已设置多个出口，重新选择将替换整个列表。')}</small>}
+              </>
+            )}
+            <small>
+              {t(
+                '出口能看到经它转发的流量。仅对进入 EasyTier 的流量生效，不会强制更改系统默认路由。修改后需在下方保存策略。',
+              )}
+            </small>
+          </section>
+        )}
         <div className="row">
           <Button size="small" onClick={() => preset({ latency_first: true })}>
-            低延迟优先
-          </Button>
-          <Button size="small" onClick={() => preset({ proxy_cidrs: ['192.168.10.0/24'] })}>
-            子网代理
+            {t('低延迟优先')}
           </Button>
           <Button
             size="small"
@@ -244,7 +343,7 @@ function Policy({
               })
             }
           >
-            TCP 转发
+            {t('TCP 转发')}
           </Button>
           <Button
             size="small"
@@ -275,11 +374,11 @@ function Policy({
               })
             }
           >
-            入站 ACL
+            {t('入站 ACL')}
           </Button>
         </div>
         <textarea
-          aria-label="策略 JSON"
+          aria-label={t('策略 JSON')}
           rows={8}
           value={text}
           spellCheck={false}
@@ -287,7 +386,10 @@ function Policy({
         />
         {warning && <strong role="alert">{warning}</strong>}
         {draft && draft.revision !== net.revision && (
-          <small>服务器已更新至版本 {net.revision}，请重新载入后再编辑。</small>
+          <small>
+            {t('服务器已更新至版本')} {net.revision}
+            {t('，请重新载入后再编辑。')}
+          </small>
         )}
         <div className="row">
           <Button
@@ -295,7 +397,7 @@ function Policy({
             disabled={busy || !draft || draft.revision !== net.revision}
             onClick={submit}
           >
-            保存策略
+            {t('保存策略')}
           </Button>
           <Button
             onClick={() => {
@@ -303,34 +405,35 @@ function Policy({
               warn('')
             }}
           >
-            重新载入
+            {t('重新载入')}
           </Button>
           <Button
             onClick={async () => {
               try {
                 list(await request(`history/${net.id}/${target}`))
               } catch {
-                warn('无法获取历史版本')
+                warn(t('无法获取历史版本'))
               }
             }}
           >
-            历史版本
+            {t('历史版本')}
           </Button>
         </div>
-        {versions && !versions.length && <small>暂无历史版本</small>}
+        {versions && !versions.length && <small>{t('暂无历史版本')}</small>}
         {versions?.map((version) => (
           <div key={version.revision} className="row spread">
             <small>
-              版本 {version.revision} · {date(version.time)} 由 {version.replaced_by} 替换
+              {t('版本')} {version.revision} · {date(version.time)} {t('由')} {version.replaced_by}{' '}
+              {t('替换')}
             </small>
             <Button
               size="small"
               onClick={() => {
-                if (!draft || confirm('用此版本替换当前草稿？保存后才会下发。'))
+                if (!draft || confirm(t('用此版本替换当前草稿？保存后才会下发。')))
                   set(JSON.stringify(JSON.parse(version.body), null, 2))
               }}
             >
-              载入草稿
+              {t('载入草稿')}
             </Button>
           </div>
         ))}
@@ -375,20 +478,22 @@ function App() {
     })
     if (response.status === 401) {
       clear()
-      throw Error(path === 'login' ? '账号或密码不正确' : '登录已过期，请重新登录')
+      throw Error(path === 'login' ? t('账号或密码不正确') : t('登录已过期，请重新登录'))
     }
     if (response.status === 403 && path === 'password')
-      throw Error('当前密码不正确，或新密码与原密码相同')
+      throw Error(t('当前密码不正确，或新密码与原密码相同'))
     if (!response.ok)
       throw Error(
         (
           {
-            400: '请检查地址、密码长度或策略字段',
-            403: '当前账号没有操作权限',
-            409: '名称、IP、端口、设备状态或配置版本发生冲突，请刷新后重试',
-            429: '请求过于频繁，请稍后重试',
+            400: t(
+              '请检查地址、密码长度或策略字段。子网需为不与虚拟网重叠的私有 IPv4 CIDR，出口需为同网络已批准的出口设备。',
+            ),
+            403: t('当前账号没有操作权限'),
+            409: t('名称、IP、端口、设备状态或配置版本发生冲突，请刷新后重试'),
+            429: t('请求过于频繁，请稍后重试'),
           } as Record<number, string>
-        )[response.status] ?? `操作失败 (${response.status})`,
+        )[response.status] ?? `${t('操作失败 (')}${response.status})`,
       )
     return response.json()
   }
@@ -398,7 +503,7 @@ function App() {
     try {
       await task()
     } catch (error) {
-      notify(error instanceof Error ? error.message : '操作失败')
+      notify(error instanceof Error ? error.message : t('操作失败'))
     } finally {
       setBusy(false)
     }
@@ -411,7 +516,7 @@ function App() {
         const value = await request('overview')
         if (current) setData(value)
       } catch {
-        if (current) notify('无法刷新，请检查网络或重新登录')
+        if (current) notify(t('无法刷新，请检查网络或重新登录'))
       }
     }
     refresh()
@@ -427,7 +532,7 @@ function App() {
       if (created) select(created)
       success?.()
       setData(await request('overview'))
-      notify('已保存，在线设备将在下次心跳同步')
+      notify(t('已保存，在线设备将在下次心跳同步'))
     })
   }
   const form = (event: FormEvent<HTMLFormElement>) => {
@@ -438,13 +543,14 @@ function App() {
     <div className="notice" role="status">
       {notice}
       <Button type="text" onClick={() => notify('')}>
-        关闭
+        {t('关闭')}
       </Button>
     </div>
   )
   if (!data)
     return (
       <main className="login">
+        <Preferences />
         <Card pattern="app-green">
           <form
             onSubmit={(event) => {
@@ -458,23 +564,23 @@ function App() {
           >
             <img width="116" height="116" src={logo} alt="" />
             <h1>MingHub</h1>
-            <Title color="app-teal">EasyTier 私有控制台</Title>
+            <Title color="app-teal">{t('EasyTier 私有控制台')}</Title>
             <label>
-              账号
+              {t('账号')}
               <Input name="name" autoComplete="username" defaultValue="admin" required />
             </label>
             <label>
-              密码
+              {t('密码')}
               <Input
                 name="password"
                 type="password"
                 autoComplete="current-password"
                 required
-                placeholder="输入管理员或成员密码"
+                placeholder={t('输入管理员或成员密码')}
               />
             </label>
             <Button type="primary" htmlType="submit" block loading={busy}>
-              进入工作区
+              {t('进入工作区')}
             </Button>
             {message}
           </form>
@@ -503,9 +609,9 @@ function App() {
   const endpoint = `tcp://${data.host || location.hostname}:${data.port}/${key}`
   function copy(value: string) {
     run(async () => {
-      if (!navigator.clipboard) throw Error('当前页面不是安全上下文，请手动选择地址复制')
+      if (!navigator.clipboard) throw Error(t('当前页面不是安全上下文，请手动选择地址复制'))
       await navigator.clipboard.writeText(value)
-      notify('已复制到剪贴板')
+      notify(t('已复制到剪贴板'))
     })
   }
   const settings = (
@@ -516,10 +622,10 @@ function App() {
   ) => (
     <div className="row">
       <span>
-        无 TUN <Switch aria-label="无 TUN" checked={noTun} onChange={onTun} />
+        {t('无 TUN')} <Switch aria-label={t('无 TUN')} checked={noTun} onChange={onTun} />
       </span>
       <span>
-        仅中继 <Switch aria-label="仅中继" checked={relayOnly} onChange={onRelay} />
+        {t('仅中继')} <Switch aria-label={t('仅中继')} checked={relayOnly} onChange={onRelay} />
       </span>
     </div>
   )
@@ -534,6 +640,7 @@ function App() {
           </div>
         </div>
         <div className="row">
+          <Preferences />
           <strong>{data.user.name}</strong>
           <Tag color="app-green">{roles[data.user.role]}</Tag>
           <Button
@@ -542,7 +649,7 @@ function App() {
               clear()
             }}
           >
-            退出
+            {t('退出')}
           </Button>
         </div>
       </header>
@@ -564,10 +671,10 @@ function App() {
       {message}
       <section className="stats">
         {[
-          ['虚拟网络', data.networks.length],
-          ['在线设备', data.devices.filter((node) => online(data, node)).length],
-          ['待审批', data.devices.filter((node) => node.status === 'pending').length],
-          ['内置中继', Object.keys(data.peers).length],
+          [t('虚拟网络'), data.networks.length],
+          [t('在线设备'), data.devices.filter((node) => online(data, node)).length],
+          [t('待审批'), data.devices.filter((node) => node.status === 'pending').length],
+          [t('内置中继'), Object.keys(data.peers).length],
         ].map(([name, count]) => (
           <div key={name}>
             <strong>{count}</strong>
@@ -580,7 +687,7 @@ function App() {
           <aside>
             <Card>
               <div className="stack">
-                <Title size="small">我的网络</Title>
+                <Title size="small">{t('我的网络')}</Title>
                 {data.networks.map((item) => (
                   <Button
                     key={item.id}
@@ -602,7 +709,7 @@ function App() {
                       setKey('')
                     }}
                   >
-                    新建网络
+                    {t('新建网络')}
                   </Button>
                 )}
               </div>
@@ -620,34 +727,36 @@ function App() {
                     )
                   }}
                 >
-                  <h2>创建虚拟网络</h2>
+                  <h2>{t('创建虚拟网络')}</h2>
                   <label>
-                    网络名称
-                    <Input name="name" required maxLength={40} placeholder="例如：家庭实验室" />
+                    {t('网络名称')}
+                    <Input name="name" required maxLength={40} placeholder={t('例如：家庭实验室')} />
                   </label>
                   {data.host && (
                     <div className="row">
-                      使用外部中继
-                      <Switch aria-label="使用外部中继" checked={external} onChange={setExternal} />
+                      {t('使用外部中继')}
+                      <Switch aria-label={t('使用外部中继')} checked={external} onChange={setExternal} />
                     </div>
                   )}
                   {external || !data.host ? (
                     <label>
-                      外部共享节点地址
+                      {t('外部共享节点地址')}
                       <Input name="peer" required placeholder="tcp://relay.example.com:11010" />
                     </label>
                   ) : (
-                    <p>将在 {data.host} 启动独立中继，请在创建后查看需映射的端口。</p>
+                    <p>
+                      {t('将在')} {data.host} {t('启动独立中继，请在创建后查看需映射的端口。')}
+                    </p>
                   )}
                   {settings(noTun, relayOnly, setNoTun, setRelayOnly)}
-                  <small>普通客户端建议保留默认值。无 TUN 不创建虚拟网卡；仅中继关闭 P2P。</small>
+                  <small>{t('普通客户端建议保留默认值。无 TUN 不创建虚拟网卡；仅中继关闭 P2P。')}</small>
                   <Button htmlType="submit" type="primary" loading={busy}>
-                    创建网络
+                    {t('创建网络')}
                   </Button>
                 </form>
               </Card>
             ) : (
-              <Card>请联系管理员创建网络。</Card>
+              <Card>{t('请联系管理员创建网络。')}</Card>
             )
           ) : (
             <div className="stack">
@@ -657,7 +766,9 @@ function App() {
                     <h2>{net.name}</h2>
                     <Tag color="app-teal">{net.subnet}.0/24</Tag>
                   </div>
-                  <div>中继节点 · {net.peer}</div>
+                  <div>
+                    {t('中继节点 ·')} {net.peer}
+                  </div>
                   {editable && (
                     <>
                       <div className="row">
@@ -670,37 +781,40 @@ function App() {
                               : run(async () => setKey((await request(`access/${net.id}`, {})).key))
                           }
                         >
-                          {key ? '隐藏密钥' : '接入设备'}
+                          {key ? t('隐藏密钥') : t('接入设备')}
                         </Button>
                         <Button
                           danger
                           onClick={() =>
                             confirm(
-                              '旧接入地址将失效，已有设备需更换地址。不会清除已保存的网络配置。',
+                              t('旧接入地址将失效，已有设备需更换地址。不会清除已保存的网络配置。'),
                             ) && change({ action: 'rotate', id: net.id }, () => setKey(''))
                           }
                         >
-                          轮换密钥
+                          {t('轮换密钥')}
                         </Button>
                       </div>
                       {key && (
                         <div className="stack">
-                          <strong>官方 GUI · 配置服务器地址</strong>
+                          <strong>{t('官方 GUI · 配置服务器地址')}</strong>
                           <div className="address">{endpoint}</div>
                           <div className="row">
-                            <Button onClick={() => copy(endpoint)}>复制地址</Button>
+                            <Button onClick={() => copy(endpoint)}>{t('复制地址')}</Button>
                             <Button onClick={() => copy(`easytier-core --config-server '${endpoint}'`)}>
-                              复制 CLI 命令
+                              {t('复制 CLI 命令')}
                             </Button>
                           </div>
                           <small>
-                            不要填入「公共服务器」。启动客户端后，在下方核对机器 ID
-                            并审批。地址包含接入密钥，请勿公开。
+                            {t(
+                              '不要填入「公共服务器」。启动客户端后，在下方核对机器 ID 并审批。地址包含接入密钥，请勿公开。',
+                            )}
                           </small>
                         </div>
                       )}
                       <details>
-                        <summary>高级配置 · 版本 {net.revision}</summary>
+                        <summary>
+                          {t('高级配置 · 版本')} {net.revision}
+                        </summary>
                         {settings(
                           net.no_tun,
                           net.disable_p2p,
@@ -719,7 +833,7 @@ function App() {
                               disable_p2p: value,
                             }),
                         )}
-                        <small>修改会重新下发配置，连接可能短暂中断。</small>
+                        <small>{t('修改会重新下发配置，连接可能短暂中断。')}</small>
                         {canInvite && (
                           <div className="row">
                             <Button
@@ -734,7 +848,7 @@ function App() {
                               onClick={() => {
                                 if (
                                   confirm(
-                                    `永久删除「${net.name}」及其设备和策略？内置中继将停止，离线设备上的配置不会自动清除。`,
+                                    `${t('永久删除「')}${net.name}${t('」及其设备和策略？内置中继将停止，离线设备上的配置不会自动清除。')}`,
                                   )
                                 ) {
                                   change({ action: 'delete_network', id: net.id }, () => {
@@ -744,9 +858,9 @@ function App() {
                                 }
                               }}
                             >
-                              删除网络
+                              {t('删除网络')}
                             </Button>
-                            <small>请先撤销全部已批准设备，等待在线实例停止。</small>
+                            <small>{t('请先撤销全部已批准设备，等待在线实例停止。')}</small>
                           </div>
                         )}
                       </details>
@@ -762,35 +876,44 @@ function App() {
                   )}
                 </div>
               </Card>
+              <Topology
+                key={net.id}
+                devices={devices.filter((node) => node.status === 'approved' && online(data, node))}
+                load={(id) => request(`inspect/${id}`, {})}
+              />
               <Card>
                 <div className="stack">
                   <div className="row spread">
                     <h2>
-                      设备 · {visible.length} / {devices.length}
+                      {t('设备 ·')} {visible.length} / {devices.length}
                     </h2>
                     <Select
-                      aria-label="设备状态"
+                      aria-label={t('设备状态')}
                       value={filter}
                       onChange={setFilter}
                       options={Object.entries({
-                        all: '全部状态',
-                        pending: '待审批',
-                        approved: '已批准',
-                        revoked: '已撤销',
-                        online: '在线',
-                        offline: '离线',
-                        failed: '启动失败',
+                        all: t('全部状态'),
+                        pending: t('待审批'),
+                        approved: t('已批准'),
+                        revoked: t('已撤销'),
+                        online: t('在线'),
+                        offline: t('离线'),
+                        failed: t('启动失败'),
                       }).map(([key, label]) => ({ key, label }))}
                     />
                   </div>
                   <Input
                     type="search"
-                    aria-label="搜索设备"
-                    placeholder="搜索主机名、虚拟 IP、系统、版本或机器 ID"
+                    aria-label={t('搜索设备')}
+                    placeholder={t('搜索主机名、虚拟 IP、系统、版本或机器 ID')}
                     value={query}
                     onChange={(event) => search(event.target.value)}
                   />
-                  {!devices.length && <p>尚未收到心跳。请检查配置地址和 TCP {data.port} 端口。</p>}
+                  {!devices.length && (
+                    <p>
+                      {t('尚未收到心跳。请检查配置地址和 TCP')} {data.port} {t('端口。')}
+                    </p>
+                  )}
                   {devices.length > 0 && !visible.length && (
                     <Button
                       onClick={() => {
@@ -798,35 +921,36 @@ function App() {
                         setFilter('all')
                       }}
                     >
-                      未找到设备，清除筛选
+                      {t('未找到设备，清除筛选')}
                     </Button>
                   )}
                   {visible.map((node) => (
                     <article key={node.id}>
                       <div className="row spread">
                         <strong>
-                          {node.hostname || '未命名设备'} · {node.ip}
+                          {node.hostname || t('未命名设备')} · {node.ip}
                         </strong>
                         <Tag color={online(data, node) ? 'app-green' : 'default'}>
-                          {online(data, node) ? '在线' : '离线'}
+                          {online(data, node) ? t('在线') : t('离线')}
                         </Tag>
                       </div>
                       <small>
-                        {node.os} · {node.version} · 最后心跳 {date(node.seen)}
+                        {node.os} · {node.version} {t('· 最后心跳')} {date(node.seen)}
                         <br />
-                        机器 ID：{node.machine}
+                        {t('机器 ID：')}
+                        {node.machine}
                       </small>
                       <div className="row spread">
                         <span>
                           {node.status === 'pending'
-                            ? '待审批'
+                            ? t('待审批')
                             : node.status === 'revoked'
-                              ? '已撤销'
+                              ? t('已撤销')
                               : node.failed
-                                ? '启动失败'
+                                ? t('启动失败')
                                 : node.running
-                                  ? '最近上报运行中'
-                                  : '等待配置生效'}
+                                  ? t('最近上报运行中')
+                                  : t('等待配置生效')}
                         </span>
                         {editable && (
                           <div className="row">
@@ -836,7 +960,7 @@ function App() {
                                 disabled={busy}
                                 onClick={() => change({ action: 'approve', id: node.id })}
                               >
-                                批准
+                                {t('批准')}
                               </Button>
                             )}
                             {node.status !== 'revoked' && (
@@ -845,11 +969,11 @@ function App() {
                                 disabled={busy}
                                 onClick={() =>
                                   confirm(
-                                    '撤销后将在下次有效心跳移除托管实例，离线设备不能立即回收。',
+                                    t('撤销后将在下次有效心跳移除托管实例，离线设备不能立即回收。'),
                                   ) && change({ action: 'revoke', id: node.id })
                                 }
                               >
-                                撤销
+                                {t('撤销')}
                               </Button>
                             )}
                           </div>
@@ -863,7 +987,7 @@ function App() {
                       )}
                       {editable && node.status !== 'approved' && !node.running && (
                         <details>
-                          <summary>分配固定 IP</summary>
+                          <summary>{t('分配固定 IP')}</summary>
                           <form
                             key={node.ip}
                             onSubmit={(event) => {
@@ -877,7 +1001,8 @@ function App() {
                             }}
                           >
                             <label>
-                              {net.subnet}.（可选 2–254）
+                              {net.subnet}
+                              {t('.（可选 2–254）')}
                               <Input
                                 name="last"
                                 type="number"
@@ -888,7 +1013,7 @@ function App() {
                               />
                             </label>
                             <Button htmlType="submit" disabled={busy}>
-                              保存地址
+                              {t('保存地址')}
                             </Button>
                           </form>
                         </details>
@@ -913,8 +1038,10 @@ function App() {
       )}
       {page === pages[1] && (
         <Card>
-          <h2>中继监控</h2>
-          <p>配置服务 TCP {data.port} · 中继连接数不是转发流量。</p>
+          <h2>{t('中继监控')}</h2>
+          <p>
+            {t('配置服务 TCP')} {data.port} {t('· 中继连接数不是转发流量。')}
+          </p>
           {data.networks.map((item) => (
             <article key={item.id}>
               <strong>
@@ -922,17 +1049,18 @@ function App() {
               </strong>
               {item.embedded ? (
                 <div>
-                  已绑定 TCP / UDP {new URL(item.peer).port} · {data.peers[item.id]?.count ?? 0}{' '}
-                  个对端。请在防火墙、Docker 和路由器上保持端口一致。
+                  {t('已绑定 TCP / UDP')} {new URL(item.peer).port} · {data.peers[item.id]?.count ?? 0}{' '}
+                  {t('个对端。请在防火墙、Docker 和路由器上保持端口一致。')}
                   {data.peers[item.id]?.connections.map((conn, index) => (
                     <div key={index}>
-                      Peer {conn.peer} · 接收 {(conn.rx / 1024).toFixed(1)} KiB · 发送{' '}
-                      {(conn.tx / 1024).toFixed(1)} KiB · 延迟 {(conn.latency / 1000).toFixed(1)} ms
+                      Peer {conn.peer} {t('· 接收')} {(conn.rx / 1024).toFixed(1)} {t('KiB · 发送')}{' '}
+                      {(conn.tx / 1024).toFixed(1)} {t('KiB · 延迟')} {(conn.latency / 1000).toFixed(1)}{' '}
+                      ms
                     </div>
                   ))}
                 </div>
               ) : (
-                <div>外部节点 · 无本地运行数据</div>
+                <div>{t('外部节点 · 无本地运行数据')}</div>
               )}
             </article>
           ))}
@@ -940,25 +1068,25 @@ function App() {
       )}
       {page === pages[2] && (
         <Card>
-          <h2>工作区成员</h2>
+          <h2>{t('工作区成员')}</h2>
           <details>
-            <summary>修改我的密码</summary>
+            <summary>{t('修改我的密码')}</summary>
             <form
               onSubmit={(event) => {
                 const input = form(event)
                 run(async () => {
                   await request('password', input)
                   clear()
-                  notify('密码已更新，请重新登录')
+                  notify(t('密码已更新，请重新登录'))
                 })
               }}
             >
               <label>
-                当前密码
+                {t('当前密码')}
                 <Input name="current" type="password" required autoComplete="current-password" />
               </label>
               <label>
-                新密码
+                {t('新密码')}
                 <Input
                   name="replacement"
                   type="password"
@@ -968,7 +1096,7 @@ function App() {
                 />
               </label>
               <Button type="primary" htmlType="submit" loading={busy}>
-                更新密码并退出所有会话
+                {t('更新密码并退出所有会话')}
               </Button>
             </form>
           </details>
@@ -981,10 +1109,10 @@ function App() {
                 <Button
                   danger
                   onClick={() =>
-                    confirm('移除该成员？') && change({ action: 'remove', name: member.name })
+                    confirm(t('移除该成员？')) && change({ action: 'remove', name: member.name })
                   }
                 >
-                  移除
+                  {t('移除')}
                 </Button>
               )}
             </article>
@@ -996,13 +1124,13 @@ function App() {
                 change({ action: 'invite', role, ...form(event) }, () => element.reset())
               }}
             >
-              <h3>添加成员</h3>
+              <h3>{t('添加成员')}</h3>
               <label>
-                账号
+                {t('账号')}
                 <Input required name="name" pattern="[a-zA-Z0-9._\-]+" maxLength={48} />
               </label>
               <label>
-                初始密码
+                {t('初始密码')}
                 <Input
                   type="password"
                   autoComplete="new-password"
@@ -1012,16 +1140,16 @@ function App() {
                 />
               </label>
               <Select
-                aria-label="角色"
+                aria-label={t('角色')}
                 value={role}
                 onChange={setRole}
                 options={Object.keys(roles)
                   .filter((key) => key !== 'admin' && (key !== 'owner' || data.user.role === 'admin'))
                   .map((key) => ({ key, label: roles[key] }))}
               />
-              <small>独立工作区账号只能管理自己的网络，不出现在本工作区成员列表。</small>
+              <small>{t('独立工作区账号只能管理自己的网络，不出现在本工作区成员列表。')}</small>
               <Button type="primary" htmlType="submit" loading={busy}>
-                添加成员
+                {t('添加成员')}
               </Button>
             </form>
           )}
@@ -1029,11 +1157,11 @@ function App() {
       )}
       {page === pages[3] && (
         <Card>
-          <h2>最近 100 条操作</h2>
+          <h2>{t('最近 100 条操作')}</h2>
           {data.audit.map((entry) => (
             <article key={entry.id} className="row spread">
               <strong>
-                {entry.actor} · {entry.event}
+                {entry.actor} · {auditEvent(entry.event)}
               </strong>
               <small>{date(entry.time)}</small>
             </article>

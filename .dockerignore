@@ -1,6 +1,7 @@
 **
 !Cargo.toml
 !Cargo.lock
+!buf.yaml
 !LICENSE
 !upstream.rev
 !scripts/prepare.py

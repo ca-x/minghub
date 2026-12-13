@@ -1,0 +1,87 @@
+import { useState } from 'react'
+import { Button } from 'animal-island-ui'
+import { messages } from './messages'
+
+const english = (localStorage.getItem('language') ?? navigator.language).startsWith('en')
+export const t = (key: keyof typeof messages) => (english ? messages[key] : key)
+document.documentElement.lang = english ? 'en' : 'zh-CN'
+document.title = english ? 'MingHub · EasyTier console' : 'MingHub · EasyTier 控制台'
+
+const actions: Record<string, string> = {
+  登录: 'Signed in',
+  修改密码: 'Changed password',
+  查看接入密钥: 'Viewed access key',
+  创建网络: 'Created network',
+  删除网络: 'Deleted network',
+  分配地址: 'Assigned IP',
+  批准设备: 'Approved device',
+  撤销设备: 'Revoked device',
+  更新策略: 'Updated policy',
+  更新配置: 'Updated configuration',
+  轮换接入密钥: 'Rotated key',
+  新建成员: 'Added member',
+  移除成员: 'Removed member',
+}
+export function auditEvent(event: string) {
+  if (!english) return event
+  const [action, ...detail] = event.split('：')
+  if (!Object.hasOwn(actions, action)) return event
+  const value = detail.join('：')
+  return (
+    actions[action] +
+    (value ? ': ' + (action === '更新策略' ? value.replace('版本', 'revision') : value) : '')
+  )
+}
+
+const themes = ['system', 'light', 'dark']
+const system = window.matchMedia('(prefers-color-scheme: dark)')
+function applyTheme() {
+  const preference = localStorage.getItem('theme')
+  const dark = preference === 'dark' || (preference !== 'light' && system.matches)
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+}
+applyTheme()
+system.addEventListener('change', applyTheme)
+
+export function Preferences() {
+  const [theme, setTheme] = useState(
+    Math.max(0, themes.indexOf(localStorage.getItem('theme') ?? 'system')),
+  )
+  return (
+    <div className="row preferences">
+      <Button
+        size="small"
+        onClick={() => {
+          if (
+            document.querySelector('textarea') &&
+            !confirm(
+              english
+                ? 'Switching languages reloads the page and discards unsaved edits. Continue?'
+                : '切换语言将重新加载页面，未保存的内容会丢失。继续？',
+            )
+          )
+            return
+          localStorage.setItem('language', english ? 'zh-CN' : 'en')
+          location.reload()
+        }}
+      >
+        {english ? '简体中文' : 'English'}
+      </Button>
+      <Button
+        size="small"
+        onClick={() => {
+          const next = (theme + 1) % themes.length
+          setTheme(next)
+          localStorage.setItem('theme', themes[next])
+          applyTheme()
+        }}
+      >
+        {
+          (english
+            ? ['System theme', 'Light theme', 'Dark theme']
+            : ['跟随系统', '浅色主题', '深色主题'])[theme]
+        }
+      </Button>
+    </div>
+  )
+}

@@ -575,6 +575,20 @@ async fn change(
             {
                 return Err(StatusCode::CONFLICT);
             }
+            let policies = policy::Entity::find()
+                .filter(policy::Column::Network.eq(net.id))
+                .all(&tx)
+                .await
+                .map_err(internal)?;
+            for entry in policies {
+                let config: Value = serde_json::from_str(&entry.body).map_err(internal)?;
+                if config["exit_nodes"]
+                    .as_array()
+                    .is_some_and(|exits| exits.iter().any(|exit| exit == &node.ip))
+                {
+                    return Err(StatusCode::CONFLICT);
+                }
+            }
             let event = format!("分配地址：{id} · {} → {ip}", node.ip);
             let mut row = node.into_active_model();
             row.ip = Set(ip.to_string());
@@ -622,6 +636,9 @@ async fn change(
             if net.revision != revision {
                 return Err(StatusCode::CONFLICT);
             }
+            let config = crate::policy::validate(&fields).map_err(|_| StatusCode::BAD_REQUEST)?;
+            crate::policy::validate_gateway(&config, &net.subnet, device.is_some())
+                .map_err(|_| StatusCode::BAD_REQUEST)?;
             let target = match device {
                 Some(node) => {
                     device::Entity::find_by_id(node)
@@ -634,7 +651,26 @@ async fn change(
                 }
                 None => id.to_string(),
             };
-            crate::policy::validate(&fields).map_err(|_| StatusCode::BAD_REQUEST)?;
+            for ip in &config.exit_nodes {
+                let provider = device::Entity::find()
+                    .filter(device::Column::Network.eq(id))
+                    .filter(device::Column::Status.eq("approved"))
+                    .filter(device::Column::Id.ne(&target))
+                    .filter(device::Column::Ip.eq(ip))
+                    .one(&tx)
+                    .await
+                    .map_err(internal)?
+                    .ok_or(StatusCode::BAD_REQUEST)?;
+                let entry = policy::Entity::find_by_id(provider.id)
+                    .one(&tx)
+                    .await
+                    .map_err(internal)?
+                    .ok_or(StatusCode::BAD_REQUEST)?;
+                let settings: Value = serde_json::from_str(&entry.body).map_err(internal)?;
+                if settings["enable_exit_node"] != true {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+            }
             let previous = policy::Entity::find_by_id(target.clone())
                 .one(&tx)
                 .await

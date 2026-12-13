@@ -1,6 +1,6 @@
 # MingHub 迁移状态
 
-来源 `origin/easytier-console:b9abb2d`，上游 EasyTier `7141ec4`。范围见 [迁移计划](../docs/superpowers/plans/2026-12-13-minghub.md)。
+来源 `go-console-archive` 标签 `b9abb2d`，上游 EasyTier `7141ec4`。范围见 [迁移计划](../docs/superpowers/plans/2026-12-13-minghub.md)。
 
 | 单元 | 状态 | 路径与验收 |
 | --- | --- | --- |

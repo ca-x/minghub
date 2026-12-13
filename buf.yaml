@@ -1,0 +1,5 @@
+version: v2
+modules:
+  - path: .upstream/source/easytier-proto/proto
+breaking:
+  use: [WIRE]

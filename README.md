@@ -1,31 +1,20 @@
-<p align="center"><img src="logo.png" width="128" alt="MingHub"></p>
+<img src="logo.png" width="96" align="right" alt="MingHub">
 
 # MingHub
 
-自托管的 EasyTier 控制台。一个 Rust 进程提供 React 管理页、官方客户端配置服务和可选的私有中继。浏览器资源打包进程序，运行时不需要 Node、Go、独立的 `easytier-web` 或 `easytier-core`。客户端仍需安装 EasyTier。
+[English](README.en.md) · [下载 Linux 版与离线镜像](https://github.com/ca-x/minghub/releases/latest) · [源码构建](docs/build.md)
 
-**这是独立实现，不是 Go 版数据库的原地升级程序。** 请新建数据目录，勿指向旧数据库。已验证的基线是 `upstream.rev` 对应的 EasyTier 2.7.1 源码；仅接受支持官方加密配置隧道的客户端。具体迁移范围见 [PORTING.md](PORTING.md)。
+用一台服务器管理家里、办公室和随身设备上的 EasyTier。你可以在网页上批准设备、分配固定 IP，让家里的小主机共享局域网，再从笔记本访问 NAS。两台设备无法直连时，可以用 MingHub 自带的中继。
 
-## 设备运维
+![从 Studio-Mini 查看经过中继到达 Office-NAS 的路径和实时收发速率](docs/screenshots/overview.png)
 
-- 按主机名、虚拟 IP、系统、版本或机器 ID 搜索，按在线、离线、待审批、已撤销和启动失败等状态过滤。在线指最近 20 秒收到心跳，不代表业务可达。
-- 需要固定地址时，在批准前展开「分配固定 IP」，选择本网络 `.2`–`.254` 的空闲地址。已批准的设备先撤销并确认实例停止，再改地址、重新批准。离线设备仍可能持有旧配置，不要提前复用地址。
-- 已批准的在线设备点击「连接诊断」，通过官方 `CollectNetworkInfo` 获取该实例的 NAT、活动隧道、流量、延迟、丢包和路由下一跳。每类最多显示 512 条，手动刷新。最近下发版本表示客户端接受了启动请求，不等同于配置逐项回读。
-- 「网络策略」与「设备覆盖」各自保留最近 10 次被替换的策略。点击「历史版本 → 载入草稿」，检查 JSON 后保存为新版本。只回滚当前层的策略，不改设备审批、密钥或地址；只读成员无权读取历史。
+## 启动控制台
 
-## 选择部署方式
-
-| 需求 | 启动方式 | 需要从客户端可达的端口 |
-| --- | --- | --- |
-| 已有外部共享节点 | 只启动控制面，创建网络时填写共享节点 URI | 本机 TCP 22020；另需能访问外部节点 |
-| 既管理设备又中继 | 设置 `MINGHUB_HOST`，创建网络时使用内置中继 | TCP 22020，加每个内置网络独立的 TCP、UDP 端口 |
-| 仅局域网 | 同上，主机名用客户端可达的内网地址 | 允许 LAN 入站，不需要公网映射 |
-
-管理页默认仅主机回环地址 `http://127.0.0.1:8080` 可访问。远程主机可用 `ssh -L 8080:127.0.0.1:8080 user@server`，再打开本机浏览器。不要直接把管理 HTTP 暴露到公网。
+服务器运行 Linux amd64 或 arm64。电脑和手机使用支持加密配置服务的 EasyTier 官方客户端，建议从 2.7.1 开始。管理页、配置服务和中继都在同一个程序里。
 
 ### Docker Compose
 
-在仓库根目录或解压后的发布目录执行。需要 Docker Compose v2。`latest` 由正式版本标签发布。如果 GHCR 要求登录或网络受限，从 [Release](https://github.com/ca-x/minghub/releases/latest) 下载对应架构的 `minghub-image-amd64.tar.gz` 或 `minghub-image-arm64.tar.gz`，核对 `SHA256SUMS` 后执行 `docker load -i minghub-image-amd64.tar.gz`（ARM 主机替换文件名），并在 `.env` 中设置 `MINGHUB_IMAGE=minghub:local`。Compose 示例包含在 `minghub-linux-*.tar.gz` 中。
+下载并解压对应架构的 `minghub-linux-*.tar.gz`，或克隆本仓库。在包含 `compose.yaml` 的目录执行：
 
 ```sh
 umask 077
@@ -33,31 +22,20 @@ cp -n .env.example .env
 openssl rand -hex 24
 ```
 
-把生成的随机值保存到密码管理器并填写 `.env` 的 `MINGHUB_ADMIN_PASSWORD`，首次账号为 `admin`。启用中继还要设置 `MINGHUB_HOST=et.example.org`，替换成真实域名或 IPv4，不带协议、端口和路径。仅首次创建管理员会读取密码，重启不会重置已有密码。
+把随机密码存入密码管理器，并填到 `.env` 的 `MINGHUB_ADMIN_PASSWORD`。如果要自建中继，把 `MINGHUB_HOST` 设成客户端能访问的域名或 IPv4，例如 `et.example.org`，不要带协议、端口或路径。
 
-```sh
-# 只选一种。控制面模式：
-docker compose up -d
+| 你准备使用 | 启动命令 |
+|---|---|
+| 自带的私有中继 | `docker compose -f compose.yaml -f compose.relay.yaml up -d` |
+| 已有的 EasyTier 共享节点 | `docker compose up -d` |
 
-# 控制面 + 内置中继：
-docker compose -f compose.yaml -f compose.relay.yaml up -d
-docker compose -f compose.yaml -f compose.relay.yaml logs -f minghub
-```
+离线部署时，下载同一版本的 `minghub-image-amd64.tar.gz` 或 `minghub-image-arm64.tar.gz`，用 `docker load -i 文件名` 导入，在 `.env` 设置 `MINGHUB_IMAGE=minghub:local` 后启动。默认镜像是 `ghcr.io/ca-x/minghub:latest`。
 
-从源码构建镜像（需要完整仓库和 BuildKit），无需等待 GHCR 发布：
+### 直接运行
 
-```sh
-docker build -t minghub:local .
-MINGHUB_IMAGE=minghub:local docker compose -f compose.yaml -f compose.relay.yaml up -d
-```
+用 Release 的 `SHA256SUMS` 校验压缩包。解压后，用普通用户在可写目录执行：
 
-容器用 UID/GID `65532`，数据在命名卷 `/data`。改成绑定目录时须先给该 UID 写权限。服务端使用无 TUN 中继，不要求 `privileged`、`NET_ADMIN`、`/dev/net/tun` 或 `host` 网络。**首次启动只监听管理与配置端口**，创建内置网络才会启动对应的中继实例。
-
-### Linux 单二进制
-
-下载匹配架构的 `minghub-linux-amd64.tar.gz` 或 `minghub-linux-arm64.tar.gz`，用同一 Release 的 `SHA256SUMS` 校验。二进制按 Ubuntu 24.04 构建，老发行版建议用容器。以普通用户在可写的独立目录运行：
-
-```sh
+```bash
 umask 077
 read -rsp '首次管理员密码: ' MINGHUB_ADMIN_PASSWORD; echo
 export MINGHUB_ADMIN_PASSWORD
@@ -65,90 +43,80 @@ export MINGHUB_HOST=et.example.org
 ./minghub
 ```
 
-| 环境变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `MINGHUB_ADMIN_PASSWORD` | 无 | 初始化必填，12–256 字节，无内置默认密码 |
-| `DATABASE_URL` | `sqlite://minghub.db?mode=rwc` | SeaORM + SQLite；相对路径以启动目录为准 |
-| `MINGHUB_HTTP` | `127.0.0.1:8080` | Docker 内为 `0.0.0.0:8080`，Compose 仅发布到主机回环地址 |
-| `MINGHUB_CONTROL` | `0.0.0.0:22020` | 原生 EasyTier TCP 配置协议，不是 HTTP 或通用 gRPC |
-| `MINGHUB_HOST` | 不设置 | 客户端可达的 DNS 名或 IPv4，设置后可创建内置中继。未设置时接入向导取浏览器主机名 |
-| `MINGHUB_RELAY_BASE` | `11010` | 内置中继从此端口向上分配，每个网络一个端口号，TCP、UDP 共用 |
+打开 <http://127.0.0.1:8080>，用 `admin` 和首次设置的密码登录。服务器在远端时，先在自己的电脑运行 `ssh -L 8080:127.0.0.1:8080 user@server`。管理页只需本机访问。多人使用时，通过受保护的 HTTPS 反向代理访问，不要把管理 HTTP 直接开放到公网。
 
-主机名和端口会保存在已创建网络的中继 URI 中。更换域名优先更新 DNS 指向；修改环境变量只影响接入提示和新分配的中继，不会自动重写旧网络。启动时恢复数据库里已有的中继实例，即使不再设置 `MINGHUB_HOST`，也不会自动删除它们。
+## 接入两台设备
 
-## 官方客户端接入
+1. 选择「新建网络」，输入名称。使用外部共享节点时填写它的地址，例如 `tcp://relay.example.org:11010`。普通客户端保留默认设置。无 TUN 模式不创建系统虚拟网卡。
+2. 点「接入设备」，复制配置服务器地址。把它粘贴到官方 GUI 的「配置服务器」栏，或复制控制台给出的完整命令。通过 SSH 管理时，检查地址中的主机名是否能从客户端访问。
 
-1. 登录后在「网络与设备」创建网络。选择内置中继，或填写一个允许该网络接入的外部共享节点，例如 `tcp://relay.example.org:11010`。外部私有节点若要求另一套网络名和密钥，不能直接混用。
-2. 选择「接入设备」，复制完整的 `tcp://et.example.org:22020/dek_…`。**这是配置服务器地址，不是公共服务器、Peer 地址或管理页面 URL。** 通过 SSH 隧道访问且未设置 `MINGHUB_HOST` 时，把 `127.0.0.1` 换成设备实际可达的主机名。
-3. 官方 GUI 中选择配置服务器接入并填入该地址，或使用下方命令。控制台也能直接复制 CLI 命令；非 HTTPS 且非 localhost 时浏览器可能禁用剪贴板，请手动复制。
+   ```sh
+   easytier-core --config-server 'tcp://et.example.org:22020/dek_替换成实际密钥'
+   ```
 
-```sh
-easytier-core --config-server 'tcp://et.example.org:22020/dek_替换为实际接入密钥'
-```
+3. 在设备列表核对机器 ID、系统和主机名。需要固定 IP 时在批准前选择「分配固定 IP」。网络使用 `10.77.N.0/24`，可选 `.2` 至 `.254`。每台设备须有独立的机器 ID。
+4. 批准两台设备，等客户端上报运行状态。从一台设备访问另一台设备虚拟 IP 上已开启的服务。客户端约每 5 秒发送心跳，20 秒未收到心跳会显示离线。
 
-4. 等待设备上报，核对机器 ID、系统、版本和主机名后批准。未批准不下发网络密钥。每个网络使用独立 `10.77.N.0/24`，从 `.2` 分配固定地址，最多 253 个登记设备。不要与现有网段重叠。克隆虚拟机应设置独立机器 ID。
-5. 第二台设备重复以上步骤。普通设备保留 TUN，客户端按系统要求授予虚拟网卡权限。无 TUN 不会在系统路由表创建虚拟网卡，适合用户态转发。仅中继用于禁止 P2P、验证中继链路。
-6. 心跳请求间隔为 5 秒；20 秒无心跳显示离线。配置变化会覆盖重启托管实例，可能短暂断线。「运行中」来自客户端上报，不能代替业务连通性测试。
+| [登录](docs/screenshots/login.png) | [创建网络](docs/screenshots/create.png) | [审批与固定 IP](docs/screenshots/devices.png) |
+|---|---|---|
+| ![](docs/screenshots/login.png) | ![](docs/screenshots/create.png) | ![](docs/screenshots/devices.png) |
 
-**密钥与撤销**：接入 URL 是凭据，每个网络内共享；机器 ID 是客户端声明值，不是硬件身份认证。只给受信设备发放，不要贴入截图、工单或公共日志。撤销设备会在下一次有效心跳删除该设备的托管实例，不能擦除离线副本。先撤销并确认实例停止，再轮换接入密钥。轮换后旧 URL 不能继续心跳，保留的设备需更换地址；它不会更换数据面的网络密钥。若网络密钥泄露，请建新网络并迁移可信设备，最后停掉旧中继。管理会话有效期 8 小时，重启失效。
+接入地址包含网络共享密钥。只发给可信设备，机器 ID 由客户端自行报告。撤销后，下一次有效心跳会移除托管实例。等设备确认停止后再轮换接入密钥，给保留的设备换上新地址。离线副本无法远程擦除。轮换接入密钥不会更换数据面密钥；数据面密钥泄露时请新建网络。
 
-## 自建 Relay：映射到哪里
+## 给自建中继映射端口
 
-以公网域名 `et.example.org` 指向路由器公网 IPv4、服务器固定内网地址 `192.168.1.20` 为例。下表为第一个使用内置中继的网络：
+假设 `et.example.org` 指向路由器公网 IPv4，服务器内网 IP 固定为 `192.168.1.20`。在路由器添加以下端口转发，并在服务器防火墙和云安全组放行相同协议。只在内网使用时，直接填写内网 IP，无需公网转发。
 
-| 用途 | 路由器 WAN → 服务器 LAN | Docker 主机 → 容器 | 必要性 |
-| --- | --- | --- | --- |
-| 管理 UI | 不做公网转发 | `127.0.0.1:8080 → 8080/tcp` | 本机或 HTTPS 反代 |
-| 配置和心跳 | `22020/tcp → 192.168.1.20:22020` | `22020:22020/tcp` | 所有托管客户端 |
-| 中继 TCP | `11010/tcp → 192.168.1.20:11010` | `11010:11010/tcp` | 默认下发 `tcp://et.example.org:11010` |
-| 中继 UDP | `11010/udp → 192.168.1.20:11010` | `11010:11010/udp` | 使用 UDP 入口时需要，与 TCP 是独立规则 |
+| 用途 | 路由器公网端口 | 转发到 | Docker 映射 |
+|---|---|---|---|
+| 配置与心跳 | TCP 22020 | `192.168.1.20:22020` | `22020:22020/tcp` |
+| 首个网络的中继 | TCP 11010 | `192.168.1.20:11010` | `11010:11010/tcp` |
+| 同一中继的 UDP 入口 | UDP 11010 | `192.168.1.20:11010` | `11010:11010/udp` |
+| 管理页 | 不转发 | 仅本机 | `127.0.0.1:8080:8080/tcp` |
 
-- **一网一端口**：第二个内置网络使用 `11011`，依次类推。以「中继监控」显示为准。`compose.relay.yaml` 预留 `11010–11013` 两种协议，支持前四个内置网络。这里的 11011、11012、11013 不是 WS、QUIC、WSS 入口。第五个网络需将两个范围都扩到 `11014`，重建容器并同步更新 NAT 和安全组。只用一个网络时可把两条范围缩为单端口。
-- **三层都要通**：云安全组、主机防火墙、家用路由器 DNAT 分别放行。优先限制来源网段。云主机已有公网地址则跳过家用路由器步骤。双重 NAT 每层都要映射。建议公网端口、主机端口、容器端口完全一致；只改 Docker 左侧会导致控制台下发不可达的地址。若要改起始端口，请在创建网络前同时改环境变量、端口映射和防火墙。
-- **CGNAT**：若 WAN 为 `100.64.0.0/10` 或私有地址，且无法控制上游 NAT，仅在自家路由器做端口映射通常不够。可申请公网地址，或将服务放到公网 VPS。内网访问公网域名需要 NAT 回环或内外分离 DNS。默认监听 IPv4，不要给域名配置不可达的 AAAA。
-- **反代边界**：普通 Nginx/Caddy HTTPS 站点只代理 `127.0.0.1:8080`。配置服务和中继是原生协议，需直通 TCP 或独立四层转发；UDP 另配。不要将 22020 放入 HTTP 路径，也不要向公网暴露客户端的本地管理 RPC。官方配置通道使用 Noise 加密，但不等于 TLS 域名身份验证，敏感部署应叠加受信网络及来源限制。
+创建网络后才会启动中继。第二个内置网络通常用 `11011`，以「中继监控」为准。Compose 为前四个网络预留 `11010` 至 `11013` 的 TCP 和 UDP。第五个网络要把 `compose.relay.yaml` 中两个范围都扩到 `11014`，重新执行启动命令，同步调整路由器与防火墙。公网、主机、容器端口保持一致。HTTP 反向代理只用于管理页，其他端口需要四层转发。
 
-### 验证与故障定位
+如果路由器 WAN 地址属于 `100.64.0.0/10` 或私有地址，检查上级路由器。每一层 NAT 都需要映射。运营商不提供入站连接时，可申请公网地址或把服务放到公网 VPS。内网无法访问自己的公网域名时，配置 NAT 回环或内网 DNS。
 
-```sh
-# 服务器上
-curl -fsS http://127.0.0.1:8080/healthz
-docker compose -f compose.yaml -f compose.relay.yaml ps
-# 从另一条网络（例如手机热点）执行
-nc -vz et.example.org 22020
-nc -vz et.example.org 11010
-```
+## 共享局域网与使用出口节点
 
-`nc` 仅证明 TCP 能连接，不证明握手、UDP 或转发成功。用两台已批准客户端打开「仅中继」，确认中继监控中有两个对端，再从 A 访问 B 虚拟 IP 上已监听的测试服务，观察接收、发送字节变化。统计是当前连接累计值，含协议流量，连接断开后重置。控制面可见但设备不能互通时，依次检查中继端口、客户端 TUN、网段冲突、ACL 和目标系统防火墙。无法创建内置网络时检查主机名、同名网络和 TCP/UDP 端口占用。
+在已批准的设备上展开「设备覆盖」。下面的操作先修改草稿，再点「保存策略」。下发配置可能短暂中断连接。
 
-## 高级配置与权限
+- **访问家里的 NAS**：在能访问 NAS 的设备上添加 `192.168.50.0/24`，保存后从另一台设备访问 NAS 原来的地址。请选择实际的私有 IPv4 网段，避开虚拟网和访问端本地网段。先用 ACL 限制访问范围。
+- **设置出口**：在可信网关上启用「允许作为出口节点」并保存。然后在笔记本的「使用出口节点」里选择它并保存。出口能观察经它转发的流量。只有进入 EasyTier 且没有更具体路由的流量才会使用出口。需要全局上网时，还要在客户端系统配置相应路由，保留到配置服务和中继的原始路径。
+- **恢复配置**：网络策略作用于全部已批准设备，设备覆盖优先，列表整体替换。每层保留最近 10 次被替换的版本。选择「历史版本 → 载入草稿」，检查后保存。保存 `{}` 清空当前层。
 
-管理员能创建只读、运维或独立工作区账号；独立工作区负责人可管理本区成员。只读账号不能获取接入密钥或更改配置。运维账号可审批、下发策略和轮换密钥，请只授予可信人员。登录后从「工作区成员 → 修改我的密码」更换初始密码，保存后该账号的会话全部失效。管理页记录最近 100 条审计操作，底层数据库保留更早记录。
+| [宣告子网](docs/screenshots/gateway.png) | [选择出口](docs/screenshots/exit.png) | [ACL、端口转发与历史](docs/screenshots/policy.png) |
+|---|---|---|
+| ![](docs/screenshots/gateway.png) | ![](docs/screenshots/exit.png) | ![](docs/screenshots/policy.png) |
 
-「网络策略」和「设备覆盖」接受官方 `NetworkConfig` 的一部分 snake_case JSON 字段。设备同名字段优先，数组整体替换，`{}` 清空本层。界面提供低延迟、子网代理、ACL 和转发模板；可用字段见 `rust/app/src/policy.rs`。例如仅在指定设备上把本地 8081 转发给另一台设备的 80：
+## 排查连接
 
-```json
-{"port_forwards":[{"proto":"tcp","bind_ip":"127.0.0.1","bind_port":8081,"dst_ip":"10.77.1.3","dst_port":80}]}
-```
+选一台在线设备，点「查看流向」。每 4 秒采样一次。绿色表示发送，蓝色表示接收。第二次采样起按同一连接的字节差计算速率，含心跳。虚线表示经下一跳可达，不能据此推算某台设备的业务流量。点击「连接诊断」查看 NAT、延迟、丢包和路由。
 
-支持 `tcp`、`udp`，源端口要空闲，目标为 IP 地址。请按实际分配的虚拟 IP 修改。`proxy_cidrs` 仅配置在能访问该子网的设备。ACL 和路由影响可达性，先在单台测试设备验证。策略保存会校验字段、协议、地址和端口，具体功能能否启用仍取决于客户端版本与编译特性。
+| 现象 | 检查方法 |
+|---|---|
+| 管理页打不开 | 在服务器运行 `curl -fsS http://127.0.0.1:8080/healthz`，正常返回 `ok`。 |
+| 收不到心跳 | 用手机热点测试 `nc -vz et.example.org 22020`，核对配置地址、密钥和客户端版本。 |
+| 已上线但无法互访 | 检查中继端口、TUN 权限、路由冲突、ACL、目标服务监听地址与防火墙。 |
+| 想确认中继能转发 | 打开「仅中继」关闭 P2P，确认有两个对端，再从 A 访问 B 的服务，观察字节变化。测完关闭「仅中继」。 |
 
-## 构建、更新与备份
+| [连接诊断](docs/screenshots/diagnostics.png) | [中继监控](docs/screenshots/relay.png) | [英文深色界面](docs/screenshots/english.png) |
+|---|---|---|
+| ![](docs/screenshots/diagnostics.png) | ![](docs/screenshots/relay.png) | ![](docs/screenshots/english.png) |
 
-需要 Rust stable（至少 1.95）、C 编译工具、Python 3.12+、curl、Node 24、npm、Buf CLI 和 `protoc`。`scripts/prepare.py` 在 `.upstream` 还原固定版本 EasyTier 及其锁文件引用的 Git 依赖，不修改相邻仓库。国内网络可设置 `EASYTIER_SRC=../EasyTier` 从本地 Git 提取主仓库提交，其他依赖仍需下载。
+## 成员、审计与备份
 
-```sh
-python3 scripts/prepare.py
-npm ci --prefix web
-npm run build --prefix web
-cargo fmt --check
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked
-cargo build --release --locked
-```
+在「工作区成员」添加只读或运维成员。只读成员可查看状态，运维成员可审批设备、获取接入密钥和下发策略。管理员还可以创建独立工作区。改密会注销该账号的全部会话。审计页展示最近 100 条操作。
 
-产物 `target/release/minghub` 可单独复制。构建脚本调用 `buf build --as-file-descriptor-set` 和 Prost 生成 `web`、`api.manage`，官方库提供自定义 RPC、隧道与运行时。修改前端后先重建 `web/dist`，再编译 Rust。更新上游时保留旧 `.upstream` 作为对照，修改 `upstream.rev` 为完整提交 SHA，移走 `.upstream`，重新准备、执行 `cargo test` 并审查 `Cargo.lock`。每周工作流自动检查上游 HEAD、Buf WIRE 兼容性与测试，成功才提出更新 PR，不自动合并。仓库需允许 Actions 创建 PR。
+| [工作区成员](docs/screenshots/members.png) | [审计日志](docs/screenshots/audit.png) |
+|---|---|
+| ![](docs/screenshots/members.png) | ![](docs/screenshots/audit.png) |
 
-GitHub Actions 在 PR 和 main 上验证原生 Linux amd64/arm64 构建，main 推送 `edge` 和 SHA 镜像，`vX.Y.Z` 标签发布 GHCR 多架构镜像、两份压缩包和 SHA256SUMS。首次使用需确认 GHCR 包可见性或先 `docker login ghcr.io`。
+升级前停止服务，备份容器的 `/data` 卷或程序工作目录中的 `minghub.db` 及其日志。备份包含密钥，请加密保存。升级时保留数据卷，不要执行 `docker compose down -v`。恢复时一起还原程序版本和数据库。首次密码只在建库时使用，修改环境变量不会重置已有密码。
 
-升级前停止进程或容器，备份整个 `/data` 或二进制工作目录中的 SQLite 数据文件及其日志。备份含接入密钥、网络密钥和密码摘要，应加密保管。保留旧程序或镜像标签；回滚时同时恢复备份。切勿用 `docker compose down -v` 做常规升级。
+<details><summary>移动端截图</summary>
+
+<img src="docs/screenshots/mobile-topology.png" width="31%" alt="拓扑"> <img src="docs/screenshots/mobile-relay.png" width="31%" alt="中继"> <img src="docs/screenshots/mobile-members.png" width="31%" alt="成员">
+
+</details>

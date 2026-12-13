@@ -1,0 +1,30 @@
+# Build MingHub
+
+Use Rust stable 1.95 or later, a C toolchain, Python 3.12+, curl, Node 24, npm, Buf 1.76 and `protoc`. Run commands from the repository root.
+
+```sh
+python3 scripts/prepare.py
+buf ls-files
+buf build --as-file-descriptor-set -o /tmp/easytier.bin
+npm ci --prefix web
+npm run build --prefix web
+cargo fmt --check
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked
+cargo build --release --locked
+```
+
+`upstream.rev` pins EasyTier. `scripts/prepare.py` extracts that commit and the Git dependencies in its lockfile under `.upstream`. Set `EASYTIER_SRC=../EasyTier` to use a local Git checkout for the main source archive. The script never edits the checkout. `buf.yaml` points at the official schema directory. `rust/app/build.rs` runs Buf and passes the descriptor to Prost for `web` and `api.manage`. Shared types, custom RPC services and tunnels come from the same EasyTier revision. The result is `target/release/minghub`. Rebuild the web assets before recompiling Rust after UI changes.
+
+To update EasyTier, keep the old descriptor, move `.upstream` aside, update the full SHA in `upstream.rev`, rerun preparation and run `buf breaking --against /tmp/easytier.bin`. Run `cargo test` and review `Cargo.lock`. The weekly [upstream workflow](../.github/workflows/upstream.yml) checks HEAD and proposes compatible updates by pull request. Enable Actions pull request creation in the repository to allow this.
+
+Build the image locally with `docker build -t minghub:local .`. CI tests Linux amd64 and arm64 and verifies the runtime container on both. Main publishes `edge`; a `vX.Y.Z` tag publishes release archives, offline images, `easytier.bin`, `SHA256SUMS` and a multi-architecture image. See [porting notes](../PORTING.md) for the Go reference and compatibility tests.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MINGHUB_ADMIN_PASSWORD` | Required on first start | Initial admin password, 12 to 256 bytes |
+| `DATABASE_URL` | `sqlite://minghub.db?mode=rwc` | SeaORM SQLite connection |
+| `MINGHUB_HTTP` | `127.0.0.1:8080` | HTTP listener, `0.0.0.0:8080` inside Docker |
+| `MINGHUB_CONTROL` | `0.0.0.0:22020` | EasyTier configuration server |
+| `MINGHUB_HOST` | Unset | Client-facing DNS name or IPv4 for new built-in relays. Existing relay URLs are stored in SQLite. |
+| `MINGHUB_RELAY_BASE` | `11010` | First TCP and UDP port for relay allocation |

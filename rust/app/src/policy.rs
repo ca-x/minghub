@@ -32,6 +32,7 @@ const ALLOWED: &[&str] = &[
     "enable_manual_routes",
     "routes",
     "exit_nodes",
+    "enable_exit_node",
     "mtu",
     "disable_ipv6",
     "enable_socks5",
@@ -41,7 +42,7 @@ const ALLOWED: &[&str] = &[
     "dns",
 ];
 
-pub fn validate(fields: &Map<String, Value>) -> Result<()> {
+pub fn validate(fields: &Map<String, Value>) -> Result<NetworkConfig> {
     ensure!(
         fields
             .iter()
@@ -61,6 +62,37 @@ pub fn validate(fields: &Map<String, Value>) -> Result<()> {
         );
     }
     config.gen_config()?;
+    Ok(config)
+}
+
+pub fn validate_gateway(config: &NetworkConfig, subnet: &str, device: bool) -> Result<()> {
+    let provides = config.enable_exit_node.unwrap_or_default();
+    ensure!(
+        device || (!provides && config.exit_nodes.is_empty() && config.proxy_cidrs.is_empty()),
+        "gateway policy is per-device"
+    );
+    ensure!(
+        !provides || config.exit_nodes.is_empty(),
+        "exit chain not allowed"
+    );
+    let mesh = u32::from(format!("{subnet}.0").parse::<std::net::Ipv4Addr>()?);
+    for cidr in &config.proxy_cidrs {
+        let (address, prefix) = cidr
+            .split_once('/')
+            .ok_or_else(|| anyhow::anyhow!("missing prefix"))?;
+        let start = address.parse::<std::net::Ipv4Addr>()?;
+        let prefix = prefix.parse::<u32>()?;
+        ensure!((1..=32).contains(&prefix), "invalid prefix");
+        let mask = u32::MAX << (32 - prefix);
+        let end = u32::from(start) | !mask;
+        ensure!(
+            start.is_private()
+                && std::net::Ipv4Addr::from(end).is_private()
+                && u32::from(start) & mask == u32::from(start)
+                && (end < mesh || u32::from(start) > mesh + 255),
+            "invalid LAN subnet"
+        );
+    }
     Ok(())
 }
 
@@ -106,6 +138,24 @@ mod tests {
             "peer_urls",
         ] {
             assert!(validate(&Map::from_iter([(key.to_owned(), json!("untrusted"))])).is_err());
+        }
+    }
+
+    #[test]
+    fn gateway_routes_are_device_scoped_and_separate_from_mesh() {
+        for (cidr, valid) in [
+            ("192.168.1.0/24", true),
+            ("10.77.1.0/24", false),
+            ("10.0.0.0/8", false),
+            ("0.0.0.0/0", false),
+            ("192.168.1.2/24", false),
+        ] {
+            let config = NetworkConfig {
+                proxy_cidrs: vec![cidr.into()],
+                ..Default::default()
+            };
+            assert_eq!(validate_gateway(&config, "10.77.1", true).is_ok(), valid);
+            assert!(validate_gateway(&config, "10.77.1", false).is_err());
         }
     }
 

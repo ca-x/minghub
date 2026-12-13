@@ -18,20 +18,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Sync pinned EasyTier protobuf and build baseline with Buf
+        run: |
+          npm install -g @bufbuild/buf@1.76.0
+          python3 scripts/prepare.py
+          buf ls-files
+          buf build --as-file-descriptor-set -o "$RUNNER_TEMP/baseline.bin"
       - name: Check wire compatibility and compile candidate
         id: candidate
         run: |
           next=$(git ls-remote https://github.com/EasyTier/EasyTier.git HEAD | cut -f1)
           test -n "$next"
+          echo "EasyTier HEAD: $next, pinned: $(cat upstream.rev)"
           if [ "$next" = "$(cat upstream.rev)" ]; then exit 0; fi
           sudo apt-get update && sudo apt-get install -y protobuf-compiler
-          npm install -g @bufbuild/buf@1.76.0
-          python3 scripts/prepare.py
           mv .upstream "$RUNNER_TEMP/old"
           echo "$next" > upstream.rev
           python3 scripts/prepare.py
-          proto=source/easytier-proto/proto
-          (cd ".upstream/$proto" && buf breaking . --against "$RUNNER_TEMP/old/$proto" --config '{"version":"v2","breaking":{"use":["WIRE"]}}')
+          buf breaking --against "$RUNNER_TEMP/baseline.bin"
           npm ci --prefix web && npm run build --prefix web
           cargo test
           echo 'changed=true' >> "$GITHUB_OUTPUT"

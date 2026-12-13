@@ -78,7 +78,7 @@ impl Clients {
             .collect();
         let links: Vec<_> = info.peers.iter().flat_map(|peer| &peer.conns)
             .filter(|conn| !conn.is_closed).take(512).map(|conn| json!({
-                "peer": conn.peer_id, "protocol": conn.tunnel.as_ref().map(|tunnel| &tunnel.tunnel_type),
+                "id": conn.conn_id, "peer": conn.peer_id, "protocol": conn.tunnel.as_ref().map(|tunnel| &tunnel.tunnel_type),
                 "latency": conn.stats.as_ref().map(|stats| stats.latency_us),
                 "rx": conn.stats.as_ref().map(|stats| stats.rx_bytes),
                 "tx": conn.stats.as_ref().map(|stats| stats.tx_bytes),

@@ -37,7 +37,21 @@ jobs:
       - run: |
           sudo apt-get update && sudo apt-get install -y protobuf-compiler
           npm install -g @bufbuild/buf@1.76.0
+      - name: Sync pinned EasyTier source and build official protobuf with Buf
+        run: |
+          cat upstream.rev
           python3 scripts/prepare.py
+          buf --version
+          buf ls-files
+          buf build --as-file-descriptor-set -o easytier.bin
+          sha256sum easytier.bin
+      - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'amd64'
+        with:
+          name: easytier-protocol
+          path: easytier.bin
+      - name: Build embedded console
+        run: |
           npm ci --prefix web
           npm run build --prefix web
       - uses: Swatinem/rust-cache@v2
@@ -102,10 +116,11 @@ jobs:
       - run: |
           for arch in amd64 arm64; do
             install -Dm755 "artifacts/minghub-linux-$arch/minghub" "dist/$arch/minghub"
-            tar czf "minghub-linux-$arch.tar.gz" LICENSE README.md PORTING.md logo.png compose.yaml compose.relay.yaml .env.example -C "dist/$arch" minghub
+            tar czf "minghub-linux-$arch.tar.gz" LICENSE README.md README.en.md PORTING.md docs/build.md docs/screenshots logo.png compose.yaml compose.relay.yaml .env.example -C "dist/$arch" minghub
           done
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then cp artifacts/image-*/*.tar.gz .; fi
-          sha256sum minghub-*.tar.gz > SHA256SUMS
+          cp artifacts/easytier-protocol/easytier.bin .
+          sha256sum minghub-*.tar.gz easytier.bin > SHA256SUMS
           sed -n '/^FROM debian:/,$p' Dockerfile > Dockerfile.runtime
       - uses: docker/setup-buildx-action@v3
       - uses: docker/setup-qemu-action@v3
@@ -135,4 +150,4 @@ jobs:
       - if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes minghub-*.tar.gz SHA256SUMS
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes minghub-*.tar.gz easytier.bin SHA256SUMS

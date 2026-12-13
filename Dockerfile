@@ -13,7 +13,7 @@ WORKDIR /src
 COPY upstream.rev ./
 COPY scripts/prepare.py scripts/
 RUN python3 scripts/prepare.py
-COPY Cargo.* ./
+COPY Cargo.* buf.yaml ./
 COPY rust/app/ rust/app/
 COPY --from=web /src/web/dist web/dist
 RUN cargo build --release --locked && mkdir -p /out/$(dpkg --print-architecture) && cp target/release/minghub /out/$(dpkg --print-architecture)/
