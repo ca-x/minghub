@@ -3,6 +3,7 @@ import { Button, Card, Tag, Title } from 'animal-island-ui'
 import { ArrowRightIcon, CheckIcon, FileClockIcon, TerminalIcon, TrashIcon } from 'naive-icons'
 import type { Overview } from './main'
 import { t } from './locale'
+import { terminalUrl } from './endpoint'
 
 const labels = { pending: t('待审批'), ready: t('可连接'), active: t('会话中'), closed: t('已结束') }
 export type Session = { id: string; account: string; tunnel: number; target: string; status: keyof typeof labels; expires: number; record: boolean }
@@ -85,7 +86,7 @@ function Console({ view, token, close }: { view: View; token: string; close: () 
         play()
         return
       }
-      const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ssh/stream`)
+      const socket = new WebSocket(terminalUrl())
       ws = socket
       socket.binaryType = 'arraybuffer'
       socket.onopen = () => socket.send(JSON.stringify({ id: view.session.id, token }))

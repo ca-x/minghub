@@ -296,14 +296,11 @@ pub(crate) async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
-    let origin = hub
-        .pro
-        .origin
-        .as_deref()
-        .ok_or(StatusCode::FORBIDDEN)?
-        .trim_end_matches('/');
     if hub.ssh.is_none()
-        || headers.get("origin").and_then(|value| value.to_str().ok()) != Some(origin)
+        || !headers
+            .get("origin")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|origin| hub.pro.matches_origin(origin))
     {
         return Err(StatusCode::FORBIDDEN);
     }

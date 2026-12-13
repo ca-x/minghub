@@ -1167,9 +1167,13 @@ async fn change(
 #[folder = "../../web/dist"]
 struct Assets;
 
-async fn asset(uri: axum::http::Uri) -> Response {
-    let path = match uri.path() {
-        "/" => "index.html",
+async fn asset(
+    State(hub): State<Shared>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+) -> Response {
+    let base = hub.pro.base_path();
+    let path = match uri.path().strip_prefix(&base).unwrap_or(uri.path()) {
+        "" | "/" => "index.html",
         path => path.trim_start_matches('/'),
     };
     match Assets::get(path) {
@@ -1180,7 +1184,19 @@ async fn asset(uri: axum::http::Uri) -> Response {
                     .first_or_octet_stream()
                     .to_string(),
             )],
-            file.data,
+            if path == "index.html" {
+                std::borrow::Cow::Owned(
+                    String::from_utf8_lossy(&file.data)
+                        .replacen(
+                            "<head>",
+                            &format!("<head><meta name=\"minghub-base\" content=\"{base}/\" />"),
+                            1,
+                        )
+                        .into_bytes(),
+                )
+            } else {
+                file.data
+            },
         )
             .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
@@ -1188,7 +1204,9 @@ async fn asset(uri: axum::http::Uri) -> Response {
 }
 
 pub fn router(hub: Shared) -> Router {
-    Router::new()
+    let base = hub.pro.base_path();
+    let application = Router::new()
+        .route("/", get(asset))
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
@@ -1224,5 +1242,27 @@ pub fn router(hub: Shared) -> Router {
         .nest("/api/v1", pro::router())
         .fallback(get(asset))
         .layer(axum::extract::DefaultBodyLimit::max(16384))
-        .with_state(hub)
+        .with_state(hub);
+    if base.is_empty() {
+        application
+    } else {
+        Router::new()
+            .route("/healthz", get(|| async { "ok" }))
+            .nest(&format!("{base}/"), application)
+            .layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let base = base.clone();
+                    async move {
+                        if request.uri().path() == base {
+                            let target = match request.uri().query() {
+                                Some(query) => format!("{base}/?{query}"),
+                                None => format!("{base}/"),
+                            };
+                            return axum::response::Redirect::permanent(&target).into_response();
+                        }
+                        next.run(request).await
+                    }
+                },
+            ))
+    }
 }
