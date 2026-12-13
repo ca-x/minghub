@@ -12,6 +12,12 @@ import { createRoot } from 'react-dom/client'
 import logo from '../../logo.png'
 import './style.css'
 import { Topology } from './Topology'
+import { PolicyEditor } from './PolicyEditor'
+import { ServiceTunnels, type Tunnel } from './ServiceTunnels'
+import { TerminalIcon } from 'naive-icons'
+import { Sessions, type Session } from './Sessions'
+import { QRCodeCanvas } from 'qrcode.react'
+import { QrCodeIcon } from 'naive-icons'
 
 type Network = {
   id: number
@@ -37,7 +43,11 @@ type Device = {
   failed: boolean
 }
 type User = { name: string; nickname: string | null; role: string; workspace: string }
-type Overview = {
+export type Overview = {
+  tunnels: Tunnel[]
+  sshCa: boolean
+  terminal: Session[] | null
+  sshSubject: string | null
   version: string
   license: License | null
   user: User
@@ -63,9 +73,22 @@ const roles: Record<string, string> = {
 }
 const date = (seconds: number) =>
   new Date(seconds * 1000).toLocaleString(document.documentElement.lang, { hour12: false })
-const pages = [t('网络与设备'), t('中继监控'), t('工作区成员'), t('审计日志'), t('中继自检'), t('关于'), t('个人设置')]
-const navigation = [RouterIcon, RadioTowerIcon, UsersIcon, AuditIcon, ActivityIcon, InfoIcon]
+const pages = [t('网络与设备'), t('中继监控'), t('工作区成员'), t('审计日志'), t('中继自检'), t('关于'), t('个人设置'), t('服务穿透')]
+const navigation = [[0, RouterIcon], [1, RadioTowerIcon], [7, TerminalIcon], [2, UsersIcon], [3, AuditIcon], [4, ActivityIcon], [5, InfoIcon]] as const
 const online = (data: Overview, node: Device) => data.now - node.seen < 20
+
+function AccessCode({ endpoint }: { endpoint: string }) {
+  const [shown, setShown] = useState(false)
+  return <div className="access-code">
+    <Button icon={<QrCodeIcon />} aria-expanded={shown} onClick={() => setShown(!shown)}>
+      {shown ? t('隐藏二维码') : t('显示二维码')}
+    </Button>
+    {shown && <div className="access-qr">
+      <QRCodeCanvas value={endpoint} size={320} level="M" marginSize={4} role="img" aria-label={t('设备接入二维码')} />
+      <small>{t('扫码获取配置服务器地址。二维码含接入密钥，请勿公开或分享截图。')}</small>
+    </div>}
+  </div>
+}
 
 export type Snapshot = {
   peer: number
@@ -193,6 +216,7 @@ function Policy({
   const target = node?.id ?? String(net.id)
   const original = data.policies.find((row) => row.target === target)?.body ?? '{}'
   const [draft, edit] = useState<{ text: string; revision: number }>()
+  const [advanced, showAdvanced] = useState(false)
   const [warning, warn] = useState('')
   const [versions, list] = useState<Awaited<ReturnType<typeof request>>>()
   const text = draft?.text ?? JSON.stringify(JSON.parse(original), null, 2)
@@ -257,9 +281,9 @@ function Policy({
       <div className="stack">
         <small>
           {node ? t('同名字段优先使用设备值，列表整体替换。') : t('应用到本网络所有已批准设备。')}{' '}
-          {t('使用官方 NetworkConfig 字段，保存空对象可清除。以下示例只写入草稿。')}
+          {t('修改先存入草稿，点击「保存策略」后才会下发。')}
         </small>
-        {node && fields && (
+        {node && fields && !advanced && (
           <section className="snapshot stack">
             <strong>{t('宣告局域网 · Advertise routes')}</strong>
             <small>
@@ -333,67 +357,23 @@ function Policy({
             </small>
           </section>
         )}
-        <div className="row">
-          <Button size="small" onClick={() => preset({ latency_first: true })}>
-            {t('低延迟优先')}
-          </Button>
-          <Button
-            size="small"
-            onClick={() =>
-              preset({
-                port_forwards: [
-                  {
-                    proto: 'tcp',
-                    bind_ip: '127.0.0.1',
-                    bind_port: 8081,
-                    dst_ip: net.subnet + '.2',
-                    dst_port: 80,
-                  },
-                ],
-              })
-            }
-          >
-            {t('TCP 转发')}
-          </Button>
-          <Button
-            size="small"
-            onClick={() =>
-              preset({
-                acl: {
-                  acl_v1: {
-                    chains: [
-                      {
-                        name: 'inbound',
-                        chain_type: 1,
-                        enabled: true,
-                        default_action: 1,
-                        rules: [
-                          {
-                            name: 'block-telnet',
-                            priority: 100,
-                            enabled: true,
-                            protocol: 1,
-                            ports: ['23'],
-                            action: 2,
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                },
-              })
-            }
-          >
-            {t('入站 ACL')}
-          </Button>
+        {advanced ? (
+          <label>{t('策略 JSON')}
+            <textarea rows={12} value={text} spellCheck={false} onChange={event => set(event.target.value)} />
+          </label>
+        ) : fields && (
+          <PolicyEditor fields={fields} subnet={net.subnet}
+            inherited={node ? JSON.parse(data.policies.find(row => row.target === String(net.id))?.body ?? '{}') : undefined}
+            update={preset} />
+        )}
+        <div className="row spread">
+          <Button type="text" size="small" onClick={() => {
+            if (!fields) return warn(t('请先修正 JSON 格式'))
+            warn('')
+            showAdvanced(!advanced)
+          }}>{advanced ? t('图形编辑') : t('高级 JSON')}</Button>
+          {draft && <small>{t('草稿未保存')}</small>}
         </div>
-        <textarea
-          aria-label={t('策略 JSON')}
-          rows={8}
-          value={text}
-          spellCheck={false}
-          onChange={(event) => set(event.target.value)}
-        />
         {warning && <strong role="alert">{warning}</strong>}
         {draft && draft.revision !== net.revision && (
           <small>
@@ -463,7 +443,17 @@ function App() {
   const [selected, select] = useState(0)
   const [query, search] = useState('')
   const [filter, setFilter] = useState('all')
-  const [key, setKey] = useState('')
+  const [access, setAccess] = useState<{ network: number; key: string }>()
+  const accessGeneration = useRef(0)
+  function hideAccess() {
+    accessGeneration.current++
+    setAccess(undefined)
+  }
+  async function showAccess(network: number) {
+    const generation = ++accessGeneration.current
+    const { key } = await request(`access/${network}`, {})
+    if (generation === accessGeneration.current) setAccess({ network, key })
+  }
   const [busy, setBusy] = useState(false)
   const [notice, notify] = useState('')
   const [role, setRole] = useState('viewer')
@@ -478,7 +468,7 @@ function App() {
     sessionStorage.removeItem('session')
     setData(undefined)
     setToken('')
-    setKey('')
+    hideAccess()
     select(0)
     search('')
     setFilter('all')
@@ -498,6 +488,8 @@ function App() {
       clear()
       throw Error(path === 'login' ? t('账号或密码不正确') : t('登录已过期，请重新登录'))
     }
+    if (path.startsWith('ssh/') && response.status === 403)
+      throw Error(t('未获 SSH 授权，请让管理员检查账号、设备、系统用户与有效期。'))
     if (response.status === 403 && path === 'password')
       throw Error(t('当前密码不正确，或新密码与原密码相同'))
     if (path === 'profile' && response.status === 409) throw Error(t('账号已被使用，请换一个'))
@@ -631,6 +623,7 @@ function App() {
   })
   const editable = data.user.role !== 'viewer'
   const canInvite = ['admin', 'owner'].includes(data.user.role)
+  const key = access && access.network === net?.id ? access.key : ''
   const endpoint = `tcp://${data.host || location.hostname}:${data.port}/${key}`
   function saveRelayHost(host: string) {
     if (data?.host && host !== data.host && !confirm(t('将更新所有工作区的内置中继地址。使用旧配置地址的客户端需要手动更换地址。继续吗？'))) return
@@ -662,7 +655,7 @@ function App() {
   )
   function navigate(item: string) {
     setPage(item)
-    setKey('')
+    hideAccess()
     notify('')
   }
   return (
@@ -697,7 +690,7 @@ function App() {
         <div className="nav-glass" aria-hidden="true">
           <span /><span /><span /><span />
         </div>
-        {navigation.map((Icon, index) => (
+        {navigation.map(([index, Icon]) => index === 7 && !editable ? null : (
           <Button
             key={pages[index]}
             icon={<Icon color="currentColor" />}
@@ -759,7 +752,7 @@ function App() {
                     onClick={() => {
                       select(item.id)
                       setCreate(false)
-                      setKey('')
+                      hideAccess()
                     }}
                   >
                     {item.name}
@@ -771,7 +764,7 @@ function App() {
                     type="dashed"
                     onClick={() => {
                       setCreate(true)
-                      setKey('')
+                      hideAccess()
                     }}
                   >
                     {t('新建网络')}
@@ -840,11 +833,7 @@ function App() {
                           icon={<KeyIcon />}
                           type="primary"
                           loading={busy}
-                          onClick={() =>
-                            key
-                              ? setKey('')
-                              : run(async () => setKey((await request(`access/${net.id}`, {})).key))
-                          }
+                          onClick={() => key ? hideAccess() : run(() => showAccess(net.id))}
                         >
                           {key ? t('隐藏密钥') : t('接入设备')}
                         </Button>
@@ -854,7 +843,7 @@ function App() {
                           onClick={() =>
                             confirm(
                               t('旧接入地址将失效，已有设备需更换地址。不会清除已保存的网络配置。'),
-                            ) && change({ action: 'rotate', id: net.id }, () => setKey(''))
+                            ) && change({ action: 'rotate', id: net.id }, hideAccess)
                           }
                         >
                           {t('轮换密钥')}
@@ -864,6 +853,7 @@ function App() {
                         <div className="stack">
                           <strong>{t('官方 GUI · 配置服务器地址')}</strong>
                           <div className="address">{endpoint}</div>
+                          <AccessCode key={net.id} endpoint={endpoint} />
                           <div className="row">
                             <Button icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制地址')}</Button>
                             <Button icon={<CopyIcon />} onClick={() => copy(`easytier-core --config-server '${endpoint}'`)}>
@@ -919,7 +909,7 @@ function App() {
                                   )
                                 ) {
                                   change({ action: 'delete_network', id: net.id }, () => {
-                                    setKey('')
+                                    hideAccess()
                                     select(0)
                                   })
                                 }
@@ -1106,6 +1096,28 @@ function App() {
           )}
         </section>
       )}
+      {page === pages[7] && editable && <ServiceTunnels data={data} copy={copy}
+        open={row => run(async () => {
+          await request(`ssh/${row.id}/request`, { revision: row.revision })
+          setData(await request('overview'))
+        })}
+        issue={row => run(async () => {
+          const { certificate } = await request(`ssh/${row.id}/certificate`, { revision: row.revision })
+          const link = document.createElement('a')
+          link.href = URL.createObjectURL(new Blob([certificate + '\n'], { type: 'text/plain' }))
+          link.download = 'minghub-cert.pub'
+          link.click()
+          setTimeout(() => URL.revokeObjectURL(link.href), 10000)
+        })} save={async body => {
+        await request('change', body)
+        setData(await request('overview'))
+        notify(t('已保存，在线设备将在下次心跳同步'))
+      }} />}
+      {page === pages[7] && editable && data.terminal && <Sessions data={data} token={token} manage={async (id, action) => {
+        const result = await request(`ssh/session/${id}`, { action })
+        setData(await request('overview'))
+        return result
+      }} />}
       {page === pages[1] && (
         <Card>
           <h2>{t('中继监控')}</h2>

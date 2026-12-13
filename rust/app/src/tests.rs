@@ -194,7 +194,72 @@ async fn official_client_lifecycle() -> Result<()> {
             .any(|route| route["peer"] == receiver.peer_id() && route["via"] != receiver.peer_id())
     );
     assert!(!snapshot.to_string().contains(&net.secret));
-    drop((incoming, stream, socket, receiver, sender));
+    drop((incoming, stream, receiver, sender));
+    let local = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let udp = second
+        .data_plane_udp_bind(&Uuid::parse_str(&other.id)?, 0, deadline)
+        .await?;
+    let udp_local = std::net::UdpSocket::bind("127.0.0.1:0")?.local_addr()?;
+    store::service_tunnel::ActiveModel {
+        network: Set(net.id),
+        name: Set("test udp".into()),
+        source: Set(approved.id.clone()),
+        destination: Set(other.id.clone()),
+        proto: Set("udp".into()),
+        local_port: Set(udp_local.port().into()),
+        service_port: Set(udp.local_addr().port().into()),
+        enabled: Set(true),
+        revision: Set(1),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await?;
+    let tunnel = store::service_tunnel::ActiveModel {
+        network: Set(net.id),
+        name: Set("test tcp".into()),
+        source: Set(approved.id.clone()),
+        destination: Set(other.id.clone()),
+        proto: Set("tcp".into()),
+        local_port: Set(local.port().into()),
+        service_port: Set(dest.port().into()),
+        enabled: Set(true),
+        revision: Set(1),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await?;
+    let mut forwarded = timeout(Duration::from_secs(25), async {
+        loop {
+            if let Ok(stream) = tokio::net::TcpStream::connect(local).await {
+                break stream;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("client binds loopback");
+    forwarded.write_all(b"forward").await?;
+    let (mut incoming, _) = timeout(deadline, socket.accept()).await??;
+    timeout(deadline, incoming.read_exact(&mut bytes)).await??;
+    assert_eq!(&bytes, b"forward");
+    let datagram = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    datagram.send_to(b"request", udp_local).await?;
+    let (size, peer) = timeout(deadline, udp.recv_from(&mut bytes)).await??;
+    assert_eq!(&bytes[..size], b"request");
+    udp.send_to(b"respond", peer).await?;
+    let size = timeout(deadline, datagram.recv(&mut bytes)).await??;
+    assert_eq!(&bytes[..size], b"respond");
+    drop((incoming, forwarded, socket));
+    let mut tunnel = tunnel.into_active_model();
+    tunnel.enabled = Set(false);
+    tunnel.update(&db).await?;
+    timeout(Duration::from_secs(20), async {
+        while tokio::net::TcpStream::connect(local).await.is_ok() {
+            sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("disabled listener removed");
     let mut row = approved.into_active_model();
     row.status = Set("revoked".into());
     row.update(&db).await?;

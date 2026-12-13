@@ -15,6 +15,7 @@ pub async fn start(network: &network::Model, port: u16) -> Result<Arc<NativeCore
         network.secret.clone(),
     ));
     config.set_dhcp(false);
+    config.set_ipv4(Some(format!("{}.1/24", network.subnet).parse()?));
     config.set_listeners(vec![
         format!("tcp://0.0.0.0:{port}").parse()?,
         format!("udp://0.0.0.0:{port}").parse()?,

@@ -1,0 +1,114 @@
+import { useEffect, useRef, useState } from 'react'
+import { Button, Card, Tag, Title } from 'animal-island-ui'
+import { ArrowRightIcon, CheckIcon, FileClockIcon, TerminalIcon, TrashIcon } from 'naive-icons'
+import type { Overview } from './main'
+import { t } from './locale'
+
+const labels = { pending: t('待审批'), ready: t('可连接'), active: t('会话中'), closed: t('已结束') }
+export type Session = { id: string; account: string; tunnel: number; target: string; status: keyof typeof labels; expires: number; record: boolean }
+type Frame = [number, string]
+type View = { session: Session; frames?: Frame[] }
+
+export function Sessions({ data, token, manage }: {
+  data: Overview; token: string; manage: (id: string, action: string) => Promise<{ frames?: Frame[] }>
+}) {
+  const [view, display] = useState<View>()
+  const [error, report] = useState('')
+  const admin = ['admin', 'owner'].includes(data.user.role)
+  async function act(session: Session, action: string) {
+    report('')
+    try {
+      const result = await manage(session.id, action)
+      if (result.frames) display({ session, frames: result.frames })
+    } catch (problem) { report((problem as Error).message) }
+  }
+  return <section className="sessions"><Card><div className="stack">
+    <div className="row spread"><Title size="small">{t('网页终端')}</Title>
+      {data.sshSubject && <small>{t('终端授权标识')} · <span className="identity">{data.sshSubject}</span></small>}</div>
+    <small>{t('会话最长 15 分钟，空闲 5 分钟后断开。审批需要另一名管理员。')}</small>
+    {error && <p role="alert">{error}</p>}
+    {data.terminal?.map(session => <div key={session.id} className="row spread policy-entry">
+      <div><strong className="row">{session.account}<ArrowRightIcon />{session.target}</strong>
+        <div className="row"><Tag color={session.status === 'pending' ? 'app-orange' : session.status === 'closed' ? 'default' : 'app-green'}>{labels[session.status]}</Tag>
+          <small>{t('到期')} · {new Date(session.expires * 1000).toLocaleTimeString(document.documentElement.lang)}</small>
+          {session.record && <Tag color="app-orange" variant="soft">{session.status === 'closed' ? t('已录制') : t('将录制终端输出')}</Tag>}</div>
+        {session.record && <small>{t('仅管理员可以回放。录像可能包含终端显示的敏感信息。')}</small>}</div>
+      <div className="row">
+        {session.status === 'pending' && admin && session.account !== data.user.name &&
+          <Button icon={<CheckIcon />} onClick={() => act(session, 'approve')}>{t('批准连接')}</Button>}
+        {session.status === 'ready' && session.account === data.user.name &&
+          <Button icon={<TerminalIcon />} type="primary" onClick={() => display({ session })}>{t('打开终端')}</Button>}
+        {session.status !== 'closed' && <Button icon={<TrashIcon />} onClick={() => confirm(t('确认结束此会话？')) && act(session, 'close')}>{t('结束会话')}</Button>}
+        {session.status === 'closed' && admin && session.record && <Button icon={<FileClockIcon />} onClick={() => act(session, 'replay')}>{t('录像回放')}</Button>}
+      </div>
+    </div>)}
+    {view && <Console view={view} token={token} close={() => display(undefined)} />}
+  </div></Card></section>
+}
+
+function Console({ view, token, close }: { view: View; token: string; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const screen = useRef<HTMLDivElement>(null)
+  const [status, setStatus] = useState(view.frames ? t('录像回放') : t('正在连接…'))
+  useEffect(() => {
+    dialog.current?.showModal()
+    let stopped = false
+    let dispose: (() => void) | undefined
+    async function start() {
+      const [{ Terminal }, { FitAddon }] = await Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit'), import('@xterm/xterm/css/xterm.css')])
+      if (stopped || !screen.current) return
+      const palette = getComputedStyle(screen.current)
+      const color = (name: string) => palette.getPropertyValue(`--animal-${name}`).trim()
+      const term = new Terminal({ disableStdin: !!view.frames, scrollback: 1500, fontSize: 14,
+        theme: { background: color('bg-color-secondary'), foreground: color('text-color'), cursor: color('primary-color') } })
+      const fit = new FitAddon()
+      term.loadAddon(fit)
+      term.open(screen.current)
+      term.parser.registerOscHandler(52, () => true)
+      const observer = new ResizeObserver(() => fit.fit())
+      observer.observe(screen.current)
+      fit.fit()
+      term.focus()
+      let ws: WebSocket | undefined
+      let timer = 0
+      dispose = () => { observer.disconnect(); clearTimeout(timer); ws?.close(); term.dispose() }
+      const frames = view.frames
+      if (frames) {
+        let index = 0
+        const play = () => {
+          if (stopped) return
+          const frame = frames[index++]
+          if (!frame) return setStatus(t('已结束'))
+          term.write(Uint8Array.from(atob(frame[1]), char => char.charCodeAt(0)))
+          timer = window.setTimeout(play, Math.min(2000, (frames[index]?.[0] ?? frame[0]) - frame[0]))
+        }
+        play()
+        return
+      }
+      const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ssh/stream`)
+      ws = socket
+      socket.binaryType = 'arraybuffer'
+      socket.onopen = () => socket.send(JSON.stringify({ id: view.session.id, token }))
+      let ready = false
+      const failure = t('无法建立连接或权限已失效。请核对中继、授权、主机指纹与 SSH 服务。')
+      socket.onclose = () => { if (!stopped) setStatus(ready ? t('已结束') : failure) }
+      socket.onmessage = event => {
+        if (stopped) return
+        if (event.data instanceof ArrayBuffer) return term.write(new Uint8Array(event.data))
+        ready = event.data === 'ready'
+        if (!ready) return setStatus(failure)
+        setStatus(t('会话中'))
+        const resize = () => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify([term.cols, term.rows])) }
+        resize()
+        term.onResize(resize)
+        term.onData(value => { if (socket.readyState === WebSocket.OPEN) socket.send(new TextEncoder().encode(value)) })
+      }
+    }
+    start().catch(() => setStatus(t('无法建立连接或权限已失效。请核对中继、授权、主机指纹与 SSH 服务。')))
+    return () => { stopped = true; dispose?.() }
+  }, [view, token])
+  return <dialog ref={dialog} className="terminal-dialog" onCancel={close} aria-label={t('网页终端')}>
+    <div className="row spread"><strong>{view.session.target}</strong><span role="status">{status}</span><Button onClick={close}>{t('关闭')}</Button></div>
+    <div ref={screen} className="terminal-screen" />
+  </dialog>
+}

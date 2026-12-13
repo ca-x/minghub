@@ -127,6 +127,12 @@ export function RelayCheck({ name, peer, host, control, check }: {
       }}>{result ? t('重新检查') : t('开始检查')}</Button>
     </div>
     {address.hostname !== host.toLowerCase() && <p>{t('中继地址与当前主机不一致，请核对网络配置。')} {peer}</p>}
+    <details>
+      <summary>{t('懒猫微服如何转发端口？')}</summary>
+      <p>{t('打开「局域网端口转发工具」，入口选微服物理网卡，目标选鸣枢，启用以下三项：')}</p>
+      <strong>TCP {control} · TCP {address.port} · UDP {address.port}</strong>
+      <p>{t('配置端口只传配置和心跳。中继端口请同时开启 TCP 和 UDP，保持端口号不变。保存并运行转发应用。公网 IP 在路由器上时，路由器也要把这三项转到微服的局域网 IP。')}</p>
+    </details>
     <div aria-live="polite" aria-busy={busy}>
       {error || (result && <>
         <p>{result.ip ? `IPv4 · ${result.ip}` : t('域名未解析到 IPv4，请检查 A 记录和服务器 DNS。')}</p>

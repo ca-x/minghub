@@ -23,7 +23,10 @@ use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
 mod pro;
+mod services;
 mod settings;
+mod ssh;
+use ssh::terminal;
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +39,8 @@ pub struct Hub {
     relays: Mutex<HashMap<i32, Arc<NativeCoreInstance>>>,
     sessions: Mutex<HashMap<String, Session>>,
     login_slots: Semaphore,
+    ssh: Option<ssh::Authority>,
+    terminals: terminal::Sessions,
     pro: pro::Grants,
 }
 
@@ -129,6 +134,8 @@ impl Hub {
             relays: Mutex::new(relays),
             sessions: Mutex::default(),
             login_slots: Semaphore::new(3),
+            ssh: ssh::Authority::load()?,
+            terminals: Default::default(),
             pro: pro::Grants::new()?,
         }))
     }
@@ -274,6 +281,16 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .all(&hub.db)
         .await
         .map_err(internal)?;
+    let tunnels = if user.role == "viewer" {
+        Vec::new()
+    } else {
+        store::service_tunnel::Entity::find()
+            .filter(store::service_tunnel::Column::Network.is_in(networks.iter().map(|net| net.id)))
+            .order_by_asc(store::service_tunnel::Column::Id)
+            .all(&hub.db)
+            .await
+            .map_err(internal)?
+    };
     let members = account::Entity::find()
         .filter(account::Column::Workspace.eq(workspace))
         .all(&hub.db)
@@ -318,8 +335,13 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
     } else {
         Value::Null
     };
+    let ssh_subject = hub
+        .ssh
+        .as_ref()
+        .filter(|_| user.role != "viewer")
+        .and_then(|_| terminal::subject(&user));
     Ok(Json(
-        json!({"version":env!("CARGO_PKG_VERSION"),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"version":env!("CARGO_PKG_VERSION"),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -392,6 +414,11 @@ async fn access(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<i3
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Change {
+    ServiceTunnel(services::Input),
+    DeleteTunnel {
+        id: i32,
+        revision: i32,
+    },
     RelayHost {
         host: String,
     },
@@ -457,6 +484,10 @@ async fn change(
     let mut created = None;
     let mut retired = None;
     let event = match change {
+        Change::ServiceTunnel(input) => services::save(&tx, workspace, input).await?,
+        Change::DeleteTunnel { id, revision } => {
+            services::remove(&tx, workspace, id, revision).await?
+        }
         Change::RelayHost { host } => {
             if actor.role != "admin" {
                 return Err(StatusCode::FORBIDDEN);
@@ -575,6 +606,11 @@ async fn change(
                 .map_err(internal)?;
             history::Entity::delete_many()
                 .filter(history::Column::Network.eq(id))
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
+            store::service_tunnel::Entity::delete_many()
+                .filter(store::service_tunnel::Column::Network.eq(id))
                 .exec(&tx)
                 .await
                 .map_err(internal)?;
@@ -698,6 +734,7 @@ async fn change(
                 }
                 None => id.to_string(),
             };
+            services::check_policy(&tx, id, &target, &config.port_forwards).await?;
             for ip in &config.exit_nodes {
                 let provider = device::Entity::find()
                     .filter(device::Column::Network.eq(id))
@@ -905,6 +942,10 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/history/{id}/{target}", get(versions))
         .route("/api/access/{id}", post(access))
         .route("/api/change", post(change))
+        .route("/api/ssh/{id}/certificate", post(ssh::issue))
+        .route("/api/ssh/{id}/request", post(terminal::request))
+        .route("/api/ssh/session/{id}", post(terminal::manage))
+        .route("/api/ssh/stream", get(terminal::upgrade))
         .route_layer(axum::middleware::from_fn(
             |request: axum::extract::Request, next: axum::middleware::Next| async move {
                 if bearer(request.headers()).is_ok_and(|token| token.starts_with("pro_")) {

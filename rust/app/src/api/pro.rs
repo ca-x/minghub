@@ -144,7 +144,7 @@ struct Challenge {
 }
 
 pub(super) struct Grants {
-    origin: Option<String>,
+    pub(super) origin: Option<String>,
     challenges: Mutex<HashMap<String, Challenge>>,
     refresh: Mutex<HashMap<String, Session>>,
 }

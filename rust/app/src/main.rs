@@ -8,6 +8,7 @@ mod relay;
 mod store;
 #[cfg(test)]
 mod tests;
+mod tunnels;
 
 #[allow(dead_code, clippy::all)]
 mod wire {

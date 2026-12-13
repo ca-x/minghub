@@ -102,6 +102,7 @@ struct Remote {
     client: Box<dyn WebClientService<Controller = BaseController> + Send>,
     identity: Option<(String, String)>,
     applied: HashMap<String, i32>,
+    forwards: HashMap<String, Vec<manage::PortForwardConfig>>,
     tokens: HashMap<String, String>,
 }
 
@@ -123,10 +124,16 @@ impl Remote {
                     )
                     .await?;
                 self.applied.remove(&node.id);
+                self.forwards.remove(&node.id);
             }
             return Ok(());
         }
-        if self.applied.get(&node.id) == Some(&net.revision) && node.running && !node.failed {
+        let forwards = crate::tunnels::forwards(db, &node).await?;
+        if self.applied.get(&node.id) == Some(&net.revision)
+            && self.forwards.get(&node.id) == Some(&forwards)
+            && node.running
+            && !node.failed
+        {
             return Ok(());
         }
         let base = store::policy::Entity::find_by_id(net.id.to_string())
@@ -135,12 +142,13 @@ impl Remote {
         let overrides = store::policy::Entity::find_by_id(node.id.clone())
             .one(db)
             .await?;
-        let config = crate::policy::compose(
+        let mut config = crate::policy::compose(
             &net,
             &node,
             base.as_ref().map_or("{}", |row| &row.body),
             overrides.as_ref().map_or("{}", |row| &row.body),
         )?;
+        config.port_forwards.extend_from_slice(&forwards);
         self.client
             .run_network_instance(
                 BaseController::default(),
@@ -152,6 +160,7 @@ impl Remote {
                 },
             )
             .await?;
+        self.forwards.insert(node.id.clone(), forwards);
         self.applied.insert(node.id, net.revision);
         Ok(())
     }
@@ -226,6 +235,7 @@ async fn session(db: DatabaseConnection, tunnel: Box<dyn Tunnel>, clients: Clien
         client,
         identity: None,
         applied: HashMap::new(),
+        forwards: HashMap::new(),
         tokens: HashMap::new(),
     });
     rpc.rpc_server().registry().register(

@@ -10,6 +10,16 @@ export const brand = english ? 'MingHub' : '鸣枢'
 document.title = `${brand} · ${english ? 'EasyTier console' : 'EasyTier 控制台'}`
 
 const actions: Record<string, string> = {
+  '申请 SSH 会话': 'Requested SSH session',
+  '批准 SSH 会话': 'Approved SSH session',
+  '关闭 SSH 会话': 'Closed SSH session',
+  '连接 SSH 会话': 'Connecting SSH session',
+  '结束 SSH 会话': 'Ended SSH session',
+  '回放 SSH 会话': 'Replayed SSH session',
+  '签发 SSH 证书': 'Issued SSH certificate',
+  启用服务穿透: 'Enabled service tunnel',
+  停用服务穿透: 'Disabled service tunnel',
+  删除服务穿透: 'Removed service tunnel',
   更新中继地址: 'Updated relay address',
   更新个人资料: 'Updated profile',
   导入授权: 'Imported license',

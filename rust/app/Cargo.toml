@@ -1,6 +1,6 @@
 [package]
 name = "minghub"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -8,7 +8,8 @@ publish = false
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
+russh = { version = "0.66.1", default-features = false, features = ["ring"] }
 easytier = { path = "../../.upstream/source/easytier", default-features = false, features = ["management", "ring-crypto", "zstd", "smoltcp", "extended-services"] }
 url = "2"
 easytier-core = { path = "../../.upstream/source/easytier-core", default-features = false }
@@ -26,8 +27,12 @@ getrandom = "0.4"
 hex = "0.4"
 pbkdf2 = "0.12"
 sha2 = "0.10"
+zeroize = "1"
 subtle = "2.6"
 vouchkit-core = "=0.2.0"
+
+[dev-dependencies]
+easytier = { path = "../../.upstream/source/easytier", default-features = false, features = ["socks5"] }
 
 [build-dependencies]
 anyhow = "1"

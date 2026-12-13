@@ -48,7 +48,7 @@ Open <http://127.0.0.1:8080> and sign in as `admin`. For a remote server, run `s
 ## Connect two devices
 
 1. Select **New network**. Name the network. If using an external shared peer, enter its URL, for example `tcp://relay.example.org:11010`. Keep the defaults for regular devices. No TUN skips the system virtual adapter.
-2. Select **Connect device**. Paste the URL into the configuration server field of the official GUI, or copy the CLI command. Verify the hostname is reachable from the device, especially when using an SSH tunnel.
+2. Select **Connect device**. Copy the URL or select **Show QR code** and scan it on your phone. Paste the URL into the configuration server field of the official GUI, or copy the CLI command. The QR code contains your access key. Do not share screenshots. Verify the hostname is reachable from the device, especially when using an SSH tunnel.
 
    ```sh
    easytier-core --config-server 'tcp://et.example.org:22020/dek_REPLACE_WITH_YOUR_KEY'
@@ -74,9 +74,55 @@ Suppose `et.example.org` points to your router's public IPv4 address and your se
 | UDP on the same relay | UDP 11010 | `192.168.1.20:11010` | `11010:11010/udp` |
 | Console | Do not forward | Loopback only | `127.0.0.1:8080:8080/tcp` |
 
+**LazyCat:** In the LAN port forwarding tool (局域网端口转发工具), select the physical network interface as the source and MingHub as the target. Enable **TCP 22020, TCP 11010 and UDP 11010**, keeping each port unchanged. Run the generated forwarding app. TCP 22020 carries configuration and heartbeats only. Do not use client policy rules or switch to host networking. If the router owns the public IPv4, forward all three entries to the LazyCat LAN IP there too. Use DNS only on Cloudflare. Relay checks test TCP connections and a UDP handshake separately. Verify from a mobile hotspot even if all five checks pass.
+
 Relays start when you create a network. Check **Relays** for the assigned port. Compose reserves TCP and UDP ports `11010` through `11013` for four networks. For a fifth, extend both ranges to `11014` in `compose.relay.yaml`, rerun the Compose command and update forwarding and firewall rules. Keep public, host and container ports identical. Use layer 4 forwarding for EasyTier traffic. An HTTP proxy handles only the console.
 
 If your router's WAN address is private or in `100.64.0.0/10`, check for upstream NAT. Forward ports at every NAT layer. If your ISP blocks inbound access, request a public address or use a public VPS. For LAN clients that cannot reach the public name, use split DNS or NAT loopback.
+
+## Edit network policies
+
+Open **Network policy**, edit a rule, then select **Apply to draft** and **Save policy**. Network policies apply to all approved devices. Use a device override to change only one client.
+
+- **Routes:** Keep automatic routing unless you need a specific route list. Adding a manual route replaces automatic routing. Use subnet advertising to share a LAN.
+- **Port forwarding:** For example, listen on TCP `127.0.0.1:8081` and forward to the virtual IP of your NAS on port `80`. Open `http://127.0.0.1:8081` on the client. This does not expose a LazyCat relay.
+- **Access control:** To block Telnet, add an inbound TCP rule named `Block Telnet`, choose **Deny** and enter destination port `23`. A blank source matches any source. Higher priority numbers run first.
+
+## Reach a NAS from your laptop
+
+Approve both devices on one network. In **Tunnels → Add service**, select the laptop as the source and the NAS as the destination. Choose HTTP and open `http://127.0.0.1:8080` **on the laptop** to reach port 80 on the NAS. Other presets include HTTPS, RDP, SSH, TCP and UDP. HTTPS still requires a matching hostname.
+
+![SSH tunnel from a laptop to a NAS](docs/screenshots/tunnels.png)
+
+The listener binds to `127.0.0.1` on the source. No extra router or LazyCat port mapping is needed. Other local users may reach the listener, so keep authentication enabled. The client must support port forwarding and the destination service must accept connections via its virtual IP. Changes sync at the next heartbeat and may briefly reconnect the client. Enabled does not mean reachable: check local port conflicts, the destination firewall, listening address and network policy.
+
+**SSH** defaults to `2222 → 22`. Enter the remote login and run the copied command on the source. Verify the host fingerprint independently before connecting. The command skips SSH configuration files and uses public key authentication only. Add `-i ~/.ssh/your_key` after `ssh` for a non-default identity. Keep OpenSSH security patches current on both ends.
+
+### Optional five-minute SSH certificates
+
+1. Prepare a dedicated Ed25519 CA. Mount a read-only directory with its unencrypted private key `ca` (mode `0600`, readable only by the service) and `grants.json`. Set `MINGHUB_SSH_CA_DIR` to the absolute path inside the container. Leave it unset to disable issuance. Never reuse a licensing key.
+2. Register the user's **Ed25519 public key** in `grants.json`. Use the destination UUID after `HostKeyAlias=minghub-` in the command. Set `expires` to the grant deadline in Unix seconds; the example is expired. Match the workspace ID and account exactly.
+
+```json
+[{"workspace":"default","account":"alice","destination":"11111111-1111-4111-8111-111111111111","login":"ops","public_key":"<entire line from the user's id_ed25519.pub>","expires":0}]
+```
+
+3. On the destination, configure `sshd` with the CA **public key** in `TrustedUserCAKeys` and `AuthorizedPrincipalsFile /etc/ssh/minghub/%u`. Put `minghub:11111111-1111-4111-8111-111111111111:ops` in `/etc/ssh/minghub/ops` only, substituting the actual device UUID. Keep these files and directories administrator-controlled. Keep an existing session open and run `sshd -t` before reloading.
+4. Download the certificate on the source. From Downloads, insert `-o CertificateFile=./minghub-cert.pub` after `ssh`. The matching private key stays local. Certificates exclude `root` and grant only the PTY extension. Each issuance rereads grants and logs an audit event. Removing a grant blocks new certificates; existing certificates last up to five minutes and existing sessions stay connected. Device separation depends on correct principal files. Certificates do not restrict the source IP.
+
+### Web terminal, approvals and replay
+
+Use a built-in relay and the dedicated SSH CA above. Set `MINGHUB_PUBLIC_URL` to the console's exact HTTPS origin, e.g. `https://hub.example.org`. Your reverse proxy must preserve Origin and support WebSocket upgrades at `/api/ssh/stream`. The web terminal connects through the relay's virtual address `.1`, not the laptop's forwarded port. Allow that source on the destination.
+
+Ask the user to copy **Terminal identity** from **Tunnels → Web terminal**. Verify the destination Ed25519 host key's SHA256 fingerprint independently. Add this `web` object to the matching grant in `grants.json`, replacing the identity, fingerprint and port. For web-only access omit `public_key` to prevent separate certificate downloads. Register a new identity after renaming, changing credentials or recreating the account.
+
+```json
+{"web":{"subject":"<terminal identity>","fingerprint":"SHA256:<host fingerprint>","port":22,"approval":true,"record":false}}
+```
+
+Select **Request web terminal**. With `approval: true`, a different administrator or owner in the same workspace must approve. A solo operator may explicitly set `false` for a trusted grant. Select **Open terminal** once ready. Requests expire within 15 minutes; idle sessions disconnect after 5 minutes. Disabling a tunnel, revoking a device, signing out or removing a grant closes web access on the next permission check (normally about 2 seconds).
+
+`record: true` buffers terminal output in memory, including echoes and potentially sensitive data. Notify users before enabling. Only administrators and workspace owners may replay closed sessions before the request expires. A 1 MiB recording limit ends the session; restarting clears recordings. Audit events cover requests, approvals, connections, termination and replay, without terminal content.
 
 ## Advertise a subnet or use an exit node
 

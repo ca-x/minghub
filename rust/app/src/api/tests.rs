@@ -251,6 +251,15 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         })
     };
     let exit = json!({"exit_nodes":["10.77.1.3"]});
+    let mut tunnel = json!({"action":"service_tunnel","network":id,"name":"SSH","source":first.id,
+        "destination":second.id,"proto":"tcp","local_port":2222,"service_port":22,"ssh_user":"ops","enabled":true});
+    let request = |body: &Value| Json(serde_json::from_value::<Change>(body.clone()).unwrap());
+    assert_eq!(
+        change(state.clone(), headers.clone(), request(&tunnel))
+            .await
+            .unwrap_err(),
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(
         change(
             state.clone(),
@@ -314,11 +323,73 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         .unwrap_err(),
         StatusCode::CONFLICT
     );
+    let _ = change(
+        state.clone(),
+        headers.clone(),
+        Json(Change::Approve {
+            id: second.id.clone(),
+        }),
+    )
+    .await
+    .unwrap();
+    for user in [
+        "-oOption",
+        "foo bar",
+        "user\n",
+        "a;b",
+        "$(id)",
+        "user@host",
+        "",
+    ] {
+        let mut invalid = tunnel.clone();
+        invalid["ssh_user"] = json!(user);
+        assert_eq!(
+            change(state.clone(), headers.clone(), request(&invalid))
+                .await
+                .unwrap_err(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let _ = change(state.clone(), headers.clone(), request(&tunnel))
+        .await
+        .unwrap();
+    let Json(summary) = overview(state.clone(), headers.clone()).await.unwrap();
+    let entry = &summary["tunnels"][0];
+    assert_eq!(entry["ssh_user"], "ops");
+    tunnel["name"] = json!("conflict");
+    assert_eq!(
+        change(state.clone(), headers.clone(), request(&tunnel))
+            .await
+            .unwrap_err(),
+        StatusCode::CONFLICT
+    );
+    tunnel["id"] = entry["id"].clone();
+    tunnel["revision"] = json!(1);
+    tunnel["enabled"] = json!(false);
+    let _ = change(state.clone(), headers.clone(), request(&tunnel))
+        .await
+        .unwrap();
+    assert_eq!(
+        change(state.clone(), headers.clone(), request(&tunnel))
+            .await
+            .unwrap_err(),
+        StatusCode::CONFLICT
+    );
+    let remove = json!({"action":"delete_tunnel","id":entry["id"],"revision":2});
+    let _ = change(state.clone(), headers.clone(), request(&remove))
+        .await
+        .unwrap();
     let _ = change(state.clone(), headers.clone(), Json(Change::Rotate { id }))
         .await
         .unwrap();
     assert!(store::heartbeat(&db, &heartbeat).await.is_err());
     headers.insert("authorization", "Bearer guest".parse()?);
+    assert_eq!(
+        change(state.clone(), headers.clone(), request(&tunnel))
+            .await
+            .unwrap_err(),
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         settings::check(state.clone(), headers.clone(), Path(id))
             .await
@@ -357,7 +428,13 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         StatusCode::NOT_FOUND
     );
     let Json(isolated) = overview(state.clone(), headers.clone()).await.unwrap();
-    for field in ["devices", "networks", "audit", "policies"] {
+    assert_eq!(
+        change(state.clone(), headers.clone(), request(&tunnel))
+            .await
+            .unwrap_err(),
+        StatusCode::NOT_FOUND
+    );
+    for field in ["devices", "networks", "audit", "policies", "tunnels"] {
         assert_eq!(isolated[field], json!([]));
     }
     assert_eq!(

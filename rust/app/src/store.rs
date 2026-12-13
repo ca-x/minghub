@@ -95,6 +95,32 @@ pub mod device {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod service_tunnel {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, DeriveEntityModel, Debug, PartialEq, serde::Serialize)]
+    #[sea_orm(table_name = "service_tunnels")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i32,
+        #[sea_orm(indexed)]
+        pub network: i32,
+        pub name: String,
+        #[sea_orm(indexed)]
+        pub source: String,
+        pub destination: String,
+        pub proto: String,
+        pub local_port: i32,
+        pub service_port: i32,
+        pub ssh_user: Option<String>,
+        pub enabled: bool,
+        pub revision: i32,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod policy {
     use sea_orm::entity::prelude::*;
 
@@ -220,6 +246,7 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         schema.create_table_from_entity(device::Entity),
         schema.create_table_from_entity(audit::Entity),
         schema.create_table_from_entity(policy::Entity),
+        schema.create_table_from_entity(service_tunnel::Entity),
         schema.create_table_from_entity(history::Entity),
         schema.create_table_from_entity(crate::license::record::Entity),
         schema.create_table_from_entity(enrollment::Entity),

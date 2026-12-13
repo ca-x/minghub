@@ -400,11 +400,12 @@ summary:focus-visible {
   height: 44px;
   padding: 0;
 }
-dialog label[class*='animal-radioItem-'] {
+:is(dialog, .snapshot) label[class*='animal-radioItem-'] {
+  width: auto;
   flex-direction: row;
   min-height: 40px;
 }
-dialog [class*='animal-radioItem-'] [class*='animal-label-'] {
+:is(dialog, .snapshot) [class*='animal-radioItem-'] [class*='animal-label-'] {
   color: var(--animal-text-color);
 }
 [data-theme='dark'] :is(button:not([aria-current]), .identity, .probe) [stroke='#2A2A2A' i] {
@@ -580,6 +581,38 @@ dialog {
 }
 dialog::backdrop {
   background: rgb(26 39 34 / 55%);
+}
+.policy-entry {
+  padding-top: 12px;
+  border-top: 1px solid var(--animal-border-color);
+  overflow-wrap: anywhere;
+}
+.policy-dialog {
+  width: min(94vw, 520px);
+  max-height: 92dvh;
+  overflow-y: auto;
+}
+.tunnel-form > div > strong { display: block; margin-bottom: 6px; }
+.tunnel-ports { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.tunnel-path { display: grid; align-items: center; gap: 16px; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); }
+.tunnel-path > div { display: flex; align-items: center; gap: 14px; padding: 14px 18px; border-radius: 22px; background: var(--animal-bg-color-secondary); }
+.tunnel-path strong { display: block; }
+.tunnel-path svg { flex-shrink: 0; color: var(--animal-primary-color); width: 26px; height: 26px; }
+.identity { user-select: all; overflow-wrap: anywhere; }
+.access-qr { display: grid; justify-items: center; gap: 12px; margin-top: 16px; padding: 16px; background: var(--animal-bg-color-secondary); border-radius: 24px; }
+.access-qr canvas { display: block; width: min(100%, 260px) !important; height: auto !important; }
+@media (max-width: 600px) {
+  .tunnel-path { grid-template-columns: 1fr; gap: 6px; }
+  .tunnel-path > svg { transform: rotate(90deg); margin-inline: auto; }
+}
+.tunnel-command { overflow-wrap: anywhere; white-space: normal; user-select: all; }
+.sessions { margin-top: 20px; }
+.terminal-dialog { width: min(96vw, 1100px); padding: 16px; }
+.terminal-screen { margin-top: 12px; padding: 12px; background: var(--animal-bg-color-secondary); height: 65dvh; overflow: hidden; border-radius: 20px; }
+@media (max-width: 760px) {
+  nav:has(button:nth-of-type(7)) { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  nav:has(button:nth-of-type(7)) button { padding-inline: 2px; font-size: 13px; flex-direction: column; }
+  nav:has(button:nth-of-type(7)) button:first-of-type { grid-column: span 2; }
 }
 html:has(dialog[open]) {
   overflow: hidden;
