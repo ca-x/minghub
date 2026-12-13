@@ -7,6 +7,59 @@ mod tests {
     use super::*;
     use crate::wire::HeartbeatRequest;
 
+    #[test]
+    fn public_urls_preserve_paths_and_reject_unsafe_inputs() {
+        for (input, expected) in [
+            ("https://example.org/", "https://example.org"),
+            (
+                "https://example.org/console/",
+                "https://example.org/console",
+            ),
+            (
+                "https://example.org/private/console",
+                "https://example.org/private/console",
+            ),
+            (
+                "http://localhost:8080/console",
+                "http://localhost:8080/console",
+            ),
+        ] {
+            assert_eq!(public_url(input).unwrap(), expected);
+            let grants = Grants {
+                origin: Some(expected.into()),
+                challenges: Mutex::default(),
+                refresh: Mutex::default(),
+            };
+            assert!(
+                grants.matches_origin(
+                    &url::Url::parse(input)
+                        .unwrap()
+                        .origin()
+                        .ascii_serialization()
+                )
+            );
+            assert!(!grants.matches_origin("https://attacker.example"));
+            assert!(!grants.matches_origin("null"));
+            assert!(!grants.matches_origin("https://example.org/console"));
+        }
+        for input in [
+            "http://example.org/console",
+            "https://user:password@example.org/console",
+            "https://example.org/console?next=evil",
+            "https://example.org/console#fragment",
+            "https://example.org/a/../console",
+            "https://example.org/%2fconsole",
+            "https://example.org//console",
+            "https://example.org/<script>",
+            "https://example.org/healthz",
+            "https://example.org/healthz/",
+            "https://example.org/console//",
+            "https://example.org///",
+        ] {
+            assert!(public_url(input).is_err(), "{input}");
+        }
+    }
+
     #[tokio::test]
     async fn device_grants_rotate_and_memberships_are_scoped() -> Result<()> {
         let db = store::open("sqlite::memory:").await?;
@@ -151,26 +204,63 @@ pub(super) struct Grants {
 }
 
 impl Grants {
+    pub(super) fn base_path(&self) -> String {
+        self.origin
+            .as_deref()
+            .and_then(|value| url::Url::parse(value).ok())
+            .map(|value| value.path().trim_end_matches('/').to_owned())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn matches_origin(&self, origin: &str) -> bool {
+        self.origin
+            .as_deref()
+            .and_then(|value| url::Url::parse(value).ok())
+            .is_some_and(|value| value.origin().ascii_serialization() == origin)
+    }
+
     pub(super) fn new() -> Result<Self> {
         let origin = std::env::var("MINGHUB_PUBLIC_URL")
             .ok()
-            .filter(|value| !value.is_empty());
-        if let Some(value) = &origin {
-            let url = url::Url::parse(value)?;
-            ensure!(
-                url.origin().ascii_serialization() == value.trim_end_matches('/')
-                    && (url.scheme() == "https"
-                        || (url.scheme() == "http"
-                            && matches!(url.host_str(), Some("127.0.0.1" | "localhost")))),
-                "MINGHUB_PUBLIC_URL must be an HTTPS origin or local HTTP loopback"
-            );
-        }
+            .filter(|value| !value.is_empty())
+            .map(|value| public_url(&value))
+            .transpose()?;
         Ok(Self {
             origin,
             challenges: Mutex::default(),
             refresh: Mutex::default(),
         })
     }
+}
+
+fn public_url(value: &str) -> Result<String> {
+    let url = url::Url::parse(value)?;
+    let path = url.path().strip_suffix('/').unwrap_or(url.path());
+    ensure!(
+        (url.scheme() == "https"
+            || (url.scheme() == "http"
+                && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && path != "/healthz"
+            && (path.is_empty()
+                || path
+                    .strip_prefix('/')
+                    .unwrap_or(path)
+                    .split('/')
+                    .all(|segment| {
+                        !segment.is_empty()
+                            && segment
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+                    }))
+            && value.strip_suffix('/').unwrap_or(value)
+                == format!("{}{path}", url.origin().ascii_serialization()),
+        "MINGHUB_PUBLIC_URL must be an HTTPS URL (or local HTTP loopback) with an optional plain path and no credentials, query or fragment"
+    );
+    Ok(format!("{}{path}", url.origin().ascii_serialization()))
 }
 
 pub(super) fn router() -> Router<Shared> {

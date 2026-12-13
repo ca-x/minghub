@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build"
+    "build": "tsc --noEmit && vite build --base=./"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",

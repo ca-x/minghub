@@ -1,6 +1,79 @@
 use super::*;
 use crate::wire::HeartbeatRequest;
 
+#[tokio::test]
+async fn console_subpath_routes_and_assets() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let db = store::open("sqlite::memory:").await?;
+    account::ActiveModel {
+        name: Set("admin".into()),
+        role: Set("admin".into()),
+        workspace: Set("test".into()),
+        password: Set("fixture".into()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await?;
+    let mut hub = Hub::new(db, None, 22020, 11010).await?;
+    Arc::get_mut(&mut hub).unwrap().pro.origin = Some("https://example.org/console".into());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move { axum::serve(listener, router(hub)).await });
+    let request = async |path: &str, method: &str| -> Result<String> {
+        let mut stream = tokio::net::TcpStream::connect(address).await?;
+        stream
+            .write_all(format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").as_bytes())
+            .await?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await?;
+        Ok(response)
+    };
+    let index = request("/console/", "GET").await?;
+    assert!(index.starts_with("HTTP/1.1 200"), "{index}");
+    assert!(index.contains("name=\"minghub-base\" content=\"/console/\""));
+    let script = index
+        .split("src=\"")
+        .find_map(|part| {
+            let path = part.split('"').next()?;
+            path.ends_with(".js").then_some(path)
+        })
+        .expect("embedded script");
+    assert!(script.starts_with("./assets/"), "{script}");
+    assert!(
+        request(
+            &format!("/console/{}", script.trim_start_matches("./")),
+            "GET"
+        )
+        .await?
+        .starts_with("HTTP/1.1 200")
+    );
+    let redirect = request("/console?device=ABC", "GET").await?;
+    assert!(redirect.starts_with("HTTP/1.1 308"));
+    assert!(redirect.contains("location: /console/?device=ABC"));
+    assert!(
+        request("/console/api/overview", "GET")
+            .await?
+            .starts_with("HTTP/1.1 401")
+    );
+    assert!(
+        request("/api/overview", "GET")
+            .await?
+            .starts_with("HTTP/1.1 404")
+    );
+    assert!(
+        request("/console/api/ssh/stream", "GET")
+            .await?
+            .starts_with("HTTP/1.1 400")
+    );
+    let device = request("/console/api/v1/auth/device", "POST").await?;
+    assert!(device.starts_with("HTTP/1.1 200"));
+    assert!(device.contains("https://example.org/console/?device"));
+    let root = request("/healthz", "GET").await?;
+    assert!(root.starts_with("HTTP/1.1 200"));
+    server.abort();
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn shared_networks_and_wireguard() -> Result<()> {
     use super::wireguard::{Action, list, manage};

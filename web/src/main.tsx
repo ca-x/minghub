@@ -1,4 +1,5 @@
 import { t, Preferences, brand } from './locale'
+import { apiUrl } from './endpoint'
 import { About, NetworkOption, RelayCheck, type License } from './Settings'
 import {
   ActivityIcon, AuditIcon, CheckIcon, CopyIcon, EditIcon, FileClockIcon, InfoIcon, KeyIcon,
@@ -518,7 +519,7 @@ function App() {
     setCreate(false)
   }
   async function request(path: string, body?: object) {
-    const response = await fetch('/api/' + path, {
+    const response = await fetch(apiUrl(path), {
       method: body ? 'POST' : 'GET',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
