@@ -71,7 +71,11 @@ jobs:
           MINGHUB_ADMIN_PASSWORD=$(openssl rand -hex 24) ./minghub &
           pid=$!
           trap 'kill "$pid"' EXIT
-          curl -fsS --retry 10 --retry-connrefused http://localhost:8080/ | grep MingHub
+          curl -fsS --retry 10 --retry-connrefused http://localhost:8080/ -o index.html
+          grep -F '<div id="root">' index.html
+          script=$(grep -oE '/assets/index-[a-zA-Z0-9_-]+\.js' index.html)
+          curl -fsS "http://localhost:8080$script" -o console.js
+          test -s console.js
           curl -fsS http://localhost:8080/healthz
       - uses: actions/upload-artifact@v4
         with:
