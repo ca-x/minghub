@@ -13,7 +13,7 @@ pub(super) fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
 }
 
-fn valid_host(host: &str) -> bool {
+pub(super) fn valid_host(host: &str) -> bool {
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
         return !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast();
     }

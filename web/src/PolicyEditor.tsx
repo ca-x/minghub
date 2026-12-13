@@ -7,6 +7,16 @@ type Forward = { proto: string; bind_ip: string; bind_port: number; dst_ip: stri
 type Rule = { name: string; enabled: boolean; priority: number; protocol: number; ports?: string[]; source_ips?: string[]; action: number }
 type Chain = { name: string; chain_type: number; enabled: boolean; default_action: number; rules?: Rule[] }
 type Policy = {
+  enable_magic_dns?: boolean
+  dns?: { domain?: string }
+  lazy_p2p?: boolean
+  need_p2p?: boolean
+  disable_udp_hole_punching?: boolean
+  disable_tcp_hole_punching?: boolean
+  prefer_peer_relay?: boolean
+  enable_udp_fec?: boolean
+  enable_udp_fec_kcp?: boolean
+  enable_udp_fec_quic?: boolean
   latency_first?: boolean
   enable_manual_routes?: boolean
   routes?: string[]
@@ -37,7 +47,8 @@ const directions = [t('入站'), t('出站'), t('子网转发')]
 const actions = [t('允许'), t('拒绝')]
 const titles = { route: t('手动路由'), forward: t('端口转发'), rule: t('访问控制') }
 
-export function PolicyEditor({ fields, inherited, subnet, update }: {
+export function PolicyEditor({ fields, inherited, subnet, update, tier, relayOnly }: {
+  tier: number; relayOnly: boolean
   fields: Policy; inherited?: Policy; subnet: string; update: (value: Policy) => void
 }) {
   const [selection, select] = useState<Selection>()
@@ -81,13 +92,38 @@ export function PolicyEditor({ fields, inherited, subnet, update }: {
     </div>
   }
   const restricted = chain && (!chain.enabled || chains.filter(item => item.chain_type === direction).length > 1)
+  function toggle(key: keyof Policy, label: string, reverse = false, disabled = false) {
+    return <div className="row spread"><strong>{label}</strong>
+      <Switch aria-label={label} disabled={disabled} checked={!disabled && (current[key] === true) !== reverse}
+        onChange={checked => update({ [key]: checked !== reverse })} /></div>
+  }
   return <>
-    <section className="snapshot stack">
-      <div className="row spread">
-        <strong>{t('低延迟优先')}</strong>
-        <Switch aria-label={t('低延迟优先')} checked={current.latency_first === true} onChange={value => update({ latency_first: value })} />
-      </div>
+    {tier >= 2 && <section className="snapshot stack">
+      {toggle('enable_magic_dns', 'Magic DNS')}
+      {current.enable_magic_dns && <>
+        {tier === 3 && !inherited ? <label>{t('域名后缀')}<Input placeholder="et.net" value={current.dns?.domain ?? ''} maxLength={253}
+          onChange={event => update({ dns: { ...current.dns, domain: event.target.value.trim().toLowerCase() || undefined } })} /></label>
+          : <strong>{t('域名后缀')} · {tier === 3 ? current.dns?.domain || 'et.net' : 'et.net'}</strong>}
+        <small>{t('示例域名')} · nas.{tier === 3 ? current.dns?.domain || 'et.net' : 'et.net'} · {t('需客户端支持系统 DNS 接管。')}</small>
+      </>}
+    </section>}
+    <details className="snapshot"><summary>{t('直连与选路')}</summary><div className="stack">
+      {relayOnly ? <small>{t('已启用仅中继。请先在高级配置中关闭，再调整直连。')}</small> : <>
+        {toggle('lazy_p2p', t('按需直连'))}
+        {toggle('need_p2p', t('请求其他节点主动直连'))}
+        {toggle('disable_udp_hole_punching', t('UDP 打洞'), true)}
+        {toggle('disable_tcp_hole_punching', t('TCP 打洞'), true)}
+      </>}
+      {toggle('prefer_peer_relay', t('优先复用凭证节点的中继路径'))}
+      {toggle('latency_first', t('低延迟优先'))}
       <small>{t('优先选择延迟较低的路径，即使需要经过更多节点。')}</small>
+    </div></details>
+    <details className="snapshot"><summary>{t('弱网优化')}</summary><div className="stack">
+      {toggle('enable_udp_fec', t('UDP 前向纠错'))}
+      <small>{t('通过冗余数据减少丢包影响，会增加流量。需要双方客户端支持。')}</small>
+      {current.enable_udp_fec && <>{toggle('enable_udp_fec_kcp', t('包含 KCP 代理流量'))}{toggle('enable_udp_fec_quic', t('包含 QUIC 代理流量'))}</>}
+    </div></details>
+    <section className="snapshot stack">
       {heading('route', routes.length)}
       <small>{current.enable_manual_routes ? t('当前使用手动路由，移除最后一条后恢复自动路由。') : t('当前自动选择路由。添加网段会切换到手动模式，通常无需修改。')}</small>
       {routes.map((route, index) => controls('route', index, route, () => update({ routes: replace(routes, index), enable_manual_routes: !!current.enable_manual_routes && routes.length > 1 })))}

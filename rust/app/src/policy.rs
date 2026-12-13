@@ -13,6 +13,10 @@ const ALLOWED: &[&str] = &[
     "listener_urls",
     "mapped_listeners",
     "latency_first",
+    "prefer_peer_relay",
+    "enable_udp_fec",
+    "enable_udp_fec_kcp",
+    "enable_udp_fec_quic",
     "disable_udp_hole_punching",
     "disable_tcp_hole_punching",
     "disable_sym_hole_punching",
@@ -41,6 +45,26 @@ const ALLOWED: &[&str] = &[
     "disable_upnp",
     "dns",
 ];
+
+pub fn apply_dns_tier(config: &mut NetworkConfig, tier: u8) {
+    if tier < 3 {
+        config.dns = None;
+    }
+    if tier < 2 {
+        config.enable_magic_dns = Some(false);
+    }
+}
+
+pub fn visible_policy(body: &str, tier: u8) -> Result<String> {
+    let mut fields: Map<String, Value> = serde_json::from_str(body)?;
+    if tier < 3 {
+        fields.remove("dns");
+    }
+    if tier < 2 {
+        fields.remove("enable_magic_dns");
+    }
+    Ok(serde_json::to_string(&fields)?)
+}
 
 pub fn validate(fields: &Map<String, Value>) -> Result<NetworkConfig> {
     ensure!(
@@ -104,6 +128,11 @@ pub fn compose(
 ) -> Result<NetworkConfig> {
     let mut fields: Map<String, Value> = serde_json::from_str(base)?;
     fields.extend(serde_json::from_str::<Map<String, Value>>(overrides)?);
+    if net.disable_p2p {
+        for option in ["lazy_p2p", "need_p2p"] {
+            fields.insert(option.into(), Value::Bool(false));
+        }
+    }
     let extra: NetworkConfig = serde_json::from_value(Value::Object(fields))?;
     let config = wire::NetworkConfig {
         instance_id: Some(node.id.clone()),
@@ -127,6 +156,23 @@ pub fn compose(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn dns_entitlements_apply_to_history_and_delivery() -> Result<()> {
+        let body = json!({"enable_magic_dns":true,"dns":{"domain":"home.arpa"},
+            "enable_udp_fec":true,"prefer_peer_relay":true});
+        for tier in 1..=3 {
+            let mut config = validate(body.as_object().unwrap())?;
+            apply_dns_tier(&mut config, tier);
+            assert_eq!(config.enable_magic_dns, Some(tier >= 2));
+            assert_eq!(config.dns.is_some(), tier == 3);
+            let visible: Value = serde_json::from_str(&visible_policy(&body.to_string(), tier)?)?;
+            assert_eq!(visible.get("enable_magic_dns").is_some(), tier >= 2);
+            assert_eq!(visible.get("dns").is_some(), tier == 3);
+            assert_eq!(visible["enable_udp_fec"], true);
+        }
+        Ok(())
+    }
 
     #[test]
     fn managed_fields_cannot_be_overridden() {

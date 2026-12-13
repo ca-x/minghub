@@ -26,6 +26,7 @@ mod pro;
 mod services;
 mod settings;
 mod ssh;
+mod wireguard;
 use ssh::terminal;
 #[cfg(test)]
 mod tests;
@@ -37,6 +38,8 @@ pub struct Hub {
     pub config_port: u16,
     pub base: u16,
     relays: Mutex<HashMap<i32, Arc<NativeCoreInstance>>>,
+    ingress: Mutex<relay::Ingress>,
+    gateways: Mutex<wireguard::Gateways>,
     sessions: Mutex<HashMap<String, Session>>,
     login_slots: Semaphore,
     ssh: Option<ssh::Authority>,
@@ -61,7 +64,7 @@ fn internal(error: impl std::fmt::Display) -> StatusCode {
 fn port(peer: &str) -> Result<u16> {
     let url = url::Url::parse(peer)?;
     ensure!(
-        matches!(url.scheme(), "tcp" | "udp" | "ws" | "wss" | "quic")
+        matches!(url.scheme(), "tcp" | "udp" | "ws" | "wss" | "quic" | "wg")
             && url.host().is_some()
             && url.username().is_empty()
             && url.password().is_none(),
@@ -118,20 +121,37 @@ impl Hub {
             .await?;
         }
         let mut relays = HashMap::new();
-        for net in network::Entity::find()
+        let mut ingress = relay::Ingress::default();
+        for mut net in network::Entity::find()
             .filter(network::Column::Embedded.eq(true))
             .all(&db)
             .await?
         {
-            relays.insert(net.id, relay::start(&net, port(&net.peer)?).await?);
+            let bound = port(&net.peer)?;
+            if net.shared.is_none() {
+                let mut row = net.into_active_model();
+                row.shared = Set(Some(bound == base));
+                net = row.update(&db).await?;
+            }
+            let instance = relay::start(&net, bound).await?;
+            if net.shared == Some(true) {
+                ingress.attach(&net, bound, &instance).await?;
+            }
+            relays.insert(net.id, instance);
         }
+        let clients = crate::control::Clients::default();
+        clients
+            .set_plan(Some(license::plan(&db, host.as_deref()).await?))
+            .await;
         Ok(Arc::new(Self {
-            clients: Default::default(),
+            clients,
             db,
             host,
             config_port,
             base,
             relays: Mutex::new(relays),
+            ingress: Mutex::new(ingress),
+            gateways: Mutex::default(),
             sessions: Mutex::default(),
             login_slots: Semaphore::new(3),
             ssh: ssh::Authority::load()?,
@@ -141,6 +161,10 @@ impl Hub {
     }
 
     pub async fn stop(&self) {
+        for (_, instance) in self.gateways.lock().await.drain() {
+            instance.stop().await;
+        }
+        *self.ingress.lock().await = relay::Ingress::default();
         for (_, instance) in self.relays.lock().await.drain() {
             instance.stop().await;
         }
@@ -304,7 +328,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .await
         .map_err(internal)?;
     let mut peers = HashMap::new();
-    let policies = if user.role == "viewer" {
+    let mut policies = if user.role == "viewer" {
         Vec::new()
     } else {
         policy::Entity::find()
@@ -327,10 +351,14 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
             );
         }
     }
+    let plan = license::plan(&hub.db, hub.host.as_deref())
+        .await
+        .map_err(internal)?;
+    for entry in &mut policies {
+        entry.body =
+            crate::policy::visible_policy(&entry.body, plan.active_tier()).map_err(internal)?;
+    }
     let subscription = if user.role == "admin" {
-        let plan = license::plan(&hub.db, hub.host.as_deref())
-            .await
-            .map_err(internal)?;
         json!({"plan":plan,"used":license::seats(&hub.db).await.map_err(internal)?.len()})
     } else {
         Value::Null
@@ -341,7 +369,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .filter(|_| user.role != "viewer")
         .and_then(|_| terminal::subject(&user));
     Ok(Json(
-        json!({"version":env!("CARGO_PKG_VERSION"),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -360,7 +388,7 @@ async fn versions(
         .await
         .map_err(internal)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let rows = history::Entity::find()
+    let mut rows = history::Entity::find()
         .filter(history::Column::Network.eq(id))
         .filter(history::Column::Target.eq(target))
         .order_by_desc(history::Column::Id)
@@ -368,7 +396,75 @@ async fn versions(
         .all(&hub.db)
         .await
         .map_err(internal)?;
+    let tier = license::plan(&hub.db, hub.host.as_deref())
+        .await
+        .map_err(internal)?
+        .active_tier();
+    for row in &mut rows {
+        row.body = crate::policy::visible_policy(&row.body, tier).map_err(internal)?;
+    }
     Ok(Json(json!(rows)))
+}
+
+#[derive(Deserialize)]
+struct AuditQuery {
+    actor: String,
+    keyword: String,
+    before: Option<i64>,
+}
+
+async fn logs(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<AuditQuery>,
+) -> Reply {
+    let actor = hub.user(&headers).await?;
+    let mut query = audit::Entity::find().filter(audit::Column::Workspace.eq(actor.workspace));
+    if !input.actor.trim().is_empty() {
+        query = query.filter(audit::Column::Actor.eq(input.actor.trim()));
+    }
+    if !input.keyword.trim().is_empty() {
+        query = query.filter(audit::Column::Event.contains(input.keyword.trim()));
+    }
+    if let Some(before) = input.before {
+        query = query.filter(audit::Column::Id.lt(before));
+    }
+    let mut rows = query
+        .order_by_desc(audit::Column::Id)
+        .limit(51)
+        .all(&hub.db)
+        .await
+        .map_err(internal)?;
+    let more = rows.len() > 50;
+    rows.truncate(50);
+    Ok(Json(json!({"rows":rows,"more":more})))
+}
+
+async fn retry(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    let actor = hub.user(&headers).await?;
+    if actor.role == "viewer" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let node = device::Entity::find_by_id(&id)
+        .filter(device::Column::Status.eq("approved"))
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let net = network::Entity::find_by_id(node.network)
+        .filter(network::Column::Workspace.eq(&actor.workspace))
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    hub.clients
+        .retry(&id, &net.token)
+        .await
+        .map_err(|_| StatusCode::CONFLICT)?;
+    store::log(&hub.db, &actor, format!("重新下发配置：{id}"))
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({})))
 }
 
 async fn inspect(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Reply {
@@ -428,6 +524,8 @@ enum Change {
     Create {
         name: String,
         peer: String,
+        #[serde(default)]
+        shared: bool,
         no_tun: bool,
         disable_p2p: bool,
     },
@@ -479,8 +577,13 @@ async fn change(
         return Err(StatusCode::FORBIDDEN);
     }
     let workspace = &actor.workspace;
+    let mut ingress = match &change {
+        Change::Create { .. } | Change::DeleteNetwork { .. } => Some(hub.ingress.lock().await),
+        _ => None,
+    };
     let tx = hub.db.begin().await.map_err(internal)?;
     let mut started = None;
+    let mut updated_plan = None;
     let mut created = None;
     let mut retired = None;
     let event = match change {
@@ -501,11 +604,17 @@ async fn change(
             license::install(&tx, document, hub.host.as_deref())
                 .await
                 .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+            updated_plan = Some(
+                license::plan(&tx, hub.host.as_deref())
+                    .await
+                    .map_err(internal)?,
+            );
             "导入授权".to_owned()
         }
         Change::Create {
             name,
             peer,
+            shared,
             no_tun,
             disable_p2p,
         } => {
@@ -525,16 +634,38 @@ async fn change(
                 .find(|candidate| existing.iter().all(|net| net.subnet != *candidate))
                 .ok_or(StatusCode::CONFLICT)?;
             let embedded = peer.is_empty();
+            if shared && !embedded {
+                return Err(StatusCode::BAD_REQUEST);
+            }
             let peer = if embedded {
                 let host = hub.relay_host(&tx).await?.ok_or(StatusCode::BAD_REQUEST)?;
-                let used = existing
+                let mut used = existing
                     .iter()
                     .filter(|net| net.embedded)
                     .map(|net| port(&net.peer))
                     .collect::<Result<Vec<_>>>()
                     .map_err(internal)?;
-                let port = (hub.base..=u16::MAX)
-                    .find(|candidate| !used.contains(candidate))
+                used.extend(
+                    store::portal::Entity::find()
+                        .all(&tx)
+                        .await
+                        .map_err(internal)?
+                        .iter()
+                        .map(|row| row.port as u16),
+                );
+                let shared_port = existing
+                    .iter()
+                    .find(|net| net.embedded && net.shared == Some(true))
+                    .map(|net| port(&net.peer))
+                    .transpose()
+                    .map_err(internal)?;
+                let port = shared_port
+                    .filter(|_| shared)
+                    .or_else(|| {
+                        (hub.base..=u16::MAX).find(|candidate| {
+                            !used.contains(candidate) && *candidate != hub.config_port
+                        })
+                    })
                     .ok_or(StatusCode::CONFLICT)?;
                 format!("tcp://{host}:{port}")
             } else {
@@ -550,6 +681,7 @@ async fn change(
                 subnet: Set(subnet),
                 peer: Set(peer),
                 embedded: Set(embedded),
+                shared: Set(Some(shared)),
                 no_tun: Set(no_tun),
                 disable_p2p: Set(disable_p2p),
                 revision: Set(1),
@@ -564,7 +696,18 @@ async fn change(
                     eprintln!("{error}");
                     StatusCode::CONFLICT
                 })?;
-                started = Some((net.id, instance));
+                if shared
+                    && let Err(error) = ingress
+                        .as_mut()
+                        .unwrap()
+                        .attach(&net, port, &instance)
+                        .await
+                {
+                    instance.stop().await;
+                    eprintln!("shared listener: {error}");
+                    return Err(StatusCode::CONFLICT);
+                }
+                started = Some((net, instance));
             }
             format!("创建网络：{name}")
         }
@@ -583,9 +726,13 @@ async fn change(
                 .all(&tx)
                 .await
                 .map_err(internal)?;
-            if nodes
-                .iter()
-                .any(|node| node.status == "approved" || (node.running && now() - node.seen < 20))
+            if !store::reserved_ips(&tx, id)
+                .await
+                .map_err(internal)?
+                .is_empty()
+                || nodes.iter().any(|node| {
+                    node.status == "approved" || (node.running && now() - node.seen < 20)
+                })
             {
                 return Err(StatusCode::CONFLICT);
             }
@@ -618,7 +765,7 @@ async fn change(
                 .exec(&tx)
                 .await
                 .map_err(internal)?;
-            retired = Some(id);
+            retired = Some(net.clone());
             format!("删除网络：{}", net.name)
         }
         Change::Assign { id, ip, revision } => {
@@ -639,6 +786,10 @@ async fn change(
                 return Err(StatusCode::BAD_REQUEST);
             }
             if node.running
+                || store::reserved_ips(&tx, net.id)
+                    .await
+                    .map_err(internal)?
+                    .contains(&ip.to_string())
                 || node.status == "approved"
                 || net.revision != revision
                 || device::Entity::find()
@@ -719,6 +870,15 @@ async fn change(
             if net.revision != revision {
                 return Err(StatusCode::CONFLICT);
             }
+            let tier = license::plan(&tx, hub.host.as_deref())
+                .await
+                .map_err(internal)?
+                .active_tier();
+            if (tier < 2 && fields.contains_key("enable_magic_dns"))
+                || (tier < 3 && fields.contains_key("dns"))
+            {
+                return Err(StatusCode::FORBIDDEN);
+            }
             let config = crate::policy::validate(&fields).map_err(|_| StatusCode::BAD_REQUEST)?;
             crate::policy::validate_gateway(&config, &net.subnet, device.is_some())
                 .map_err(|_| StatusCode::BAD_REQUEST)?;
@@ -759,6 +919,17 @@ async fn change(
                 .one(&tx)
                 .await
                 .map_err(internal)?;
+            let mut fields = fields;
+            if let Some(entry) = &previous {
+                let prior: Value = serde_json::from_str(&entry.body).map_err(internal)?;
+                for (key, minimum) in [("enable_magic_dns", 2), ("dns", 3)] {
+                    if tier < minimum
+                        && let Some(value) = prior.get(key)
+                    {
+                        fields.insert(key.into(), value.clone());
+                    }
+                }
+            }
             history::ActiveModel {
                 network: Set(id),
                 target: Set(target.clone()),
@@ -891,16 +1062,35 @@ async fn change(
             format!("移除成员：{name}")
         }
     };
-    store::log(&tx, &actor, event).await.map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
-    if let Some(id) = retired {
-        let instance = hub.relays.lock().await.remove(&id);
+    if let Err(error) = async {
+        store::log(&tx, &actor, event).await?;
+        tx.commit().await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await
+    {
+        if let Some((net, instance)) = started {
+            if net.shared == Some(true) {
+                ingress.as_mut().unwrap().detach(&net.mesh).await;
+            }
+            instance.stop().await;
+        }
+        return Err(internal(error));
+    }
+    if updated_plan.is_some() {
+        hub.clients.set_plan(updated_plan).await;
+    }
+    if let Some(net) = retired {
+        if net.shared == Some(true) {
+            ingress.as_mut().unwrap().detach(&net.mesh).await;
+        }
+        let instance = hub.relays.lock().await.remove(&net.id);
         if let Some(instance) = instance {
             instance.stop().await;
         }
     }
-    if let Some((id, instance)) = started {
-        hub.relays.lock().await.insert(id, instance);
+    if let Some((net, instance)) = started {
+        hub.relays.lock().await.insert(net.id, instance);
     }
     Ok(Json(json!({"created": created})))
 }
@@ -939,9 +1129,13 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/profile", post(settings::profile))
         .route("/api/check/{id}", post(settings::check))
         .route("/api/inspect/{id}", post(inspect))
+        .route("/api/retry/{id}", post(retry))
+        .route("/api/audit", post(logs))
         .route("/api/history/{id}/{target}", get(versions))
         .route("/api/access/{id}", post(access))
         .route("/api/change", post(change))
+        .route("/api/wireguard/{network}", post(wireguard::manage))
+        .route("/api/wireguard/{network}", get(wireguard::list))
         .route("/api/ssh/{id}/certificate", post(ssh::issue))
         .route("/api/ssh/{id}/request", post(terminal::request))
         .route("/api/ssh/session/{id}", post(terminal::manage))
@@ -951,7 +1145,12 @@ pub fn router(hub: Shared) -> Router {
                 if bearer(request.headers()).is_ok_and(|token| token.starts_with("pro_")) {
                     return StatusCode::FORBIDDEN.into_response();
                 }
-                next.run(request).await
+                let mut response = next.run(request).await;
+                response.headers_mut().insert(
+                    "cache-control",
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                response
             },
         ))
         .nest("/api/v1", pro::router())

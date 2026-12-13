@@ -1,6 +1,186 @@
 use super::*;
 use crate::wire::HeartbeatRequest;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn shared_networks_and_wireguard() -> Result<()> {
+    use super::wireguard::{Action, list, manage};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use boringtun::{
+        noise::{Tunn, TunnResult},
+        x25519::{PublicKey, StaticSecret},
+    };
+    use tokio::{
+        net::UdpSocket,
+        time::{Duration, timeout},
+    };
+    let db = store::open("sqlite::memory:").await?;
+    account::ActiveModel {
+        name: Set("admin".into()),
+        role: Set("admin".into()),
+        workspace: Set("test".into()),
+        password: Set("fixture".into()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await?;
+    let base = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let hub = Hub::new(db.clone(), Some("127.0.0.1".into()), 22020, base).await?;
+    let state = State(hub.clone());
+    hub.sessions.lock().await.insert(
+        "test".into(),
+        Session {
+            name: "admin".into(),
+            hash: "fixture".into(),
+            expires: now() + 120,
+        },
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer test".parse()?);
+    for name in ["first", "second"] {
+        let _ = change(
+            state.clone(),
+            headers.clone(),
+            Json(Change::Create {
+                name: name.into(),
+                shared: true,
+                peer: String::new(),
+                no_tun: false,
+                disable_p2p: false,
+            }),
+        )
+        .await
+        .unwrap();
+    }
+    let networks = network::Entity::find().all(&db).await?;
+    assert_eq!(networks[0].peer, networks[1].peer);
+    assert_ne!(networks[0].secret, networks[1].secret);
+    use easytier::proto::rpc::standalone::runtime_udp_tunnel_dialer;
+    use easytier_core::connectivity::protocol::raw::TunnelDialer;
+    for index in [0, 1, 2] {
+        let mut remote = networks[index % 2].clone();
+        if index == 2 {
+            remote.secret.clone_from(&networks[1].secret);
+        }
+        let client = crate::relay::start(&remote, base).await?;
+        let dialer = runtime_udp_tunnel_dialer(format!("udp://127.0.0.1:{base}").parse()?);
+        let tunnel = timeout(Duration::from_secs(3), dialer.connect()).await??;
+        let accepted = timeout(
+            Duration::from_secs(7),
+            client.peer_manager().add_client_tunnel(tunnel),
+        )
+        .await;
+        assert_eq!(matches!(accepted, Ok(Ok(_))), index != 2);
+        client.stop().await;
+    }
+    let network = networks[0].id;
+    let listen = UdpSocket::bind("127.0.0.1:0").await?.local_addr()?.port();
+    let apply = |action| manage(state.clone(), headers.clone(), Path(network), Json(action));
+    for name in ["phone", "tablet"] {
+        let _ = apply(Action::Add {
+            name: name.into(),
+            port: listen,
+        })
+        .await
+        .unwrap();
+    }
+    let Json(summary) = list(state.clone(), headers.clone(), Path(network))
+        .await
+        .unwrap();
+    assert_eq!(summary["clients"].as_array().unwrap().len(), 2);
+    assert!(!summary.to_string().contains("PrivateKey"));
+    let id = summary["clients"][0]["id"].as_str().unwrap().to_owned();
+    let mut paused = crate::store::wg_client::Entity::find_by_id(&id)
+        .one(&db)
+        .await?
+        .unwrap()
+        .into_active_model();
+    paused.paused = Set(true);
+    paused.update(&db).await?;
+    hub.sync_gateways().await?;
+    assert_eq!(
+        apply(Action::Config { id: id.clone() }).await.unwrap_err(),
+        StatusCode::NOT_FOUND
+    );
+    let _ = apply(Action::Resume { id: id.clone() }).await.unwrap();
+    let Json(profile) = apply(Action::Config { id: id.clone() }).await.unwrap();
+    let profile = profile["config"].as_str().unwrap();
+    assert!(profile.contains(&format!("Endpoint = 127.0.0.1:{listen}")));
+    let key = |tag: &str| -> [u8; 32] {
+        STANDARD
+            .decode(
+                profile
+                    .lines()
+                    .find_map(|line| line.strip_prefix(tag))
+                    .unwrap(),
+            )
+            .unwrap()
+            .try_into()
+            .unwrap()
+    };
+    let client = || {
+        Tunn::new(
+            StaticSecret::from(key("PrivateKey = ")),
+            PublicKey::from(key("PublicKey = ")),
+            None,
+            None,
+            1,
+            None,
+        )
+    };
+    let socket = UdpSocket::bind("127.0.0.1:0").await?;
+    socket
+        .connect((std::net::Ipv4Addr::LOCALHOST, listen))
+        .await?;
+    let mut buffer = [0; 2048];
+    let mut output = [0; 2048];
+    let mut peer = client();
+    let TunnResult::WriteToNetwork(packet) = peer.format_handshake_initiation(&mut output, false)
+    else {
+        panic!()
+    };
+    socket.send(packet).await?;
+    let size = timeout(Duration::from_secs(3), socket.recv(&mut buffer)).await??;
+    let TunnResult::WriteToNetwork(packet) = peer.decapsulate(None, &buffer[..size], &mut output)
+    else {
+        panic!("WireGuard handshake")
+    };
+    socket.send(packet).await?;
+    let _ = apply(Action::Revoke { id: id.clone() }).await.unwrap();
+    assert_eq!(
+        apply(Action::Config { id }).await.unwrap_err(),
+        StatusCode::NOT_FOUND
+    );
+    let TunnResult::WriteToNetwork(packet) =
+        client().format_handshake_initiation(&mut output, false)
+    else {
+        panic!()
+    };
+    socket.send(packet).await?;
+    assert!(
+        timeout(Duration::from_millis(450), socket.recv(&mut buffer))
+            .await
+            .is_err()
+    );
+    let _ = apply(Action::Revoke {
+        id: summary["clients"][1]["id"].as_str().unwrap().into(),
+    })
+    .await
+    .unwrap();
+    assert!(hub.gateways.lock().await.is_empty());
+    let _ = change(
+        state.clone(),
+        headers.clone(),
+        Json(Change::DeleteNetwork { id: network }),
+    )
+    .await
+    .unwrap();
+    assert!(hub.relays.lock().await.contains_key(&networks[1].id));
+    hub.stop().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn relay_host_defaults_permissions_and_persistence() -> Result<()> {
     let db = store::open("sqlite::memory:").await?;
@@ -163,6 +343,7 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
     }
     headers.insert("authorization", "Bearer admin".parse()?);
     let create = Change::Create {
+        shared: false,
         name: "test".into(),
         peer: "tcp://relay.example.org:11010".into(),
         no_tun: false,
@@ -219,6 +400,25 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         StatusCode::CONFLICT
     );
     let path = || Path((id, id.to_string()));
+    for device in [None, Some(first.id.clone())] {
+        for body in [
+            json!({"enable_magic_dns":true}),
+            json!({"dns":{"domain":"home.arpa"}}),
+        ] {
+            let request = Json(Change::Policy {
+                id,
+                revision: 2,
+                device: device.clone(),
+                fields: body.as_object().unwrap().clone(),
+            });
+            assert_eq!(
+                change(state.clone(), headers.clone(), request)
+                    .await
+                    .unwrap_err(),
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
     for revision in 2..14 {
         let _ = change(
             state.clone(),

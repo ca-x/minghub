@@ -60,6 +60,10 @@ pub(crate) fn subject(actor: &account::Model) -> Option<String> {
 }
 
 impl Entry {
+    fn keep(&self, time: i64) -> bool {
+        self.expires > time && (self.status != Status::Closed || self.record)
+    }
+
     fn visible(&self, actor: &account::Model) -> bool {
         actor.workspace == self.workspace
             && actor.role != "viewer"
@@ -216,8 +220,8 @@ pub(crate) async fn request(
     .await
     .map_err(internal)?;
     let mut entries = hub.terminals.0.lock().await;
-    entries
-        .retain(|_, item| item.expires > now() && (item.status != Status::Closed || !item.record));
+    let time = now();
+    entries.retain(|_, item| item.keep(time));
     if entries.len() >= 32
         || entries.values().any(|item| {
             item.tunnel == id
@@ -552,6 +556,10 @@ mod tests {
         entry.transition(&user, "start").unwrap();
         assert!(entry.transition(&user, "start").is_err());
         entry.transition(&admin, "close").unwrap();
+        assert!(entry.keep(now()));
+        assert!(!entry.keep(entry.expires));
+        entry.record = false;
+        assert!(!entry.keep(now()));
         assert!(entry.transition(&user, "start").is_err());
         entry.status = Status::Ready;
         entry.expires = now();

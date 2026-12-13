@@ -62,6 +62,7 @@ pub mod network {
         pub subnet: String,
         pub peer: String,
         pub embedded: bool,
+        pub shared: Option<bool>,
         pub no_tun: bool,
         pub disable_p2p: bool,
         pub revision: i32,
@@ -69,6 +70,54 @@ pub mod network {
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod portal {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, DeriveEntityModel, Debug, PartialEq, serde::Serialize)]
+    #[sea_orm(table_name = "wg_portals")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub network: i32,
+        #[sea_orm(unique)]
+        pub port: i32,
+        #[serde(skip)]
+        pub secret: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod wg_client {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, DeriveEntityModel, Debug, PartialEq, serde::Serialize)]
+    #[sea_orm(table_name = "wg_clients")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        pub network: i32,
+        pub name: String,
+        #[sea_orm(unique)]
+        pub ip: String,
+        pub paused: bool,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub async fn reserved_ips(db: &impl ConnectionTrait, network: i32) -> Result<Vec<String>> {
+    use sea_orm::QuerySelect;
+    Ok(wg_client::Entity::find()
+        .filter(wg_client::Column::Network.eq(network))
+        .select_only()
+        .column(wg_client::Column::Ip)
+        .into_tuple()
+        .all(db)
+        .await?)
 }
 
 pub mod device {
@@ -113,6 +162,7 @@ pub mod service_tunnel {
         pub local_port: i32,
         pub service_port: i32,
         pub ssh_user: Option<String>,
+        pub application: Option<String>,
         pub enabled: bool,
         pub revision: i32,
     }
@@ -241,6 +291,8 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
     let tx = db.begin().await?;
     for mut table in [
         schema.create_table_from_entity(network::Entity),
+        schema.create_table_from_entity(portal::Entity),
+        schema.create_table_from_entity(wg_client::Entity),
         schema.create_table_from_entity(relay_address::Entity),
         schema.create_table_from_entity(account::Entity),
         schema.create_table_from_entity(device::Entity),
@@ -254,6 +306,28 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         schema.create_table_from_entity(membership::Entity),
     ] {
         tx.execute(table.if_not_exists()).await?;
+    }
+    if tx
+        .query_one_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            "SELECT name FROM pragma_table_info('service_tunnels') WHERE name='application'",
+        ))
+        .await?
+        .is_none()
+    {
+        tx.execute_unprepared("ALTER TABLE service_tunnels ADD COLUMN application TEXT")
+            .await?;
+    }
+    if tx
+        .query_one_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            "SELECT name FROM pragma_table_info('networks') WHERE name='shared'",
+        ))
+        .await?
+        .is_none()
+    {
+        tx.execute_unprepared("ALTER TABLE networks ADD COLUMN shared BOOLEAN")
+            .await?;
     }
     if tx
         .query_one_raw(sea_orm::Statement::from_string(
@@ -404,9 +478,13 @@ pub async fn heartbeat(
         }
         None => {
             let occupied = devices.all(&tx).await?;
+            let reserved = reserved_ips(&tx, network.id).await?;
             let ip = (2..=254)
                 .map(|last| format!("{}.{last}", network.subnet))
-                .find(|candidate| occupied.iter().all(|node| node.ip != *candidate))
+                .find(|candidate| {
+                    !reserved.contains(candidate)
+                        && occupied.iter().all(|node| node.ip != *candidate)
+                })
                 .ok_or_else(|| anyhow::anyhow!("subnet full"))?;
             device::ActiveModel {
                 id: Set(Uuid::new_v4().to_string()),

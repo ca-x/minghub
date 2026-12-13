@@ -15,6 +15,7 @@ pub(super) struct Input {
     local_port: u16,
     service_port: u16,
     ssh_user: Option<String>,
+    application: Option<String>,
     enabled: bool,
 }
 
@@ -72,6 +73,11 @@ pub(super) async fn save(
         || input.service_port == 0
         || input.source == input.destination
         || !matches!(input.proto.as_str(), "tcp" | "udp")
+        || input.application.as_deref().is_some_and(|kind| {
+            !matches!(kind, "HTTP" | "HTTPS" | "RDP")
+                || input.proto != "tcp"
+                || input.ssh_user.is_some()
+        })
         || input.ssh_user.as_deref().is_some_and(|user| {
             input.proto != "tcp" || !settings::valid_name(user) || user.starts_with('-')
         })
@@ -142,6 +148,7 @@ pub(super) async fn save(
     model.local_port = Set(input.local_port.into());
     model.service_port = Set(input.service_port.into());
     model.ssh_user = Set(input.ssh_user);
+    model.application = Set(input.application);
     model.enabled = Set(input.enabled);
     model.revision = Set(if input.id.is_some() {
         input.revision.unwrap_or_default() + 1

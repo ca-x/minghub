@@ -1,4 +1,4 @@
-import { t, Preferences, auditEvent, brand } from './locale'
+import { t, Preferences, brand } from './locale'
 import { About, NetworkOption, RelayCheck, type License } from './Settings'
 import {
   ActivityIcon, AuditIcon, CheckIcon, CopyIcon, FileClockIcon, InfoIcon, KeyIcon,
@@ -18,6 +18,7 @@ import { TerminalIcon } from 'naive-icons'
 import { Sessions, type Session } from './Sessions'
 import { QRCodeCanvas } from 'qrcode.react'
 import { QrCodeIcon } from 'naive-icons'
+import { AuditLog, WireGuard, PolicyDiff } from './NetworkTools'
 
 type Network = {
   id: number
@@ -25,6 +26,7 @@ type Network = {
   subnet: string
   peer: string
   embedded: boolean
+  shared: boolean | null
   no_tun: boolean
   disable_p2p: boolean
   revision: number
@@ -44,6 +46,7 @@ type Device = {
 }
 type User = { name: string; nickname: string | null; role: string; workspace: string }
 export type Overview = {
+  tier: number
   tunnels: Tunnel[]
   sshCa: boolean
   terminal: Session[] | null
@@ -76,6 +79,16 @@ const date = (seconds: number) =>
 const pages = [t('网络与设备'), t('中继监控'), t('工作区成员'), t('审计日志'), t('中继自检'), t('关于'), t('个人设置'), t('服务穿透')]
 const navigation = [[0, RouterIcon], [1, RadioTowerIcon], [7, TerminalIcon], [2, UsersIcon], [3, AuditIcon], [4, ActivityIcon], [5, InfoIcon]] as const
 const online = (data: Overview, node: Device) => data.now - node.seen < 20
+
+function dnsName(data: Overview, net: Network, node: Device) {
+  if (data.tier < 2 || node.status !== 'approved') return ''
+  const policy = (id: string) => JSON.parse(data.policies.find(row => row.target === id)?.body ?? '{}')
+  const fields = { ...policy(String(net.id)), ...policy(node.id) }
+  if (fields.enable_magic_dns !== true) return ''
+  const domain = data.tier === 3 ? fields.dns?.domain || 'et.net' : 'et.net'
+  const host = fields.hostname || node.hostname
+  return host ? `${host}.${domain.replace(/\.$/, '')}` : ''
+}
 
 function AccessCode({ endpoint }: { endpoint: string }) {
   const [shown, setShown] = useState(false)
@@ -362,7 +375,7 @@ function Policy({
             <textarea rows={12} value={text} spellCheck={false} onChange={event => set(event.target.value)} />
           </label>
         ) : fields && (
-          <PolicyEditor fields={fields} subnet={net.subnet}
+          <PolicyEditor fields={fields} subnet={net.subnet} tier={data.tier} relayOnly={net.disable_p2p}
             inherited={node ? JSON.parse(data.policies.find(row => row.target === String(net.id))?.body ?? '{}') : undefined}
             update={preset} />
         )}
@@ -428,6 +441,7 @@ function Policy({
             >
               {t('载入草稿')}
             </Button>
+            {fields && <PolicyDiff current={fields} saved={JSON.parse(version.body)} update={preset} />}
           </div>
         ))}
       </div>
@@ -462,7 +476,16 @@ function App() {
   const [create, setCreate] = useState(false)
   const [noTun, setNoTun] = useState(false)
   const [relayOnly, setRelayOnly] = useState(false)
-  const [external, setExternal] = useState(false)
+  const [mode, setMode] = useState('shared')
+  const [section, setSection] = useState('devices')
+  const [visitedDevices, visit] = useState<Set<string>>(new Set())
+  function showDevices() {
+    visit(new Set())
+    setSection('devices')
+    search('')
+    setFilter('all')
+    hideAccess()
+  }
 
   function clear() {
     sessionStorage.removeItem('session')
@@ -546,7 +569,7 @@ function App() {
   function change(body: object, success?: () => void) {
     run(async () => {
       const { created } = await request('change', body)
-      if (created) select(created)
+      if (created) { select(created); showDevices() }
       success?.()
       setData(await request('overview'))
       notify(t('已保存，在线设备将在下次心跳同步'))
@@ -752,7 +775,7 @@ function App() {
                     onClick={() => {
                       select(item.id)
                       setCreate(false)
-                      hideAccess()
+                      showDevices()
                     }}
                   >
                     {item.name}
@@ -764,6 +787,7 @@ function App() {
                     type="dashed"
                     onClick={() => {
                       setCreate(true)
+                      setMode('shared')
                       hideAccess()
                     }}
                   >
@@ -780,7 +804,7 @@ function App() {
                   onSubmit={(event) => {
                     const values = form(event)
                     change(
-                      { action: 'create', peer: '', ...values, no_tun: noTun, disable_p2p: relayOnly },
+                      { action: 'create', peer: '', ...values, shared: !!data.host && mode === 'shared', no_tun: noTun, disable_p2p: relayOnly },
                       () => setCreate(false),
                     )
                   }}
@@ -791,17 +815,20 @@ function App() {
                     <Input name="name" required maxLength={40} placeholder={t('例如：家庭实验室')} />
                   </label>
                   {data.host && (
-                    <div className="row">
-                      {t('使用外部中继')}
-                      <Switch aria-label={t('使用外部中继')} checked={external} onChange={setExternal} />
+                    <div className="stack">
+                      <strong>{t('中继模式')}</strong>
+                      <Select aria-label={t('中继模式')} value={mode} onChange={setMode} options={[
+                        { key: 'shared', label: t('共享中继') }, { key: 'dedicated', label: t('独立中继') }, { key: 'external', label: t('外部中继') },
+                      ]} />
                     </div>
                   )}
-                  {external || !data.host ? (
+                  {mode === 'external' || !data.host ? (
                     <label>
                       {t('外部共享节点地址')}
                       <Input name="peer" required placeholder="tcp://relay.example.com:11010" />
+                      <small>{t('支持 wg:// 等 EasyTier 节点地址。原生 WireGuard 客户端请使用内置中继。')}</small>
                     </label>
-                  ) : (
+                  ) : mode === 'shared' ? <p>{data.host} · {t('多个网络共用一组 TCP 和 UDP 端口，各自使用独立密钥。')}</p> : (
                     <p>
                       {t('将在')} {data.host} {t('启动独立中继，请在创建后查看需映射的端口。')}
                     </p>
@@ -816,15 +843,15 @@ function App() {
               <Card>{t('请联系管理员创建网络。')}</Card>
             )
           ) : (
-            <div className="stack">
+            <div className="stack" key={net.id}>
               <Card pattern="app-green">
                 <div className="stack">
                   <div className="row spread">
-                    <h2>{net.name}</h2>
-                    <Tag color="app-teal">{net.subnet}.0/24</Tag>
+                    <div className="row"><h2>{net.name}</h2><Tag color="app-teal">{net.subnet}.0/24</Tag></div>
+                    <strong>{t('在线')} {devices.filter(node => online(data,node)).length} / {devices.length}</strong>
                   </div>
                   <div>
-                    {t('中继节点 ·')} {net.peer}
+                    {net.embedded ? net.shared ? t('共享中继') : t('独立中继') : t('外部中继')} · {net.peer}
                   </div>
                   {editable && (
                     <>
@@ -837,7 +864,7 @@ function App() {
                         >
                           {key ? t('隐藏密钥') : t('接入设备')}
                         </Button>
-                        <Button
+                        {key && <Button
                           icon={<RefreshIcon />}
                           danger
                           onClick={() =>
@@ -847,7 +874,7 @@ function App() {
                           }
                         >
                           {t('轮换密钥')}
-                        </Button>
+                        </Button>}
                       </div>
                       {key && (
                         <div className="stack">
@@ -867,6 +894,22 @@ function App() {
                           </small>
                         </div>
                       )}
+                    </>
+                  )}
+                  <div className="network-sections" role="group" aria-label={t('网络分区')}>
+                    {([
+                      ['devices',t('设备列表'),UsersIcon], ['topology',t('网络拓扑'),ActivityIcon],
+                      ['settings',t('网络设置'),RouterIcon], ['wireguard','WireGuard',KeyIcon],
+                    ] as const).map(([value,label,Icon]) => {
+                      if ((value === 'settings' && !editable) || (value === 'wireguard' && !(canInvite && net.embedded))) return null
+                      return <Button key={value} icon={<Icon />} aria-pressed={section === value} type={section === value ? 'primary' : 'default'}
+                        onClick={() => { hideAccess(); setSection(value) }}>{label}</Button>
+                    })}
+                  </div>
+                </div>
+              </Card>
+              {section === 'wireguard' && canInvite && net.embedded && <WireGuard key={`${net.id}-${data.host}`} network={net.id} host={data.host ?? ''} request={request} />}
+              {editable && <div hidden={section !== 'settings'}><Card><div className="stack">
                       <details>
                         <summary>
                           {t('高级配置 · 版本')} {net.revision}
@@ -922,23 +965,20 @@ function App() {
                         )}
                       </details>
                       <Policy
-                        key={net.id}
+                        key={`${net.id}-${data.tier}`}
                         data={data}
                         net={net}
                         save={change}
                         request={request}
                         busy={busy}
                       />
-                    </>
-                  )}
-                </div>
-              </Card>
-              <Topology
+              </div></Card></div>}
+              {section === 'topology' && <Topology
                 key={net.id}
                 devices={devices.filter((node) => node.status === 'approved' && online(data, node))}
                 load={(id) => request(`inspect/${id}`, {})}
-              />
-              <Card>
+              />}
+              <div hidden={section !== 'devices'}><Card>
                 <div className="stack">
                   <div className="row spread">
                     <h2>
@@ -983,15 +1023,21 @@ function App() {
                     </Button>
                   )}
                   {visible.map((node) => (
-                    <article key={node.id}>
-                      <div className="row spread">
-                        <strong>
-                          {node.hostname || t('未命名设备')} · {node.ip}
-                        </strong>
+                    <details className="device-item" key={node.id} onToggle={event => {
+                      if (event.currentTarget.open) visit(previous => previous.has(node.id) ? previous : new Set(previous).add(node.id))
+                    }}>
+                      <summary><span className="device-summary">
+                        <span><strong>{node.hostname || t('未命名设备')}</strong><small>{node.ip} · {node.os}</small></span>
+                        <span className="row">
+                        {node.status !== 'approved' || node.failed ? <Tag color="app-orange">{node.status === 'pending' ? t('待审批') : node.status === 'paused' ? t('授权额度不足，已暂停') : node.status === 'revoked' ? t('已撤销') : t('启动失败')}</Tag> : null}
                         <Tag color={online(data, node) ? 'app-green' : 'default'}>
                           {online(data, node) ? t('在线') : t('离线')}
                         </Tag>
-                      </div>
+                        </span>
+                      </span></summary>
+                      <div className="snapshot stack">
+                      {dnsName(data, net, node) && <div className="row spread"><span>{t('预期域名')} · {dnsName(data,net,node)}</span>
+                        <Button icon={<CopyIcon />} onClick={() => copy(dnsName(data,net,node))}>{t('复制域名')}</Button></div>}
                       <small>
                         {node.os} · {node.version} {t('· 最后心跳')} {date(node.seen)}
                         <br />
@@ -1012,6 +1058,9 @@ function App() {
                         </span>
                         {editable && (
                           <div className="row">
+                            {node.status === 'approved' && online(data,node) && <Button icon={<RefreshIcon />} disabled={busy} onClick={() => run(async () => {
+                              await request(`retry/${node.id}`, {}); notify(t('下次心跳将重新下发配置。'))
+                            })}>{t('重新下发配置')}</Button>}
                             {node.status !== 'approved' && (
                               <Button
                                 icon={<CheckIcon />}
@@ -1078,8 +1127,9 @@ function App() {
                           </form>
                         </details>
                       )}
-                      {editable && (
+                      {editable && visitedDevices.has(node.id) && (
                         <Policy
+                          key={data.tier}
                           data={data}
                           net={net}
                           node={node}
@@ -1088,10 +1138,11 @@ function App() {
                           busy={busy}
                         />
                       )}
-                    </article>
+                      </div>
+                    </details>
                   ))}
                 </div>
-              </Card>
+              </Card></div>
             </div>
           )}
         </section>
@@ -1173,7 +1224,7 @@ function App() {
               <p>{t('当前工作区还没有内置中继。创建网络后即可检查监听端口和连接。')}</p>
               {editable && <Button icon={<PlusIcon />} onClick={() => {
                 setCreate(true)
-                setExternal(false)
+                setMode('shared')
                 navigate(pages[0])
               }}>{t('新建网络')}</Button>}
             </div>
@@ -1339,19 +1390,7 @@ function App() {
           )}
         </Card>
       )}
-      {page === pages[3] && (
-        <Card>
-          <h2>{t('最近 100 条操作')}</h2>
-          {data.audit.map((entry) => (
-            <article key={entry.id} className="row spread">
-              <strong>
-                {entry.actor} · {auditEvent(entry.event)}
-              </strong>
-              <small>{date(entry.time)}</small>
-            </article>
-          ))}
-        </Card>
-      )}
+      {page === pages[3] && <AuditLog request={request} />}
     </main>
   )
 }

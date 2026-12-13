@@ -1,4 +1,4 @@
-use crate::store::{device, now};
+use crate::store::{device, now, wg_client};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sea_orm::{
@@ -34,13 +34,20 @@ struct Document {
 
 #[derive(Clone, Copy, Serialize, Debug)]
 pub struct Plan {
-    tier: u8,
+    pub tier: u8,
     pub limit: Option<usize>,
     expires_at: Option<u64>,
     inactive: bool,
 }
 
 impl Plan {
+    pub fn active_tier(self) -> u8 {
+        if self.expires_at.is_some_and(|expiry| expiry <= now() as u64) {
+            1
+        } else {
+            self.tier
+        }
+    }
     fn new(tier: u8, expires_at: Option<u64>) -> Result<Self> {
         let limit = match tier {
             1 => Some(50),
@@ -143,7 +150,7 @@ pub async fn plan(db: &impl ConnectionTrait, host: Option<&str>) -> Result<Plan>
 }
 
 pub async fn seats(db: &impl ConnectionTrait) -> Result<Vec<String>> {
-    Ok(device::Entity::find()
+    let mut seats = device::Entity::find()
         .filter(device::Column::Status.eq("approved"))
         .select_only()
         .column(device::Column::Machine)
@@ -151,7 +158,18 @@ pub async fn seats(db: &impl ConnectionTrait) -> Result<Vec<String>> {
         .distinct()
         .into_tuple::<String>()
         .all(db)
-        .await?)
+        .await?;
+    seats.extend(
+        wg_client::Entity::find()
+            .filter(wg_client::Column::Paused.eq(false))
+            .order_by_asc(wg_client::Column::Id)
+            .select_only()
+            .column(wg_client::Column::Id)
+            .into_tuple::<String>()
+            .all(db)
+            .await?,
+    );
+    Ok(seats)
 }
 
 pub async fn reconcile(db: &DatabaseConnection, host: Option<&str>) -> Result<()> {
@@ -159,6 +177,14 @@ pub async fn reconcile(db: &DatabaseConnection, host: Option<&str>) -> Result<()
     if let Some(limit) = plan(&tx, host).await?.limit {
         let approved = seats(&tx).await?;
         if approved.len() > limit {
+            wg_client::Entity::update_many()
+                .col_expr(
+                    wg_client::Column::Paused,
+                    sea_orm::sea_query::Expr::value(true),
+                )
+                .filter(wg_client::Column::Id.is_not_in(approved.iter().take(limit).cloned()))
+                .exec(&tx)
+                .await?;
             device::Entity::update_many()
                 .col_expr(
                     device::Column::Status,
@@ -174,12 +200,18 @@ pub async fn reconcile(db: &DatabaseConnection, host: Option<&str>) -> Result<()
     Ok(())
 }
 
-pub async fn monitor(db: &DatabaseConnection, host: Option<&str>) {
+pub async fn monitor(hub: &crate::api::Hub) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-        if let Err(error) = reconcile(db, host).await {
+        if let Err(error) = reconcile(&hub.db, hub.host.as_deref()).await {
             eprintln!("license reconciliation failed: {error}");
         }
+        if let Err(error) = hub.sync_gateways().await {
+            eprintln!("WireGuard reconciliation failed: {error}");
+        }
+        hub.clients
+            .set_plan(plan(&hub.db, hub.host.as_deref()).await.ok())
+            .await;
     }
 }
 

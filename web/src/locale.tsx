@@ -10,6 +10,11 @@ export const brand = english ? 'MingHub' : '鸣枢'
 document.title = `${brand} · ${english ? 'EasyTier console' : 'EasyTier 控制台'}`
 
 const actions: Record<string, string> = {
+  '添加 WireGuard 客户端': 'Added WireGuard client',
+  '恢复 WireGuard 客户端': 'Resumed WireGuard client',
+  '撤销 WireGuard 客户端': 'Revoked WireGuard client',
+  '查看 WireGuard 配置': 'Viewed WireGuard configuration',
+  重新下发配置: 'Resent configuration',
   '申请 SSH 会话': 'Requested SSH session',
   '批准 SSH 会话': 'Approved SSH session',
   '关闭 SSH 会话': 'Closed SSH session',

@@ -3,8 +3,10 @@ import { Button, Card, CodeBlock, Drawer, Input, Select, Switch, Tag, Title } fr
 import { ArrowRightIcon, CopyIcon, EditIcon, KeyIcon, MonitorIcon, PlusIcon, SaveIcon, ServerIcon, TerminalIcon, TrashIcon } from 'naive-icons'
 import { t } from './locale'
 import type { Overview } from './main'
+import { download } from './NetworkTools'
 
 export type Tunnel = {
+  application: 'HTTP' | 'HTTPS' | 'RDP' | null
   id: number; revision: number; name: string; network: number
   source: string; destination: string; proto: 'tcp' | 'udp'
   local_port: number; service_port: number; enabled: boolean; ssh_user: string | null
@@ -15,7 +17,10 @@ type Preset = keyof typeof presets
 const loginPattern = '[a-zA-Z0-9_.][a-zA-Z0-9_.\\-]{0,47}'
 
 function connection(row: Tunnel) {
-  if (!row.ssh_user) return `127.0.0.1:${row.local_port}`
+  if (!row.ssh_user) {
+    const address = `127.0.0.1:${row.local_port}`
+    return row.application === 'HTTP' || row.application === 'HTTPS' ? `${row.application.toLowerCase()}://${address}` : address
+  }
   if (!new RegExp(`^${loginPattern}$`).test(row.ssh_user) || !/^[a-f0-9-]{36}$/.test(row.destination)
     || !Number.isInteger(row.local_port) || row.local_port < 1024 || row.local_port > 65535) return ''
   return `ssh -F none -a -x -o PreferredAuthentications=publickey -o HostKeyAlias=minghub-${row.destination} -p ${row.local_port} -l ${row.ssh_user} 127.0.0.1`
@@ -52,7 +57,7 @@ export function ServiceTunnels({ data, copy, save, issue, open }: Props) {
         ? t('等待设备上线') : source.failed || target.failed ? t('客户端异常') : t('已启用')
       return <article key={row.id} className="policy-entry stack">
         <div className="row spread">
-          <div className="row"><strong>{row.name}</strong><Tag color="app-teal">{row.ssh_user ? 'SSH' : row.proto.toUpperCase()}</Tag>
+          <div className="row"><strong>{row.name}</strong><Tag color="app-teal">{row.ssh_user ? 'SSH' : row.application ?? row.proto.toUpperCase()}</Tag>
             <Tag variant="soft" color={!row.enabled ? 'default' : status === t('已启用') ? 'app-green' : 'app-orange'}>{status}</Tag></div>
           <div className="row">
             <Switch aria-label={row.name} checked={row.enabled} disabled={busy || (!row.enabled && (!source || !target))}
@@ -73,6 +78,9 @@ export function ServiceTunnels({ data, copy, save, issue, open }: Props) {
         {source && target && row.enabled && details && <>
           <CodeBlock className="tunnel-command" code={details} copyable={false} />
           <div className="row"><Button size="small" icon={<CopyIcon />} onClick={() => copy(details)}>{t('复制连接信息')}</Button>
+            {row.application && <small>{t('请在来源设备上使用')} · {source.hostname || source.ip}</small>}
+            {row.application === 'RDP' && <Button icon={<MonitorIcon />} onClick={() => download(`minghub-${row.id}.rdp`, `full address:s:${details}\r\nprompt for credentials:i:1\r\nauthentication level:i:2\r\nredirectclipboard:i:0\r\nredirectdrives:i:0\r\n`)}>{t('下载远程桌面文件')}</Button>}
+            {(row.application === 'HTTP' || row.application === 'HTTPS') && <Button icon={<ServerIcon />} onClick={() => window.open(details, '_blank', 'noopener,noreferrer')}>{t('打开网页')}</Button>}
             {row.ssh_user && data.sshCa && <Button size="small" icon={<KeyIcon />} onClick={() => issue(row)}>{t('下载短期证书')}</Button>}
             {row.ssh_user && data.terminal && data.networks.some(net => net.id === row.network && net.embedded) &&
               <Button size="small" type="primary" icon={<TerminalIcon />} disabled={data.terminal.some(item => item.account === data.user.name && item.tunnel === row.id && item.status !== 'closed')}
@@ -96,7 +104,7 @@ function TunnelForm({ initial, networks, devices, submit, busy, error, close }: 
   }, [])
   const [source, setSource] = useState(initial?.source ?? '')
   const [destination, setDestination] = useState(initial?.destination ?? '')
-  const [preset, setPreset] = useState<Preset>(initial?.ssh_user ? 'SSH' : initial?.proto === 'udp' ? 'UDP' : 'TCP')
+  const [preset, setPreset] = useState<Preset>(initial?.application ?? (initial?.ssh_user ? 'SSH' : initial?.proto === 'udp' ? 'UDP' : 'TCP'))
   const [ports, setPorts] = useState(initial ? [initial.local_port, initial.service_port] : presets[preset])
   const nodes = devices.filter(node => node.network === network)
   const options = nodes.map(node => ({ key: node.id, label: `${node.hostname} · ${node.ip}` }))
@@ -107,6 +115,7 @@ function TunnelForm({ initial, networks, devices, submit, busy, error, close }: 
     if (!valid || busy) return
     const fields = new FormData(event.currentTarget)
     void submit({ ...initial, action: 'service_tunnel', name: fields.get('name'), network, source, destination,
+      application: ['HTTP', 'HTTPS', 'RDP'].includes(preset) ? preset : null,
       enabled: initial?.enabled ?? true, proto: preset === 'UDP' ? 'udp' : 'tcp', ssh_user: fields.get('ssh_user'),
       local_port: Number(fields.get('local_port')), service_port: Number(fields.get('service_port')) })
   }

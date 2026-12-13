@@ -38,12 +38,13 @@ async fn main() -> anyhow::Result<()> {
         .filter(|name| !name.is_empty());
     let hub = api::Hub::new(db.clone(), host, rpc.port(), base).await?;
     license::reconcile(&db, hub.host.as_deref()).await?;
+    hub.sync_gateways().await?;
     eprintln!(
         "MingHub http://{} | EasyTier tcp://{rpc}",
         http.local_addr()?
     );
     let result = tokio::select! {
-        _ = license::monitor(&hub.db,hub.host.as_deref()) => Ok(()),
+        _ = license::monitor(&hub) => Ok(()),
         result = control::serve(listener, db, hub.clients.clone()) => result,
         result = axum::serve(http, api::router(hub.clone())) => result.map_err(Into::into),
         _ = shutdown() => Ok(()),

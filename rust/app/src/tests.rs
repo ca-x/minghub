@@ -28,6 +28,7 @@ async fn official_client_lifecycle() -> Result<()> {
         subnet: Set("10.77.1".into()),
         peer: Set(format!("tcp://127.0.0.1:{port}")),
         embedded: Set(true),
+        shared: Set(Some(true)),
         no_tun: Set(true),
         disable_p2p: Set(true),
         revision: Set(1),
@@ -36,6 +37,8 @@ async fn official_client_lifecycle() -> Result<()> {
     .insert(&db)
     .await?;
     let relay = relay::start(&net, port).await?;
+    let mut ingress = relay::Ingress::default();
+    ingress.attach(&net, port, &relay).await?;
     let clients = control::Clients::default();
     let server = tokio::spawn(control::serve(listener, db.clone(), clients.clone()));
     let manager = Arc::new(native_instance_manager_with_runtime(

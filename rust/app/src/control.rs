@@ -35,9 +35,34 @@ struct Session {
 type Registry = HashMap<String, Weak<Mutex<Remote>>>;
 
 #[derive(Clone, Default)]
-pub struct Clients(Arc<Mutex<Registry>>);
+pub struct Clients(
+    Arc<Mutex<Registry>>,
+    Arc<Mutex<Option<crate::license::Plan>>>,
+);
 
 impl Clients {
+    pub async fn retry(&self, id: &str, token: &str) -> Result<()> {
+        let session = self
+            .0
+            .lock()
+            .await
+            .get(id)
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| anyhow::anyhow!("offline"))?;
+        let mut remote = session.try_lock()?;
+        ensure!(
+            remote
+                .tokens
+                .get(id)
+                .is_some_and(|current| current == token),
+            "stale session"
+        );
+        remote.applied.remove(id);
+        Ok(())
+    }
+    pub async fn set_plan(&self, plan: Option<crate::license::Plan>) {
+        *self.1.lock().await = plan;
+    }
     pub async fn inspect(&self, id: &str, token: &str) -> Result<Value> {
         let session = self
             .0
@@ -102,6 +127,7 @@ struct Remote {
     client: Box<dyn WebClientService<Controller = BaseController> + Send>,
     identity: Option<(String, String)>,
     applied: HashMap<String, i32>,
+    dns_tiers: HashMap<String, u8>,
     forwards: HashMap<String, Vec<manage::PortForwardConfig>>,
     tokens: HashMap<String, String>,
 }
@@ -112,6 +138,7 @@ impl Remote {
         db: &DatabaseConnection,
         net: store::network::Model,
         node: store::device::Model,
+        tier: u8,
     ) -> Result<()> {
         self.tokens.insert(node.id.clone(), net.token.clone());
         let id = Uuid::parse_str(&node.id)?.into();
@@ -124,12 +151,17 @@ impl Remote {
                     )
                     .await?;
                 self.applied.remove(&node.id);
+                self.dns_tiers.remove(&node.id);
                 self.forwards.remove(&node.id);
             }
             return Ok(());
         }
         let forwards = crate::tunnels::forwards(db, &node).await?;
         if self.applied.get(&node.id) == Some(&net.revision)
+            && self
+                .dns_tiers
+                .get(&node.id)
+                .is_none_or(|previous| *previous == tier)
             && self.forwards.get(&node.id) == Some(&forwards)
             && node.running
             && !node.failed
@@ -149,6 +181,8 @@ impl Remote {
             overrides.as_ref().map_or("{}", |row| &row.body),
         )?;
         config.port_forwards.extend_from_slice(&forwards);
+        let uses_dns = config.enable_magic_dns.is_some() || config.dns.is_some();
+        crate::policy::apply_dns_tier(&mut config, tier);
         self.client
             .run_network_instance(
                 BaseController::default(),
@@ -161,6 +195,11 @@ impl Remote {
             )
             .await?;
         self.forwards.insert(node.id.clone(), forwards);
+        if uses_dns {
+            self.dns_tiers.insert(node.id.clone(), tier);
+        } else {
+            self.dns_tiers.remove(&node.id);
+        }
         self.applied.insert(node.id, net.revision);
         Ok(())
     }
@@ -206,10 +245,16 @@ impl WebServerService for Session {
         }
         .map_err(|_| error::Error::Shutdown)?;
         let mut ids = Vec::new();
+        let tier = self
+            .clients
+            .1
+            .lock()
+            .await
+            .map_or(1, crate::license::Plan::active_tier);
         for (network, device) in pairs {
             ids.push(device.id.clone());
             remote
-                .reconcile(&self.db, network, device)
+                .reconcile(&self.db, network, device, tier)
                 .await
                 .map_err(|_| error::Error::Shutdown)?;
         }
@@ -235,6 +280,7 @@ async fn session(db: DatabaseConnection, tunnel: Box<dyn Tunnel>, clients: Clien
         client,
         identity: None,
         applied: HashMap::new(),
+        dns_tiers: HashMap::new(),
         forwards: HashMap::new(),
         tokens: HashMap::new(),
     });

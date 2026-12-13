@@ -98,6 +98,7 @@ mod tests {
                 state.clone(),
                 headers.clone(),
                 Json(Change::Create {
+                    shared: false,
                     name: name.into(),
                     peer: "tcp://localhost:11010".into(),
                     no_tun: true,
@@ -302,12 +303,13 @@ async fn issue(hub: &Hub, session: Session) -> OAuthReply {
         .one(&hub.db)
         .await
         .map_err(|_| oauth_error("server_error"))?;
-    if session.expires <= now() || !valid.is_some_and(|user| user.password == session.hash) {
+    let issued = now();
+    if session.expires <= issued || valid.is_none_or(|user| user.password != session.hash) {
         return Err(oauth_error("invalid_grant"));
     }
     let access = format!("pro_{}", Uuid::new_v4().simple());
     let refresh = Uuid::new_v4().simple().to_string();
-    let lifetime = 3600.min(session.expires - now());
+    let lifetime = 3600.min(session.expires - issued);
     let mut tokens = hub.pro.refresh.lock().await;
     tokens.retain(|_, value| value.expires > now());
     tokens.insert(refresh.clone(), session.clone());
@@ -316,7 +318,7 @@ async fn issue(hub: &Hub, session: Session) -> OAuthReply {
     sessions.insert(
         access.clone(),
         Session {
-            expires: now() + lifetime,
+            expires: issued + lifetime,
             ..session
         },
     );
@@ -445,6 +447,7 @@ async fn create(
         State(hub.clone()),
         headers,
         Json(Change::Create {
+            shared: true,
             name: input.name,
             peer: String::new(),
             no_tun: false,
@@ -653,9 +656,10 @@ async fn attach(
         update.status = Set("approved".into());
         update.update(&tx).await.map_err(internal)?
     } else {
+        let reserved = store::reserved_ips(&tx, id).await.map_err(internal)?;
         let ip = (2..=254)
             .map(|last| format!("{}.{last}", net.subnet))
-            .find(|ip| peers.iter().all(|node| &node.ip != ip))
+            .find(|ip| !reserved.contains(ip) && peers.iter().all(|node| &node.ip != ip))
             .ok_or(StatusCode::CONFLICT)?;
         let node = device::ActiveModel {
             id: Set(Uuid::new_v4().to_string()),
@@ -753,6 +757,10 @@ async fn config(
     let mut base =
         json!({"no_tun":net.no_tun,"p2p_mode":if net.disable_p2p {"disabled"} else {"auto"}});
     let mut local = json!({"ipv4":node.ip,"hostname":node.hostname});
+    let tier = license::plan(&hub.db, hub.host.as_deref())
+        .await
+        .map_err(internal)?
+        .active_tier();
     let mut subnets = Vec::new();
     for row in policy::Entity::find()
         .filter(policy::Column::Network.eq(node.network))
@@ -789,6 +797,9 @@ async fn config(
             ("quic_proxy_enabled", "enable_quic_proxy", false),
             ("kcp_proxy_enabled", "enable_kcp_proxy", false),
         ] {
+            if source == "enable_magic_dns" && tier < 2 {
+                continue;
+            }
             if let Some(value) = fields[source].as_bool() {
                 target[name] = json!(value ^ reverse);
             }

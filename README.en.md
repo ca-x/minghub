@@ -76,7 +76,23 @@ Suppose `et.example.org` points to your router's public IPv4 address and your se
 
 **LazyCat:** In the LAN port forwarding tool (局域网端口转发工具), select the physical network interface as the source and MingHub as the target. Enable **TCP 22020, TCP 11010 and UDP 11010**, keeping each port unchanged. Run the generated forwarding app. TCP 22020 carries configuration and heartbeats only. Do not use client policy rules or switch to host networking. If the router owns the public IPv4, forward all three entries to the LazyCat LAN IP there too. Use DNS only on Cloudflare. Relay checks test TCP connections and a UDP handshake separately. Verify from a mobile hotspot even if all five checks pass.
 
-Relays start when you create a network. Check **Relays** for the assigned port. Compose reserves TCP and UDP ports `11010` through `11013` for four networks. For a fifth, extend both ranges to `11014` in `compose.relay.yaml`, rerun the Compose command and update forwarding and firewall rules. Keep public, host and container ports identical. Use layer 4 forwarding for EasyTier traffic. An HTTP proxy handles only the console.
+Choose **Shared relay** to reuse a single TCP/UDP port pair across networks. Each network keeps its own secret and subnet. If your relay base is `10010`, another shared network still uses `10010`. Configuration traffic uses its own port. Upgrading shares the base listener and preserves existing dedicated ports.
+
+**Dedicated relay** needs a separate TCP/UDP pair. Check **Relays** for the assigned port. Beyond `11010–11013`, extend both ranges in `compose.relay.yaml` and update router and firewall rules. Keep public, host and container ports identical. An external peer needs no local relay listener. Use HTTP proxies only for the console.
+
+### Connect with WireGuard
+
+On a built-in network, admins and workspace owners can select **WireGuard → Add client**. Create one profile per device. Each active profile uses one device slot. Forward one additional UDP port per network with a portal, starting at `51820`. Compose and LazyCat reserve `51820–51823`. On LazyCat, add the corresponding UDP rule in the LAN forwarding tool too.
+
+Scan the QR code in WireGuard or import the `.conf` file. Both contain a private key. The code hides after 60 seconds. Only the virtual `/24` is routed by default. Reimport after changing the hostname. Revoke lost devices; revoking the last client closes the listener. An external `wg://` EasyTier peer is not a WireGuard portal.
+
+![WireGuard clients](docs/screenshots/wireguard.png)
+
+### Network settings
+
+Under **Settings → Network policy**, tune TCP/UDP hole punching, low-latency routing and peer relay preference. UDP forward error correction can help on lossy links at the cost of extra traffic and requires client support. Relay-only mode skips direct connections. Compare individual fields in policy history and restore selected values to a draft before saving.
+
+Professional offers Magic DNS with the fixed suffix `et.net`. Ultimate also supports custom suffixes such as `home.arpa` for `nas.home.arpa`. Clients need system DNS integration. Free hides this setting.
 
 If your router's WAN address is private or in `100.64.0.0/10`, check for upstream NAT. Forward ports at every NAT layer. If your ISP blocks inbound access, request a public address or use a public VPS. For LAN clients that cannot reach the public name, use split DNS or NAT loopback.
 
@@ -91,6 +107,8 @@ Open **Network policy**, edit a rule, then select **Apply to draft** and **Save 
 ## Reach a NAS from your laptop
 
 Approve both devices on one network. In **Tunnels → Add service**, select the laptop as the source and the NAS as the destination. Choose HTTP and open `http://127.0.0.1:8080` **on the laptop** to reach port 80 on the NAS. Other presets include HTTPS, RDP, SSH, TCP and UDP. HTTPS still requires a matching hostname.
+
+Open HTTP/HTTPS loopback links or launch the downloaded RDP file **on the source device**. The console does not proxy web pages or remote desktops.
 
 ![SSH tunnel from a laptop to a NAS](docs/screenshots/tunnels.png)
 
@@ -161,7 +179,7 @@ Administrators can set a domain or IPv4 address in **Relay checks**. It defaults
 
 Select your username in the header to edit your display name, username or password. Leave the display name blank to show your username. Changing the username ends all sessions. Sign in again with the new username.
 
-Viewers can inspect device status. Operators can approve devices, retrieve enrollment keys and edit policies. Administrators can create isolated workspaces. Changing a password ends every session for that account. The audit view lists the latest 100 actions.
+Member accounts are created directly, without email invitations. Viewers can inspect device status. Operators can approve devices, retrieve enrollment keys and edit policies. Administrators can create isolated workspaces. Changing a password ends every session for that account. Filter the audit log by account and event keyword and export the current page of up to 50 records as JSON.
 
 ### Instance licensing
 
