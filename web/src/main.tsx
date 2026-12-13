@@ -1,7 +1,13 @@
-import { t, Preferences, auditEvent } from './locale'
+import { t, Preferences, auditEvent, brand } from './locale'
+import { About, NetworkOption, RelayCheck, type License } from './Settings'
+import {
+  ActivityIcon, AuditIcon, CheckIcon, CopyIcon, FileClockIcon, InfoIcon, KeyIcon,
+  LoginIcon, LogoutIcon, PlusIcon, RadioTowerIcon, RefreshIcon, RouterIcon, SaveIcon,
+  TrashIcon, UserCircleIcon, UserMinusIcon, UserPlusIcon, UsersIcon, UserXIcon,
+} from 'naive-icons'
 import 'animal-island-ui/style'
-import { Button, Card, Input, Select, Switch, Tag, Title } from 'animal-island-ui'
-import { useEffect, useState, type FormEvent } from 'react'
+import { Button, Card, Input, Radio, Select, Switch, Tag, Title } from 'animal-island-ui'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import logo from '../../logo.png'
 import './style.css'
@@ -30,9 +36,10 @@ type Device = {
   running: boolean
   failed: boolean
 }
-type User = { name: string; role: string; workspace: string }
+type User = { name: string; nickname: string | null; role: string; workspace: string }
 type Overview = {
-  license: { used: number; plan: { tier: number; limit: number | null; expires_at: number | null; inactive: boolean } } | null
+  version: string
+  license: License | null
   user: User
   networks: Network[]
   devices: Device[]
@@ -55,7 +62,8 @@ const roles: Record<string, string> = {
 }
 const date = (seconds: number) =>
   new Date(seconds * 1000).toLocaleString(document.documentElement.lang, { hour12: false })
-const pages = [t('网络与设备'), t('中继监控'), t('工作区成员'), t('审计日志')]
+const pages = [t('网络与设备'), t('中继监控'), t('工作区成员'), t('审计日志'), t('中继自检'), t('关于'), t('个人设置')]
+const navigation = [RouterIcon, RadioTowerIcon, UsersIcon, AuditIcon, ActivityIcon, InfoIcon]
 const online = (data: Overview, node: Device) => data.now - node.seen < 20
 
 export type Snapshot = {
@@ -103,7 +111,7 @@ function Diagnostics({ load, revision }: { load: () => Promise<Snapshot>; revisi
   return (
     <div className="stack">
       <div className="row">
-        <Button loading={busy} disabled={busy} onClick={refresh}>
+        <Button icon={<ActivityIcon />} loading={busy} disabled={busy} onClick={refresh}>
           {snapshot ? t('刷新诊断') : t('连接诊断')}
         </Button>
         {snapshot && <Button onClick={() => show(undefined)}>{t('收起')}</Button>}
@@ -394,6 +402,7 @@ function Policy({
         )}
         <div className="row">
           <Button
+            icon={<SaveIcon />}
             type="primary"
             disabled={busy || !draft || draft.revision !== net.revision}
             onClick={submit}
@@ -401,6 +410,7 @@ function Policy({
             {t('保存策略')}
           </Button>
           <Button
+            icon={<RefreshIcon />}
             onClick={() => {
               edit(undefined)
               warn('')
@@ -409,6 +419,7 @@ function Policy({
             {t('重新载入')}
           </Button>
           <Button
+            icon={<FileClockIcon />}
             onClick={async () => {
               try {
                 list(await request(`history/${net.id}/${target}`))
@@ -455,6 +466,8 @@ function App() {
   const [busy, setBusy] = useState(false)
   const [notice, notify] = useState('')
   const [role, setRole] = useState('viewer')
+  const invite = useRef<HTMLDialogElement>(null)
+  const [inviteError, setInviteError] = useState('')
   const [create, setCreate] = useState(false)
   const [noTun, setNoTun] = useState(false)
   const [relayOnly, setRelayOnly] = useState(false)
@@ -469,6 +482,8 @@ function App() {
     search('')
     setFilter('all')
     setPage(pages[0])
+    setRole('viewer')
+    setInviteError('')
     setCreate(false)
   }
   async function request(path: string, body?: object) {
@@ -484,6 +499,8 @@ function App() {
     }
     if (response.status === 403 && path === 'password')
       throw Error(t('当前密码不正确，或新密码与原密码相同'))
+    if (path === 'profile' && response.status === 409) throw Error(t('账号已被使用，请换一个'))
+    if (path === 'profile' && response.status === 400) throw Error(t('账号限 1 至 48 个英文字母、数字、点、短横线或下划线。'))
     if (!response.ok)
       throw Error(
         (
@@ -568,7 +585,7 @@ function App() {
             }}
           >
             <img width="116" height="116" src={logo} alt="" />
-            <h1>MingHub</h1>
+            <h1>{brand}</h1>
             <Title color="app-teal">{t('EasyTier 私有控制台')}</Title>
             <label>
               {t('账号')}
@@ -584,7 +601,7 @@ function App() {
                 placeholder={t('输入管理员或成员密码')}
               />
             </label>
-            <Button type="primary" htmlType="submit" block loading={busy}>
+            <Button icon={<LoginIcon />} type="primary" htmlType="submit" block loading={busy}>
               {t('进入工作区')}
             </Button>
             {message}
@@ -625,30 +642,37 @@ function App() {
     onTun: (value: boolean) => void,
     onRelay: (value: boolean) => void,
   ) => (
-    <div className="row">
-      <span>
-        {t('无 TUN')} <Switch aria-label={t('无 TUN')} checked={noTun} onChange={onTun} />
-      </span>
-      <span>
-        {t('仅中继')} <Switch aria-label={t('仅中继')} checked={relayOnly} onChange={onRelay} />
-      </span>
+    <div className="network-options">
+      <NetworkOption label={t('无 TUN')} value={noTun} toggle={onTun}
+        help={t('不创建虚拟网卡。适合无网卡权限的容器或仅做转发的节点。要通过虚拟 IP 直接访问其他设备，请保持关闭。')} />
+      <NetworkOption label={t('仅中继')} value={relayOnly} toggle={onRelay}
+        help={t('关闭设备间的 P2P 直连，流量全部经过中继。仅在直连受限或需要集中转发时开启，会占用中继带宽。')} />
     </div>
   )
+  function navigate(item: string) {
+    setPage(item)
+    setKey('')
+    notify('')
+  }
   return (
     <main>
       <header>
         <div className="brand">
           <img width="58" height="58" src={logo} alt="" />
           <div>
-            <h1>MingHub</h1>
-            <small>{data.user.workspace} · EasyTier</small>
+            <h1>{brand}</h1>
+            <small>{data.user.workspace === 'default' ? t('默认工作区') : data.user.workspace} · EasyTier</small>
           </div>
         </div>
         <div className="row">
           <Preferences />
-          <strong>{data.user.name}</strong>
+          <Button icon={<UserCircleIcon />} title={t('个人设置')} aria-label={`${t('个人设置')} · ${data.user.name}`}
+            type={page === pages[6] ? 'primary' : 'text'} onClick={() => navigate(pages[6])}>
+            {data.user.nickname || data.user.name}
+          </Button>
           <Tag color="app-green">{roles[data.user.role]}</Tag>
           <Button
+            icon={<LogoutIcon />}
             onClick={() => {
               request('logout', {}).catch(() => {})
               clear()
@@ -659,17 +683,19 @@ function App() {
         </div>
       </header>
       <nav>
-        {pages.map((item) => (
+        <div className="nav-glass" aria-hidden="true">
+          <span /><span /><span /><span />
+        </div>
+        {navigation.map((Icon, index) => (
           <Button
-            key={item}
-            type={page === item ? 'primary' : 'text'}
-            onClick={() => {
-              setPage(item)
-              setKey('')
-              notify('')
-            }}
+            key={pages[index]}
+            icon={<Icon color="currentColor" />}
+            aria-label={pages[index]}
+            aria-current={page === pages[index] ? 'page' : undefined}
+            type={page === pages[index] ? 'primary' : 'text'}
+            onClick={() => navigate(pages[index])}
           >
-            {item}
+            {index === 0 ? <><span className="wide-name">{pages[index]}</span><span className="compact-name">{t('虚拟网络')}</span></> : pages[index]}
           </Button>
         ))}
       </nav>
@@ -696,7 +722,7 @@ function App() {
           </form>
         </Card>
       )}
-      <section className="stats">
+      {(page === pages[0] || page === pages[1]) && <section className="stats">
         {[
           [t('虚拟网络'), data.networks.length],
           [t('在线设备'), data.devices.filter((node) => online(data, node)).length],
@@ -708,7 +734,7 @@ function App() {
             {name}
           </div>
         ))}
-      </section>
+      </section>}
       {page === pages[0] && (
         <section className="layout">
           <aside>
@@ -730,6 +756,7 @@ function App() {
                 ))}
                 {editable && (
                   <Button
+                    icon={<PlusIcon />}
                     type="dashed"
                     onClick={() => {
                       setCreate(true)
@@ -776,8 +803,7 @@ function App() {
                     </p>
                   )}
                   {settings(noTun, relayOnly, setNoTun, setRelayOnly)}
-                  <small>{t('普通客户端建议保留默认值。无 TUN 不创建虚拟网卡；仅中继关闭 P2P。')}</small>
-                  <Button htmlType="submit" type="primary" loading={busy}>
+                  <Button icon={<PlusIcon />} htmlType="submit" type="primary" loading={busy}>
                     {t('创建网络')}
                   </Button>
                 </form>
@@ -800,6 +826,7 @@ function App() {
                     <>
                       <div className="row">
                         <Button
+                          icon={<KeyIcon />}
                           type="primary"
                           loading={busy}
                           onClick={() =>
@@ -811,6 +838,7 @@ function App() {
                           {key ? t('隐藏密钥') : t('接入设备')}
                         </Button>
                         <Button
+                          icon={<RefreshIcon />}
                           danger
                           onClick={() =>
                             confirm(
@@ -826,8 +854,8 @@ function App() {
                           <strong>{t('官方 GUI · 配置服务器地址')}</strong>
                           <div className="address">{endpoint}</div>
                           <div className="row">
-                            <Button onClick={() => copy(endpoint)}>{t('复制地址')}</Button>
-                            <Button onClick={() => copy(`easytier-core --config-server '${endpoint}'`)}>
+                            <Button icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制地址')}</Button>
+                            <Button icon={<CopyIcon />} onClick={() => copy(`easytier-core --config-server '${endpoint}'`)}>
                               {t('复制 CLI 命令')}
                             </Button>
                           </div>
@@ -864,6 +892,7 @@ function App() {
                         {canInvite && (
                           <div className="row">
                             <Button
+                              icon={<TrashIcon />}
                               danger
                               disabled={
                                 busy ||
@@ -984,6 +1013,7 @@ function App() {
                           <div className="row">
                             {node.status !== 'approved' && (
                               <Button
+                                icon={<CheckIcon />}
                                 type="primary"
                                 disabled={busy}
                                 onClick={() => change({ action: 'approve', id: node.id })}
@@ -993,6 +1023,7 @@ function App() {
                             )}
                             {node.status !== 'revoked' && (
                               <Button
+                                icon={<UserXIcon />}
                                 danger
                                 disabled={busy}
                                 onClick={() =>
@@ -1040,7 +1071,7 @@ function App() {
                                 defaultValue={node.ip.split('.').pop()}
                               />
                             </label>
-                            <Button htmlType="submit" disabled={busy}>
+                            <Button icon={<SaveIcon />} htmlType="submit" disabled={busy}>
                               {t('保存地址')}
                             </Button>
                           </form>
@@ -1094,28 +1125,50 @@ function App() {
           ))}
         </Card>
       )}
-      {page === pages[2] && (
+      {page === pages[4] && (
         <Card>
-          <h2>{t('工作区成员')}</h2>
-          {data.license && (
-            <details>
-              <summary>{t('实例授权')} · {[null, t('免费版'), t('专业版'), t('旗舰版')][data.license.plan.tier]} · {data.license.used} / {data.license.plan.limit ?? t('不限')}</summary>
-              <p>{data.license.plan.inactive ? t('授权已失效，当前按免费额度运行') : data.license.plan.expires_at ? `${t('有效期至')} ${date(data.license.plan.expires_at)}` : t('永久离线')}</p>
-              <p>{t('同一机器跨网络只计一次。导入签发给本机域名或 IPv4 的 .vk 文件。')}</p>
-              <form onSubmit={(event) => {
-                const { file } = form(event)
-                run(async () => {
-                  if (!(file instanceof File) || file.size > 8192) throw Error(t('授权文件过大'))
-                  await request('change', { action: 'license', document: await file.text() })
-                  setData(await request('overview'))
-                  notify(t('授权已更新'))
-                })
-              }}>
-                <input name="file" type="file" accept=".vk" required aria-label={t('导入授权')} />
-                <Button htmlType="submit" disabled={busy}>{t('导入授权')}</Button>
-              </form>
-            </details>
-          )}
+          <h2>{t('中继自检')}</h2>
+          {!data.host || !data.networks.some(item => item.embedded) ? (
+            <p>{t('先设置 MINGHUB_HOST，再创建使用内置中继的网络。')}</p>
+          ) : !editable ? <p>{t('请让管理员或运维成员运行检查。')}</p> : <>
+            <p>{t('检查从服务器发起。回连成功不代表公网可达；路由器不支持 NAT 回环时，回连也可能失败。')}</p>
+            {data.networks.filter(item => item.embedded).map(item => (
+              <RelayCheck key={item.id} name={item.name} peer={item.peer} host={data.host!}
+                control={data.port} check={() => request(`check/${item.id}`, {})} />
+            ))}
+            <h3>{t('外网验证')}</h3>
+            <p>{t('用手机热点连接电脑，在官方客户端填入配置地址。确认收到心跳后，在连接诊断中核对中继地址与传输协议。')}</p>
+          </>}
+        </Card>
+      )}
+      {page === pages[5] && (
+        <About version={data.version} license={data.license} install={async document => {
+          await request('change', { action: 'license', document })
+          setData(await request('overview'))
+          notify(t('授权已更新'))
+        }} />
+      )}
+      {page === pages[6] && (
+        <Card>
+          <form onSubmit={event => {
+            const input = form(event)
+            run(async () => {
+              const result = await request('profile', input)
+              if (result.renamed) {
+                clear()
+                notify(t('账号已更新，请用新账号登录'))
+              } else {
+                setData(await request('overview'))
+                notify(t('资料已保存'))
+              }
+            })
+          }}>
+            <h2>{t('个人设置')}</h2>
+            <label>{t('昵称')}<Input name="nickname" maxLength={32} defaultValue={data.user.nickname ?? ''} placeholder={t('留空时显示账号')} /></label>
+            <label>{t('账号')}<Input name="name" defaultValue={data.user.name} required maxLength={48} pattern="[a-zA-Z0-9._\-]+" /></label>
+            <small>{t('更改账号后，所有会话将退出。请用新账号重新登录。')}</small>
+            <Button type="primary" icon={<SaveIcon />} htmlType="submit" loading={busy}>{t('保存资料')}</Button>
+          </form>
           <details>
             <summary>{t('修改我的密码')}</summary>
             <form
@@ -1142,36 +1195,67 @@ function App() {
                   autoComplete="new-password"
                 />
               </label>
-              <Button type="primary" htmlType="submit" loading={busy}>
+              <Button icon={<KeyIcon />} type="primary" htmlType="submit" loading={busy}>
                 {t('更新密码并退出所有会话')}
               </Button>
             </form>
           </details>
+        </Card>
+      )}
+      {page === pages[2] && (
+        <Card>
+          <div className="row spread">
+            <h2>{t('工作区成员')} · {data.members.length}</h2>
+            {canInvite && <Button icon={<UserPlusIcon />} type="primary" onClick={() => invite.current?.showModal()}>{t('添加成员')}</Button>}
+          </div>
+          <ul className="members">
           {data.members.map((member) => (
-            <article key={member.name} className="row spread">
-              <strong>
-                {member.name} · {roles[member.role]}
-              </strong>
+            <li key={member.name}>
+              <div className="identity">
+                <UserCircleIcon />
+                <div><strong>{member.nickname || member.name}</strong>
+                  {member.nickname && <small>@{member.name}</small>}
+                </div>
+              </div>
+              <Tag color={member.role === 'viewer' ? 'default' : 'app-green'}>{roles[member.role]}</Tag>
+              {member.name === data.user.name && <small>{t('当前账号')}</small>}
               {canInvite && member.name !== data.user.name && (
                 <Button
+                  icon={<UserMinusIcon />}
+                  aria-label={`${t('移除')} ${member.name}`}
+                  title={`${t('移除')} ${member.name}`}
+                  type="text"
                   danger
                   onClick={() =>
-                    confirm(t('移除该成员？')) && change({ action: 'remove', name: member.name })
+                    confirm(`${t('移除该成员？')} ${member.name}`) && change({ action: 'remove', name: member.name })
                   }
-                >
-                  {t('移除')}
-                </Button>
+                />
               )}
-            </article>
+            </li>
           ))}
+          </ul>
           {canInvite && (
+            <dialog ref={invite} aria-labelledby="invite-title" onClose={event => {
+              event.currentTarget.querySelector('form')?.reset()
+              setInviteError('')
+              setRole('viewer')
+            }}>
             <form
-              onSubmit={(event) => {
-                const element = event.currentTarget
-                change({ action: 'invite', role, ...form(event) }, () => element.reset())
+              onSubmit={async (event) => {
+                const input = form(event)
+                setBusy(true)
+                setInviteError('')
+                try {
+                  await request('change', { action: 'invite', role, ...input })
+                  invite.current?.close()
+                  notify(t('成员已添加'))
+                  setData(await request('overview'))
+                } catch (cause) {
+                  setInviteError(cause instanceof Error ? cause.message : t('操作失败'))
+                } finally { setBusy(false) }
               }}
             >
-              <h3>{t('添加成员')}</h3>
+              <h3 id="invite-title">{t('添加成员')}</h3>
               <label>
                 {t('账号')}
                 <Input required name="name" pattern="[a-zA-Z0-9._\-]+" maxLength={48} />
@@ -1186,19 +1270,25 @@ function App() {
                   minLength={12}
                 />
               </label>
-              <Select
-                aria-label={t('角色')}
+              <strong>{t('角色')}</strong>
+              <Radio
+                direction="vertical"
                 value={role}
-                onChange={setRole}
+                onChange={value => setRole(String(value))}
                 options={Object.keys(roles)
                   .filter((key) => key !== 'admin' && (key !== 'owner' || data.user.role === 'admin'))
-                  .map((key) => ({ key, label: roles[key] }))}
+                  .map((key) => ({ value: key, label: roles[key] }))}
               />
               <small>{t('独立工作区账号只能管理自己的网络，不出现在本工作区成员列表。')}</small>
-              <Button type="primary" htmlType="submit" loading={busy}>
+              {inviteError && <p role="alert">{inviteError}</p>}
+              <div className="row spread">
+              <Button disabled={busy} onClick={() => invite.current?.close()}>{t('取消')}</Button>
+              <Button icon={<UserPlusIcon />} type="primary" htmlType="submit" loading={busy}>
                 {t('添加成员')}
               </Button>
+              </div>
             </form>
+            </dialog>
           )}
         </Card>
       )}

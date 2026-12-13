@@ -23,6 +23,7 @@ use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
 mod pro;
+mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -92,7 +93,8 @@ impl Hub {
                 "invalid MINGHUB_HOST"
             );
         }
-        if account::Entity::find_by_id("admin")
+        if account::Entity::find()
+            .filter(account::Column::Role.eq("admin"))
             .one(&db)
             .await?
             .is_none()
@@ -101,6 +103,7 @@ impl Hub {
                 anyhow::anyhow!("set MINGHUB_ADMIN_PASSWORD for first start (12–256 bytes)")
             })?;
             account::ActiveModel {
+                nickname: Set(None),
                 name: Set("admin".into()),
                 password: Set(password_hash(password).await?),
                 workspace: Set("default".into()),
@@ -316,7 +319,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         Value::Null
     };
     Ok(Json(
-        json!({"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"host":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"version":env!("CARGO_PKG_VERSION"),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"host":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -792,16 +795,13 @@ async fn change(
                 return Err(StatusCode::FORBIDDEN);
             }
             if !matches!(role.as_str(), "viewer" | "operator" | "owner")
-                || name.is_empty()
-                || name.len() > 48
-                || !name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
+                || !settings::valid_name(&name)
+                || name.eq_ignore_ascii_case("admin")
             {
                 return Err(StatusCode::BAD_REQUEST);
             }
             let space = if role == "owner" {
-                format!("ws-{name}")
+                format!("ws-{}", Uuid::new_v4().simple())
             } else {
                 workspace.clone()
             };
@@ -809,6 +809,7 @@ async fn change(
                 .await
                 .map_err(|_| StatusCode::BAD_REQUEST)?;
             account::ActiveModel {
+                nickname: Set(None),
                 name: Set(name.clone()),
                 password: Set(password),
                 workspace: Set(space),
@@ -889,6 +890,8 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/password", post(update_password))
         .route("/api/overview", get(overview))
+        .route("/api/profile", post(settings::profile))
+        .route("/api/check/{id}", post(settings::check))
         .route("/api/inspect/{id}", post(inspect))
         .route("/api/history/{id}/{target}", get(versions))
         .route("/api/access/{id}", post(access))

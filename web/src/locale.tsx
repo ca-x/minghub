@@ -1,13 +1,16 @@
 import { useState } from 'react'
 import { Button } from 'animal-island-ui'
+import { GlobeIcon, MonitorIcon, MoonIcon, SunIcon } from 'naive-icons'
 import { messages } from './messages'
 
 const english = (localStorage.getItem('language') ?? navigator.language).startsWith('en')
 export const t = (key: keyof typeof messages) => (english ? messages[key] : key)
 document.documentElement.lang = english ? 'en' : 'zh-CN'
-document.title = english ? 'MingHub · EasyTier console' : 'MingHub · EasyTier 控制台'
+export const brand = english ? 'MingHub' : '鸣枢'
+document.title = `${brand} · ${english ? 'EasyTier console' : 'EasyTier 控制台'}`
 
 const actions: Record<string, string> = {
+  更新个人资料: 'Updated profile',
   导入授权: 'Imported license',
   '授权 Pro 客户端': 'Authorized Pro client',
   '拒绝 Pro 客户端': 'Denied Pro client',
@@ -53,10 +56,17 @@ export function Preferences() {
   const [theme, setTheme] = useState(
     Math.max(0, themes.indexOf(localStorage.getItem('theme') ?? 'system')),
   )
+  const ThemeIcon = [MonitorIcon, SunIcon, MoonIcon][theme]
+  const languageLabel = english ? '切换至简体中文' : 'Switch to English'
+  const themeNames = english ? ['System', 'Light', 'Dark'] : ['跟随系统', '浅色', '深色']
+  const next = themeNames[(theme + 1) % themes.length]
+  const themeLabel = english ? `${themeNames[theme]} theme. Switch to ${next}` : `当前主题：${themeNames[theme]}，切换至${next}`
   return (
     <div className="row preferences">
       <Button
-        size="small"
+        icon={<GlobeIcon />}
+        aria-label={languageLabel}
+        title={languageLabel}
         onClick={() => {
           if (
             document.querySelector('textarea') &&
@@ -70,24 +80,18 @@ export function Preferences() {
           localStorage.setItem('language', english ? 'zh-CN' : 'en')
           location.reload()
         }}
-      >
-        {english ? '简体中文' : 'English'}
-      </Button>
+      />
       <Button
-        size="small"
+        icon={<ThemeIcon />}
+        aria-label={themeLabel}
+        title={themeLabel}
         onClick={() => {
           const next = (theme + 1) % themes.length
           setTheme(next)
           localStorage.setItem('theme', themes[next])
           applyTheme()
         }}
-      >
-        {
-          (english
-            ? ['System theme', 'Light theme', 'Dark theme']
-            : ['跟随系统', '浅色主题', '深色主题'])[theme]
-        }
-      </Button>
+      />
     </div>
   )
 }

@@ -78,7 +78,12 @@ fn verify(document: &str, host: Option<&str>, time: i64) -> Result<Plan> {
     };
     let key = parse_master_key(include_str!("../minghub.pub"))?;
     let verifier = Verifier::with_public_keys(&[key], None);
-    let mut options = VerifyOptions::new(&product, (0, 2, 0), time.try_into()?);
+    let version = (
+        env!("CARGO_PKG_VERSION_MAJOR").parse()?,
+        env!("CARGO_PKG_VERSION_MINOR").parse()?,
+        env!("CARGO_PKG_VERSION_PATCH").parse()?,
+    );
+    let mut options = VerifyOptions::new(&product, version, time.try_into()?);
     options.clock_skew_secs = 0;
     let VerifyOutcome::Active(verified) = verifier.verify(&file.license, &options)? else {
         anyhow::bail!("inactive license");

@@ -1,6 +1,6 @@
 <img src="logo.png" width="96" align="right" alt="MingHub">
 
-# MingHub
+# 鸣枢 · MingHub
 
 [English](README.en.md) · [下载 Linux 版与离线镜像](https://github.com/ca-x/minghub/releases/latest) · [懒猫微服与公网中继](https://github.com/lazycat-contrib/minghub-lzcapp) · [安全部署](SECURITY.md) · [源码构建](docs/build.md)
 
@@ -105,7 +105,13 @@ export MINGHUB_HOST=et.example.org
 |---|---|---|
 | ![](docs/screenshots/diagnostics.png) | ![](docs/screenshots/relay.png) | ![](docs/screenshots/english.png) |
 
+在「中继自检」选择内置中继，点「开始检查」。页面显示域名解析到的 IPv4、本机 TCP 和 UDP 监听状态、配置服务与中继的 TCP 回连结果，以及 EasyTier UDP 握手结果。检查由服务器发起。路由器不支持 NAT 回环时，回连失败并不代表外网不通。请再用手机热点接入，核对设备心跳和中继连接。
+
+![中继自检](docs/screenshots/check.png)
+
 ## 成员、审计与备份
+
+点击右上角的账号进入「个人设置」，可设置昵称、修改登录账号或密码。昵称留空时显示账号。修改登录账号后，所有会话退出，请使用新账号登录。
 
 在「工作区成员」添加只读或运维成员。只读成员可查看状态，运维成员可审批设备、获取接入密钥和下发策略。管理员还可以创建独立工作区。改密会注销该账号的全部会话。审计页展示最近 100 条操作。
 
@@ -113,13 +119,13 @@ export MINGHUB_HOST=et.example.org
 
 免费版可批准 50 台设备，专业版 200 台，旗舰版不限。所有工作区共用额度，同一机器 ID 加入多个网络只计一次。待审批和已撤销的设备不占额度。
 
-管理员在「工作区成员 → 实例授权」导入 `.vk` 文件即可离线激活。绑定主机的授权要求 `MINGHUB_HOST` 与签发时的域名或 IPv4 一致。永久授权无需续期；限时授权到期后恢复免费额度，超额设备暂停，配置保留。续期后可重新批准这些设备。
+管理员在「关于」查看版本、已批准设备数和授权期限，点「升级授权」选择并导入 `.vk` 文件即可离线激活。绑定主机的授权要求 `MINGHUB_HOST` 与签发时的域名或 IPv4 一致。永久授权无需续期；限时授权到期后恢复免费额度，超额设备暂停，配置保留。续期后可重新批准这些设备。
 
 ![实例授权](docs/screenshots/license.png)
 
-| [工作区成员](docs/screenshots/members.png) | [审计日志](docs/screenshots/audit.png) |
-|---|---|
-| ![](docs/screenshots/members.png) | ![](docs/screenshots/audit.png) |
+| [个人设置](docs/screenshots/profile.png) | [工作区成员](docs/screenshots/members.png) | [审计日志](docs/screenshots/audit.png) |
+|---|---|---|
+| ![](docs/screenshots/profile.png) | ![](docs/screenshots/members.png) | ![](docs/screenshots/audit.png) |
 
 升级前停止服务，备份容器的 `/data` 卷或程序工作目录中的 `minghub.db` 及其日志。备份包含密钥，请加密保存。升级时保留数据卷，不要执行 `docker compose down -v`。恢复时一起还原程序版本和数据库。首次密码只在建库时使用，修改环境变量不会重置已有密码。
 

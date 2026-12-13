@@ -2,6 +2,54 @@ use super::*;
 use crate::wire::HeartbeatRequest;
 
 #[tokio::test]
+async fn rename_preserves_admin_and_invalidates_sessions() -> Result<()> {
+    let db = store::open("sqlite::memory:").await?;
+    account::ActiveModel {
+        name: Set("admin".into()),
+        nickname: Set(None),
+        role: Set("admin".into()),
+        workspace: Set("test".into()),
+        password: Set("fixture".into()),
+    }
+    .insert(&db)
+    .await?;
+    let hub = Hub::new(db.clone(), None, 22020, 11010).await?;
+    hub.sessions.lock().await.insert(
+        "session".into(),
+        Session {
+            name: "admin".into(),
+            hash: "fixture".into(),
+            expires: now() + 60,
+        },
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer session".parse()?);
+    for name in ["admin", "new-admin"] {
+        let Json(result) = settings::profile(
+            State(hub.clone()),
+            headers.clone(),
+            Json(settings::Profile {
+                name: name.into(),
+                nickname: "小岛".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["renamed"], name != "admin");
+    }
+    assert_eq!(
+        hub.user(&headers).await.unwrap_err(),
+        StatusCode::UNAUTHORIZED
+    );
+    let _restarted = Hub::new(db.clone(), None, 22020, 11010).await?;
+    let accounts = account::Entity::find().all(&db).await?;
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].name, "new-admin");
+    assert_eq!(accounts[0].nickname.as_deref(), Some("小岛"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
     let db = store::open("sqlite::memory:").await?;
     for (name, role, workspace) in [
@@ -10,6 +58,7 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         ("other", "owner", "office"),
     ] {
         account::ActiveModel {
+            nickname: Set(None),
             name: Set(name.into()),
             role: Set(role.into()),
             workspace: Set(workspace.into()),
@@ -193,6 +242,12 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         .unwrap();
     assert!(store::heartbeat(&db, &heartbeat).await.is_err());
     headers.insert("authorization", "Bearer guest".parse()?);
+    assert_eq!(
+        settings::check(state.clone(), headers.clone(), Path(id))
+            .await
+            .unwrap_err(),
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         versions(state.clone(), headers.clone(), path())
             .await

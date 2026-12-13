@@ -11,6 +11,7 @@ mod tests {
     async fn device_grants_rotate_and_memberships_are_scoped() -> Result<()> {
         let db = store::open("sqlite::memory:").await?;
         account::ActiveModel {
+            nickname: Set(None),
             name: Set("admin".into()),
             role: Set("admin".into()),
             workspace: Set("home".into()),

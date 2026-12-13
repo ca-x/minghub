@@ -105,7 +105,13 @@ Choose an online device and select **View traffic**. Samples arrive every four s
 |---|---|---|
 | ![](docs/screenshots/diagnostics.png) | ![](docs/screenshots/relay.png) | ![](docs/screenshots/overview.png) |
 
+Open **Relay checks** and select **Run checks** for a built-in relay. Check the resolved IPv4 address, local TCP and UDP listeners, TCP connections to the configuration service and relay, and the EasyTier UDP handshake. The tests run on the server. A router without NAT loopback may fail the tests even if port forwarding works. Verify a device heartbeat and relay connection from another network, such as a mobile hotspot.
+
+![Relay checks](docs/screenshots/check-en.png)
+
 ## Members and backups
+
+Select your username in the header to edit your display name, username or password. Leave the display name blank to show your username. Changing the username ends all sessions. Sign in again with the new username.
 
 Viewers can inspect device status. Operators can approve devices, retrieve enrollment keys and edit policies. Administrators can create isolated workspaces. Changing a password ends every session for that account. The audit view lists the latest 100 actions.
 
@@ -113,18 +119,18 @@ Viewers can inspect device status. Operators can approve devices, retrieve enrol
 
 Free allows 50 approved devices, Professional allows 200, and Ultimate has no device limit. All workspaces share the quota. A machine ID counts once across networks. Pending and revoked devices do not count.
 
-An administrator can import a `.vk` file under **Workspace members → Instance license** for offline activation. For a host-bound license, set `MINGHUB_HOST` to the domain or IPv4 address used at issuance. Perpetual licenses need no renewal. When a timed license expires, the free limit applies. Devices over the limit pause without losing their configuration. Approve them again after renewal.
+Open **About** to check the version. Administrators can review device usage and expiry there and select **Upgrade license** to import a `.vk` file offline. For a host-bound license, set `MINGHUB_HOST` to the domain or IPv4 address used at issuance. Perpetual licenses need no renewal. When a timed license expires, the free limit applies. Devices over the limit pause without losing their configuration. Approve them again after renewal.
 
-![Instance license](docs/screenshots/license.png)
+![Instance license](docs/screenshots/license-en.png)
 
-| [Members](docs/screenshots/members.png) | [Audit log](docs/screenshots/audit.png) |
+| [Members](docs/screenshots/members-en.png) | [Audit log](docs/screenshots/audit.png) |
 |---|---|
-| ![](docs/screenshots/members.png) | ![](docs/screenshots/audit.png) |
+| ![](docs/screenshots/members-en.png) | ![](docs/screenshots/audit.png) |
 
 Stop the service before upgrading. Back up `/data` or the standalone `minghub.db` file and its journals. Encrypt backups because they contain keys. Keep the data volume and avoid `docker compose down -v`. Restore the matching program and database together. Changing the initial password variable does not reset an existing account.
 
 <details><summary>Mobile screenshots</summary>
 
-<img src="docs/screenshots/mobile-topology.png" width="31%" alt="Topology"> <img src="docs/screenshots/mobile-relay.png" width="31%" alt="Relays"> <img src="docs/screenshots/mobile-members.png" width="31%" alt="Members">
+<img src="docs/screenshots/mobile-topology.png" width="31%" alt="Topology"> <img src="docs/screenshots/mobile-relay.png" width="31%" alt="Relays"> <img src="docs/screenshots/mobile-members-en.png" width="31%" alt="Members">
 
 </details>

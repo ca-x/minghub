@@ -17,6 +17,7 @@ pub mod account {
     pub struct Model {
         #[sea_orm(primary_key, auto_increment = false)]
         pub name: String,
+        pub nickname: Option<String>,
         #[serde(skip)]
         pub password: String,
         pub workspace: String,
@@ -210,6 +211,17 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         schema.create_table_from_entity(membership::Entity),
     ] {
         tx.execute(table.if_not_exists()).await?;
+    }
+    if tx
+        .query_one_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            "SELECT name FROM pragma_table_info('accounts') WHERE name='nickname'",
+        ))
+        .await?
+        .is_none()
+    {
+        tx.execute_unprepared("ALTER TABLE accounts ADD COLUMN nickname TEXT")
+            .await?;
     }
     tx.execute_unprepared(
         "CREATE UNIQUE INDEX IF NOT EXISTS device_machine ON devices(network,machine)",
