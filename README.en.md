@@ -107,6 +107,8 @@ Choose an online device and select **View traffic**. Samples arrive every four s
 
 Open **Relay checks** and select **Run checks** for a built-in relay. Check the resolved IPv4 address, local TCP and UDP listeners, TCP connections to the configuration service and relay, and the EasyTier UDP handshake. The tests run on the server. A router without NAT loopback may fail the tests even if port forwarding works. Verify a device heartbeat and relay connection from another network, such as a mobile hotspot.
 
+Administrators can set a domain or IPv4 address in **Relay checks**. It defaults to `MINGHUB_HOST`. Saving updates built-in relays across all workspaces and newly copied configuration URLs without changing ports. Manually update clients using the old URL. Select **Restore installation default** to follow the deployment setting again. External relays and license bindings are unaffected.
+
 ![Relay checks](docs/screenshots/check-en.png)
 
 ## Members and backups

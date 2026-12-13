@@ -51,6 +51,7 @@ type Overview = {
     { count: number; connections: { peer: number; rx: number; tx: number; latency: number }[] }
   >
   host: string | null
+  defaultHost: string | null
   port: number
   now: number
 }
@@ -501,6 +502,8 @@ function App() {
       throw Error(t('当前密码不正确，或新密码与原密码相同'))
     if (path === 'profile' && response.status === 409) throw Error(t('账号已被使用，请换一个'))
     if (path === 'profile' && response.status === 400) throw Error(t('账号限 1 至 48 个英文字母、数字、点、短横线或下划线。'))
+    if (response.status === 400 && body && 'action' in body && body.action === 'relay_host')
+      throw Error(t('请输入有效的域名或 IPv4 地址，不含协议、端口或路径。'))
     if (!response.ok)
       throw Error(
         (
@@ -629,6 +632,14 @@ function App() {
   const editable = data.user.role !== 'viewer'
   const canInvite = ['admin', 'owner'].includes(data.user.role)
   const endpoint = `tcp://${data.host || location.hostname}:${data.port}/${key}`
+  function saveRelayHost(host: string) {
+    if (data?.host && host !== data.host && !confirm(t('将更新所有工作区的内置中继地址。使用旧配置地址的客户端需要手动更换地址。继续吗？'))) return
+    run(async () => {
+      await request('change', { action: 'relay_host', host })
+      setData(await request('overview'))
+      notify(t('中继地址已保存'))
+    })
+  }
   function copy(value: string) {
     run(async () => {
       if (!navigator.clipboard) throw Error(t('当前页面不是安全上下文，请手动选择地址复制'))
@@ -1128,12 +1139,36 @@ function App() {
       {page === pages[4] && (
         <Card>
           <h2>{t('中继自检')}</h2>
-          {!data.host || !data.networks.some(item => item.embedded) ? (
-            <p>{t('先设置 MINGHUB_HOST，再创建使用内置中继的网络。')}</p>
+          {data.user.role === 'admin' ? (
+            <form className="relay-address" key={data.host} onSubmit={event => saveRelayHost(String(form(event).host).trim())}>
+              <label htmlFor="relay-host">{t('中继域名或 IPv4 地址')}</label>
+              <Input id="relay-host" name="host" required maxLength={253} defaultValue={data.host ?? ''}
+                placeholder="relay.example.org" aria-describedby="relay-help" autoCapitalize="none" spellCheck={false} />
+              <small id="relay-help">{t('只填域名或 IPv4，不含协议、端口或路径。所有工作区的内置中继和客户端配置地址共用此设置。')}</small>
+              <div className="row">
+                <Button type="primary" htmlType="submit" icon={<SaveIcon />} loading={busy}>{t('保存地址')}</Button>
+                {data.defaultHost && data.defaultHost !== data.host && (
+                  <Button htmlType="button" disabled={busy} icon={<RefreshIcon />} onClick={() => saveRelayHost(data.defaultHost!)}>
+                    {t('恢复安装默认值')}
+                  </Button>
+                )}
+                {data.defaultHost && <small>{t('安装默认值：')}{data.defaultHost}</small>}
+              </div>
+            </form>
+          ) : data.host ? <p>{t('中继域名或 IPv4 地址')} · {data.host}</p> : <p>{t('请让管理员设置中继地址。')}</p>}
+          {!data.host ? null : !data.networks.some(item => item.embedded) ? (
+            <div className="row">
+              <p>{t('当前工作区还没有内置中继。创建网络后即可检查监听端口和连接。')}</p>
+              {editable && <Button icon={<PlusIcon />} onClick={() => {
+                setCreate(true)
+                setExternal(false)
+                navigate(pages[0])
+              }}>{t('新建网络')}</Button>}
+            </div>
           ) : !editable ? <p>{t('请让管理员或运维成员运行检查。')}</p> : <>
             <p>{t('检查从服务器发起。回连成功不代表公网可达；路由器不支持 NAT 回环时，回连也可能失败。')}</p>
             {data.networks.filter(item => item.embedded).map(item => (
-              <RelayCheck key={item.id} name={item.name} peer={item.peer} host={data.host!}
+              <RelayCheck key={`${item.id}:${data.host}`} name={item.name} peer={item.peer} host={data.host!}
                 control={data.port} check={() => request(`check/${item.id}`, {})} />
             ))}
             <h3>{t('外网验证')}</h3>

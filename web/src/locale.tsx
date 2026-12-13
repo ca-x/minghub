@@ -10,6 +10,7 @@ export const brand = english ? 'MingHub' : '鸣枢'
 document.title = `${brand} · ${english ? 'EasyTier console' : 'EasyTier 控制台'}`
 
 const actions: Record<string, string> = {
+  更新中继地址: 'Updated relay address',
   更新个人资料: 'Updated profile',
   导入授权: 'Imported license',
   '授权 Pro 客户端': 'Authorized Pro client',

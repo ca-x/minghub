@@ -379,8 +379,8 @@ async fn me(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
 
 async fn release(State(hub): State<Shared>) -> Reply {
     let endpoint = hub
-        .host
-        .as_ref()
+        .relay_host(&hub.db)
+        .await?
         .map(|host| format!("tcp://{host}:{}", hub.config_port));
     Ok(Json(
         json!({"stable":{"version":"v2.7.1"},"web_config_server_url":endpoint}),

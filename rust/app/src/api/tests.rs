@@ -2,6 +2,83 @@ use super::*;
 use crate::wire::HeartbeatRequest;
 
 #[tokio::test]
+async fn relay_host_defaults_permissions_and_persistence() -> Result<()> {
+    let db = store::open("sqlite::memory:").await?;
+    for role in ["admin", "operator", "owner"] {
+        account::ActiveModel {
+            name: Set(role.into()),
+            password: Set("fixture".into()),
+            role: Set(role.into()),
+            workspace: Set("home".into()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await?;
+    }
+    let default = Some("relay.example.org".to_owned());
+    let hub = Hub::new(db.clone(), default.clone(), 22020, 11010).await?;
+    let mut headers = HeaderMap::new();
+    let update = |host: &str| Json(Change::RelayHost { host: host.into() });
+    for role in ["operator", "owner", "admin"] {
+        hub.sessions.lock().await.insert(
+            role.into(),
+            Session {
+                name: role.into(),
+                hash: "fixture".into(),
+                expires: now() + 60,
+            },
+        );
+        headers.insert("authorization", format!("Bearer {role}").parse()?);
+        if role != "admin" {
+            assert_eq!(
+                change(
+                    State(hub.clone()),
+                    headers.clone(),
+                    update("other.example.org")
+                )
+                .await
+                .unwrap_err(),
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+    let Json(data) = overview(State(hub.clone()), headers.clone()).await.unwrap();
+    assert_eq!(data["host"], "relay.example.org");
+    for invalid in [
+        "",
+        "https://foo.com",
+        "example.org:80",
+        "a..b",
+        "999.2.3.4",
+        "0.0.0.0",
+    ] {
+        assert_eq!(
+            change(State(hub.clone()), headers.clone(), update(invalid))
+                .await
+                .unwrap_err(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let _ = change(
+        State(hub.clone()),
+        headers.clone(),
+        update(" NEW.example.org "),
+    )
+    .await
+    .unwrap();
+    let restarted = Hub::new(db.clone(), default.clone(), 22020, 11010).await?;
+    assert_eq!(
+        restarted.relay_host(&db).await.unwrap().as_deref(),
+        Some("new.example.org")
+    );
+    let _ = change(State(hub), headers, update("relay.example.org"))
+        .await
+        .unwrap();
+    assert_eq!(restarted.relay_host(&db).await.unwrap(), default);
+    Ok(())
+}
+
+#[tokio::test]
 async fn rename_preserves_admin_and_invalidates_sessions() -> Result<()> {
     let db = store::open("sqlite::memory:").await?;
     account::ActiveModel {

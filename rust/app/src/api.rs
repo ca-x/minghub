@@ -319,7 +319,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         Value::Null
     };
     Ok(Json(
-        json!({"version":env!("CARGO_PKG_VERSION"),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"host":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"version":env!("CARGO_PKG_VERSION"),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -392,6 +392,9 @@ async fn access(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<i3
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Change {
+    RelayHost {
+        host: String,
+    },
     License {
         document: String,
     },
@@ -454,6 +457,12 @@ async fn change(
     let mut created = None;
     let mut retired = None;
     let event = match change {
+        Change::RelayHost { host } => {
+            if actor.role != "admin" {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            settings::set_relay_host(&tx, host, hub.host.as_deref()).await?
+        }
         Change::License { document } => {
             if actor.role != "admin" {
                 return Err(StatusCode::FORBIDDEN);
@@ -486,7 +495,7 @@ async fn change(
                 .ok_or(StatusCode::CONFLICT)?;
             let embedded = peer.is_empty();
             let peer = if embedded {
-                let host = hub.host.as_ref().ok_or(StatusCode::BAD_REQUEST)?;
+                let host = hub.relay_host(&tx).await?.ok_or(StatusCode::BAD_REQUEST)?;
                 let used = existing
                     .iter()
                     .filter(|net| net.embedded)

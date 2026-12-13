@@ -28,6 +28,21 @@ pub mod account {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod relay_address {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, DeriveEntityModel, Debug, PartialEq)]
+    #[sea_orm(table_name = "relay_address")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i32,
+        pub host: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod network {
     use sea_orm::entity::prelude::*;
 
@@ -200,6 +215,7 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
     let tx = db.begin().await?;
     for mut table in [
         schema.create_table_from_entity(network::Entity),
+        schema.create_table_from_entity(relay_address::Entity),
         schema.create_table_from_entity(account::Entity),
         schema.create_table_from_entity(device::Entity),
         schema.create_table_from_entity(audit::Entity),

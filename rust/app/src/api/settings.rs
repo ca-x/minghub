@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::enrollment;
+use crate::store::{enrollment, relay_address};
 use easytier::proto::rpc::standalone::runtime_udp_tunnel_dialer;
 use easytier_core::connectivity::protocol::raw::TunnelDialer;
 use sea_orm::sea_query::Expr;
@@ -11,6 +11,79 @@ pub(super) fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
+}
+
+fn valid_host(host: &str) -> bool {
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast();
+    }
+    host.len() <= 253
+        && host
+            .rsplit('.')
+            .next()
+            .is_some_and(|label| label.bytes().any(|byte| byte.is_ascii_alphabetic()))
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+        && matches!(url::Host::parse(host), Ok(url::Host::Domain(_)))
+}
+
+impl Hub {
+    pub(super) async fn relay_host(
+        &self,
+        db: &impl sea_orm::ConnectionTrait,
+    ) -> Result<Option<String>, StatusCode> {
+        let saved = relay_address::Entity::find_by_id(1)
+            .one(db)
+            .await
+            .map_err(internal)?;
+        Ok(saved.map(|row| row.host).or_else(|| self.host.clone()))
+    }
+}
+
+pub(super) async fn set_relay_host(
+    tx: &sea_orm::DatabaseTransaction,
+    input: String,
+    default: Option<&str>,
+) -> Result<String, StatusCode> {
+    let host = input.trim().to_ascii_lowercase();
+    if !valid_host(&host) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    relay_address::Entity::delete_by_id(1)
+        .exec(tx)
+        .await
+        .map_err(internal)?;
+    if !default.is_some_and(|name| name.eq_ignore_ascii_case(&host)) {
+        relay_address::ActiveModel {
+            id: Set(1),
+            host: Set(host.clone()),
+        }
+        .insert(tx)
+        .await
+        .map_err(internal)?;
+    }
+    for net in network::Entity::find()
+        .filter(network::Column::Embedded.eq(true))
+        .all(tx)
+        .await
+        .map_err(internal)?
+    {
+        let peer = format!("tcp://{host}:{}", port(&net.peer).map_err(internal)?);
+        if net.peer != peer {
+            let revision = net.revision;
+            let mut row = net.into_active_model();
+            row.peer = Set(peer);
+            row.revision = Set(revision + 1);
+            row.update(tx).await.map_err(internal)?;
+        }
+    }
+    Ok(format!("更新中继地址：{host}"))
 }
 
 #[derive(Deserialize)]
@@ -98,7 +171,10 @@ pub(super) async fn check(
         .await
         .map_err(internal)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let host = hub.host.as_deref().ok_or(StatusCode::BAD_REQUEST)?;
+    let host = hub
+        .relay_host(&hub.db)
+        .await?
+        .ok_or(StatusCode::BAD_REQUEST)?;
     let port = port(&net.peer).map_err(internal)?;
     let relays = hub.relays.lock().await;
     let listeners = relays
@@ -111,7 +187,7 @@ pub(super) async fn check(
             .iter()
             .any(|url| url.scheme() == scheme && url.port() == Some(port))
     };
-    let ip = timeout(DEADLINE, tokio::net::lookup_host((host, port)))
+    let ip = timeout(DEADLINE, tokio::net::lookup_host((host.as_str(), port)))
         .await
         .ok()
         .and_then(Result::ok)

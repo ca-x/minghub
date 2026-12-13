@@ -170,6 +170,11 @@ form {
   max-width: 620px;
   margin: auto;
 }
+.relay-address {
+  margin: 16px 0 24px;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
 label {
   width: 100%;
   font-weight: 700;
