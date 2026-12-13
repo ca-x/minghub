@@ -6,6 +6,13 @@
 
 **这是独立实现，不是 Go 版数据库的原地升级程序。** 请新建数据目录，勿指向旧数据库。已验证的基线是 `upstream.rev` 对应的 EasyTier 2.7.1 源码；仅接受支持官方加密配置隧道的客户端。具体迁移范围见 [PORTING.md](PORTING.md)。
 
+## 设备运维
+
+- 按主机名、虚拟 IP、系统、版本或机器 ID 搜索，按在线、离线、待审批、已撤销和启动失败等状态过滤。在线指最近 20 秒收到心跳，不代表业务可达。
+- 需要固定地址时，在批准前展开「分配固定 IP」，选择本网络 `.2`–`.254` 的空闲地址。已批准的设备先撤销并确认实例停止，再改地址、重新批准。离线设备仍可能持有旧配置，不要提前复用地址。
+- 已批准的在线设备点击「连接诊断」，通过官方 `CollectNetworkInfo` 获取该实例的 NAT、活动隧道、流量、延迟、丢包和路由下一跳。每类最多显示 512 条，手动刷新。最近下发版本表示客户端接受了启动请求，不等同于配置逐项回读。
+- 「网络策略」与「设备覆盖」各自保留最近 10 次被替换的策略。点击「历史版本 → 载入草稿」，检查 JSON 后保存为新版本。只回滚当前层的策略，不改设备审批、密钥或地址；只读成员无权读取历史。
+
 ## 选择部署方式
 
 | 需求 | 启动方式 | 需要从客户端可达的端口 |
@@ -18,7 +25,7 @@
 
 ### Docker Compose
 
-在仓库根目录或解压后的发布目录执行。需要 Docker Compose v2。`latest` 由正式版本标签发布；首次发行前或自行编译时使用下方的本地镜像方式。
+在仓库根目录或解压后的发布目录执行。需要 Docker Compose v2。`latest` 由正式版本标签发布。如果 GHCR 要求登录或网络受限，从 [Release](https://github.com/ca-x/minghub/releases/latest) 下载对应架构的 `minghub-image-amd64.tar.gz` 或 `minghub-image-arm64.tar.gz`，核对 `SHA256SUMS` 后执行 `docker load -i minghub-image-amd64.tar.gz`（ARM 主机替换文件名），并在 `.env` 中设置 `MINGHUB_IMAGE=minghub:local`。Compose 示例包含在 `minghub-linux-*.tar.gz` 中。
 
 ```sh
 umask 077

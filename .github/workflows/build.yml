@@ -63,6 +63,29 @@ jobs:
         with:
           name: minghub-linux-${{ matrix.arch }}
           path: out/${{ matrix.arch }}/minghub
+      - name: Verify runtime image and persistent volume
+        run: |
+          mkdir -p dist/${{ matrix.arch }}
+          cp target/release/minghub dist/${{ matrix.arch }}/
+          sed -n '/^FROM debian:/,$p' Dockerfile > Dockerfile.runtime
+          docker buildx build --load --build-context binaries=./dist -f Dockerfile.runtime -t minghub:local .
+          MINGHUB_ADMIN_PASSWORD=$(openssl rand -hex 24)
+          export MINGHUB_IMAGE=minghub:local MINGHUB_ADMIN_PASSWORD MINGHUB_HOST=relay.example.org
+          export COMPOSE_FILE=compose.yaml:compose.relay.yaml
+          trap 'docker compose logs; docker compose down -v' EXIT
+          docker compose up -d
+          curl -fsS --retry 12 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/healthz
+          docker compose exec -T minghub test -s /data/minghub.db
+          docker compose restart
+          curl -fsS --retry 12 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/healthz
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: docker save minghub:local | gzip -1 > minghub-image-${{ matrix.arch }}.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: image-${{ matrix.arch }}
+          path: minghub-image-${{ matrix.arch }}.tar.gz
+          compression-level: 0
 
   publish:
     if: github.event_name == 'push'
@@ -81,7 +104,8 @@ jobs:
             install -Dm755 "artifacts/minghub-linux-$arch/minghub" "dist/$arch/minghub"
             tar czf "minghub-linux-$arch.tar.gz" LICENSE README.md PORTING.md logo.png compose.yaml compose.relay.yaml .env.example -C "dist/$arch" minghub
           done
-          sha256sum minghub-linux-*.tar.gz > SHA256SUMS
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then cp artifacts/image-*/*.tar.gz .; fi
+          sha256sum minghub-*.tar.gz > SHA256SUMS
           sed -n '/^FROM debian:/,$p' Dockerfile > Dockerfile.runtime
       - uses: docker/setup-buildx-action@v3
       - uses: docker/setup-qemu-action@v3
@@ -111,4 +135,4 @@ jobs:
       - if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes minghub-linux-*.tar.gz SHA256SUMS
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes minghub-*.tar.gz SHA256SUMS

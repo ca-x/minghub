@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     relay,
-    store::{self, account, audit, device, network, now, policy},
+    store::{self, account, audit, device, history, network, now, policy},
 };
 use anyhow::{Result, ensure};
 use axum::{
@@ -26,6 +26,7 @@ use uuid::Uuid;
 mod tests;
 
 pub struct Hub {
+    pub clients: crate::control::Clients,
     pub db: DatabaseConnection,
     pub host: Option<String>,
     pub config_port: u16,
@@ -115,6 +116,7 @@ impl Hub {
             relays.insert(net.id, relay::start(&net, port(&net.peer)?).await?);
         }
         Ok(Arc::new(Self {
+            clients: Default::default(),
             db,
             host,
             config_port,
@@ -307,6 +309,55 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
     ))
 }
 
+async fn versions(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path((id, target)): Path<(i32, String)>,
+) -> Reply {
+    let actor = hub.user(&headers).await?;
+    if actor.role == "viewer" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    network::Entity::find_by_id(id)
+        .filter(network::Column::Workspace.eq(&actor.workspace))
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let rows = history::Entity::find()
+        .filter(history::Column::Network.eq(id))
+        .filter(history::Column::Target.eq(target))
+        .order_by_desc(history::Column::Id)
+        .limit(10)
+        .all(&hub.db)
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!(rows)))
+}
+
+async fn inspect(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    let actor = hub.user(&headers).await?;
+    let node = device::Entity::find_by_id(id.clone())
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let net = network::Entity::find_by_id(node.network)
+        .filter(network::Column::Workspace.eq(&actor.workspace))
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if node.status != "approved" || now() - node.seen >= 20 {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    hub.clients
+        .inspect(&id, &net.token)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
 async fn access(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<i32>) -> Reply {
     let actor = hub.user(&headers).await?;
     if actor.role == "viewer" {
@@ -335,6 +386,11 @@ enum Change {
     },
     Approve {
         id: String,
+    },
+    Assign {
+        id: String,
+        ip: std::net::Ipv4Addr,
+        revision: i32,
     },
     Revoke {
         id: String,
@@ -477,12 +533,56 @@ async fn change(
                 .exec(&tx)
                 .await
                 .map_err(internal)?;
+            history::Entity::delete_many()
+                .filter(history::Column::Network.eq(id))
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
             network::Entity::delete_by_id(id)
                 .exec(&tx)
                 .await
                 .map_err(internal)?;
             retired = Some(id);
             format!("删除网络：{}", net.name)
+        }
+        Change::Assign { id, ip, revision } => {
+            let node = device::Entity::find_by_id(id.clone())
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            let net = network::Entity::find_by_id(node.network)
+                .filter(network::Column::Workspace.eq(workspace))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            if !(2..=254).contains(&ip.octets()[3])
+                || !ip.to_string().starts_with(&format!("{}.", net.subnet))
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            if node.running
+                || node.status == "approved"
+                || net.revision != revision
+                || device::Entity::find()
+                    .filter(device::Column::Network.eq(net.id))
+                    .filter(device::Column::Ip.eq(ip.to_string()))
+                    .one(&tx)
+                    .await
+                    .map_err(internal)?
+                    .is_some()
+            {
+                return Err(StatusCode::CONFLICT);
+            }
+            let event = format!("分配地址：{id} · {} → {ip}", node.ip);
+            let mut row = node.into_active_model();
+            row.ip = Set(ip.to_string());
+            row.update(&tx).await.map_err(internal)?;
+            let mut network = net.into_active_model();
+            network.revision = Set(revision + 1);
+            network.update(&tx).await.map_err(internal)?;
+            event
         }
         Change::Approve { ref id } | Change::Revoke { ref id } => {
             let node = device::Entity::find_by_id(id.clone())
@@ -535,6 +635,36 @@ async fn change(
                 None => id.to_string(),
             };
             crate::policy::validate(&fields).map_err(|_| StatusCode::BAD_REQUEST)?;
+            let previous = policy::Entity::find_by_id(target.clone())
+                .one(&tx)
+                .await
+                .map_err(internal)?;
+            history::ActiveModel {
+                network: Set(id),
+                target: Set(target.clone()),
+                revision: Set(revision),
+                body: Set(previous.map_or_else(|| "{}".into(), |row| row.body)),
+                replaced_by: Set(actor.name.clone()),
+                time: Set(now()),
+                ..Default::default()
+            }
+            .insert(&tx)
+            .await
+            .map_err(internal)?;
+            let obsolete = history::Entity::find()
+                .filter(history::Column::Target.eq(&target))
+                .order_by_desc(history::Column::Id)
+                .offset(10)
+                .limit(1)
+                .one(&tx)
+                .await
+                .map_err(internal)?;
+            if let Some(old) = obsolete {
+                history::Entity::delete_by_id(old.id)
+                    .exec(&tx)
+                    .await
+                    .map_err(internal)?;
+            }
             policy::Entity::delete_by_id(target.clone())
                 .exec(&tx)
                 .await
@@ -682,6 +812,8 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/password", post(update_password))
         .route("/api/overview", get(overview))
+        .route("/api/inspect/{id}", post(inspect))
+        .route("/api/history/{id}/{target}", get(versions))
         .route("/api/access/{id}", post(access))
         .route("/api/change", post(change))
         .fallback(get(asset))

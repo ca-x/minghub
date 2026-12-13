@@ -37,7 +37,7 @@ async fn main() -> anyhow::Result<()> {
         http.local_addr()?
     );
     let result = tokio::select! {
-        result = control::serve(listener, db) => result,
+        result = control::serve(listener, db, hub.clients.clone()) => result,
         result = axum::serve(http, api::router(hub.clone())) => result.map_err(Into::into),
         _ = shutdown() => Ok(()),
     };

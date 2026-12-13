@@ -1,4 +1,9 @@
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use crate::{store, wire};
 use anyhow::{Result, ensure};
@@ -15,6 +20,7 @@ use easytier_core::{
 };
 use prost::Message;
 use sea_orm::{DatabaseConnection, EntityTrait};
+use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::JoinSet};
 use uuid::Uuid;
 
@@ -22,13 +28,75 @@ use uuid::Uuid;
 struct Session {
     db: DatabaseConnection,
     secure: bool,
-    remote: std::sync::Arc<Mutex<Remote>>,
+    remote: Arc<Mutex<Remote>>,
+    clients: Clients,
+}
+
+type Registry = HashMap<String, Weak<Mutex<Remote>>>;
+
+#[derive(Clone, Default)]
+pub struct Clients(Arc<Mutex<Registry>>);
+
+impl Clients {
+    pub async fn inspect(&self, id: &str, token: &str) -> Result<Value> {
+        let session = self
+            .0
+            .lock()
+            .await
+            .get(id)
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| anyhow::anyhow!("offline"))?;
+        let remote = session.try_lock()?;
+        ensure!(remote.token == token, "stale session");
+        let response = tokio::time::timeout(
+            Duration::from_secs(3),
+            remote.client.collect_network_info(
+                BaseController::default(),
+                manage::CollectNetworkInfoRequest {
+                    inst_ids: vec![Uuid::parse_str(id)?.into()],
+                },
+            ),
+        )
+        .await??;
+        let info = response
+            .info
+            .and_then(|mut data| data.map.remove(id))
+            .ok_or_else(|| anyhow::anyhow!("instance unavailable"))?;
+        let node = info.my_node_info.unwrap_or_default();
+        let stun = node.stun_info.unwrap_or_default();
+        let routes: Vec<_> = info
+            .routes
+            .iter()
+            .take(512)
+            .map(|route| {
+                json!({
+                    "peer": route.peer_id, "via": route.next_hop_peer_id,
+                    "host": route.hostname, "ip": route.ipv4_addr.as_ref().filter(|addr| addr.network_length <= 32).map(ToString::to_string),
+                    "subnets": route.proxy_cidrs, "cost": route.cost
+                })
+            })
+            .collect();
+        let links: Vec<_> = info.peers.iter().flat_map(|peer| &peer.conns)
+            .filter(|conn| !conn.is_closed).take(512).map(|conn| json!({
+                "peer": conn.peer_id, "protocol": conn.tunnel.as_ref().map(|tunnel| &tunnel.tunnel_type),
+                "latency": conn.stats.as_ref().map(|stats| stats.latency_us),
+                "rx": conn.stats.as_ref().map(|stats| stats.rx_bytes),
+                "tx": conn.stats.as_ref().map(|stats| stats.tx_bytes),
+                "loss": conn.loss_rate
+            })).collect();
+        Ok(
+            json!({"time":store::now(), "peer":node.peer_id, "running":info.running,
+            "udp":stun.udp_nat_type().as_str_name(), "tcp":stun.tcp_nat_type().as_str_name(),
+            "routes":routes, "links":links, "revision":remote.applied}),
+        )
+    }
 }
 
 struct Remote {
     client: Box<dyn WebClientService<Controller = BaseController> + Send>,
     device: Option<String>,
     applied: Option<i32>,
+    token: String,
 }
 
 impl Remote {
@@ -113,10 +181,15 @@ impl WebServerService for Session {
         let (network, device) = store::heartbeat(&self.db, &request)
             .await
             .map_err(|_| error::Error::Shutdown)?;
+        let id = device.id.clone();
+        remote.token.clone_from(&network.token);
         remote
             .reconcile(&self.db, network, device)
             .await
             .map_err(|_| error::Error::Shutdown)?;
+        let mut clients = self.clients.0.lock().await;
+        clients.retain(|_, client| client.strong_count() > 0);
+        clients.insert(id, Arc::downgrade(&self.remote));
         Ok(web::HeartbeatResponse {
             heartbeat_interval_ms: Some(5000),
             heartbeat_timeout_ms: Some(10000),
@@ -124,7 +197,7 @@ impl WebServerService for Session {
     }
 }
 
-async fn session(db: DatabaseConnection, tunnel: Box<dyn Tunnel>) -> Result<()> {
+async fn session(db: DatabaseConnection, tunnel: Box<dyn Tunnel>, clients: Clients) -> Result<()> {
     let (tunnel, secure) = web_security::accept_or_upgrade_server_tunnel(tunnel).await?;
     let rpc = BidirectRpcManager::new().set_rx_timeout(Some(Duration::from_secs(45)));
     let client = rpc
@@ -134,12 +207,14 @@ async fn session(db: DatabaseConnection, tunnel: Box<dyn Tunnel>) -> Result<()> 
         client,
         device: None,
         applied: None,
+        token: String::new(),
     });
     rpc.rpc_server().registry().register(
         WebServerServiceServer::new(Session {
             db,
             secure,
             remote: remote.into(),
+            clients,
         }),
         "",
     );
@@ -158,7 +233,11 @@ pub async fn listen(addr: SocketAddr) -> Result<RuntimeRpcListener> {
     Ok(listener)
 }
 
-pub async fn serve(mut listener: RuntimeRpcListener, db: DatabaseConnection) -> Result<()> {
+pub async fn serve(
+    mut listener: RuntimeRpcListener,
+    db: DatabaseConnection,
+    clients: Clients,
+) -> Result<()> {
     let mut sessions = JoinSet::new();
     loop {
         while sessions.try_join_next().is_some() {}
@@ -166,6 +245,6 @@ pub async fn serve(mut listener: RuntimeRpcListener, db: DatabaseConnection) -> 
             sessions.join_next().await;
         }
         let tunnel = listener.accept().await?;
-        sessions.spawn(session(db.clone(), tunnel));
+        sessions.spawn(session(db.clone(), tunnel, clients.clone()));
     }
 }

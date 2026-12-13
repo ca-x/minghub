@@ -36,7 +36,8 @@ async fn official_client_lifecycle() -> Result<()> {
     .insert(&db)
     .await?;
     let relay = relay::start(&net, port).await?;
-    let server = tokio::spawn(control::serve(listener, db.clone()));
+    let clients = control::Clients::default();
+    let server = tokio::spawn(control::serve(listener, db.clone(), clients.clone()));
     let manager = Arc::new(native_instance_manager_with_runtime(
         tokio::runtime::Handle::current(),
     ));
@@ -144,6 +145,18 @@ async fn official_client_lifecycle() -> Result<()> {
     let mut bytes = [0; 7];
     timeout(deadline, incoming.read_exact(&mut bytes)).await??;
     assert_eq!(&bytes, b"minghub");
+    assert!(clients.inspect(&approved.id, "expired").await.is_err());
+    let snapshot = clients.inspect(&approved.id, &net.token).await?;
+    assert_eq!(snapshot["peer"], sender.peer_id());
+    assert!(!snapshot["links"].as_array().unwrap().is_empty());
+    assert!(
+        snapshot["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|route| route["peer"] == receiver.peer_id() && route["via"] != receiver.peer_id())
+    );
+    assert!(!snapshot.to_string().contains(&net.secret));
     drop((incoming, stream, socket, receiver, sender));
     let mut row = approved.into_active_model();
     row.status = Set("revoked".into());

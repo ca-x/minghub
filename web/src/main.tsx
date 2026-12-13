@@ -54,23 +54,128 @@ const date = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-CN
 const pages = ['网络与设备', '中继监控', '工作区成员', '审计日志']
 const online = (data: Overview, node: Device) => data.now - node.seen < 20
 
+type Snapshot = {
+  peer: number
+  time: number
+  running: boolean
+  revision: number | null
+  udp: string
+  tcp: string
+  routes: {
+    peer: number
+    via: number
+    ip: string | null
+    host: string
+    subnets: string[]
+    cost: number
+  }[]
+  links: {
+    peer: number
+    protocol: string | null
+    latency: number | null
+    rx: number | null
+    tx: number | null
+    loss: number | null
+  }[]
+}
+
+function Diagnostics({ load, revision }: { load: () => Promise<Snapshot>; revision: number }) {
+  const [snapshot, show] = useState<Snapshot>()
+  const [busy, setBusy] = useState(false)
+  const [error, warn] = useState('')
+  async function refresh() {
+    setBusy(true)
+    warn('')
+    try {
+      show(await load())
+    } catch {
+      show(undefined)
+      warn('未取得实例快照，请确认客户端已启动并保持连接后重试。')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="stack">
+      <div className="row">
+        <Button loading={busy} disabled={busy} onClick={refresh}>
+          {snapshot ? '刷新诊断' : '连接诊断'}
+        </Button>
+        {snapshot && <Button onClick={() => show(undefined)}>收起</Button>}
+        {error && <small role="alert">{error}</small>}
+      </div>
+      {snapshot && (
+        <section className="snapshot stack" aria-label="实例快照">
+          <strong>
+            Peer {snapshot.peer} · {snapshot.running ? '运行中' : '未运行'} · {date(snapshot.time)}
+          </strong>
+          <small>
+            最近下发版本 {snapshot.revision ?? '—'} / 目标版本 {revision} · UDP NAT {snapshot.udp} · TCP
+            NAT {snapshot.tcp}
+          </small>
+          <strong>活动连接 · {snapshot.links.length}</strong>
+          {snapshot.links.map((link, index) => (
+            <div key={index}>
+              <Tag color="app-green">{link.protocol || '未知协议'}</Tag> Peer {link.peer} ·{' '}
+              {link.latency ? `${(link.latency / 1000).toFixed(1)} ms` : '延迟未知'} · 丢包{' '}
+              {link.loss == null ? '—' : `${(link.loss * 100).toFixed(1)}%`}
+              <br />
+              <small>
+                接收 {link.rx?.toLocaleString() ?? '—'} B · 发送 {link.tx?.toLocaleString() ?? '—'} B
+              </small>
+            </div>
+          ))}
+          <strong>路由 · {snapshot.routes.length}</strong>
+          {snapshot.routes.map((route, index) => (
+            <div className="route" key={index}>
+              <div>
+                {route.host || `Peer ${route.peer}`} · {route.ip || '无虚拟地址'}
+                <br />
+                <small>
+                  Peer {route.peer} {route.subnets.join(' · ')}
+                </small>
+              </div>
+              <strong>
+                {route.peer === snapshot.peer
+                  ? '本机'
+                  : !route.via
+                    ? '下一跳未知'
+                    : route.peer === route.via
+                      ? '直连'
+                      : `经 Peer ${route.via} 中转`}{' '}
+                · 开销 {route.cost}
+              </strong>
+            </div>
+          ))}
+          <small>来自客户端的瞬时快照，每项最多 512 条。路由可见不代表业务端口可达。</small>
+        </section>
+      )}
+    </div>
+  )
+}
+
 function Policy({
   data,
   net,
   node,
   save,
+  request,
   busy,
 }: {
   data: Overview
   net: Network
   node?: Device
   save: (body: object, done: () => void) => void
+  request: (
+    path: string,
+  ) => Promise<{ revision: number; time: number; replaced_by: string; body: string }[]>
   busy: boolean
 }) {
   const target = node?.id ?? String(net.id)
   const original = data.policies.find((row) => row.target === target)?.body ?? '{}'
   const [draft, edit] = useState<{ text: string; revision: number }>()
   const [warning, warn] = useState('')
+  const [versions, list] = useState<Awaited<ReturnType<typeof request>>>()
   const text = draft?.text ?? JSON.stringify(JSON.parse(original), null, 2)
   function set(value: string) {
     warn('')
@@ -99,7 +204,10 @@ function Policy({
           fields,
           revision: draft?.revision ?? net.revision,
         },
-        () => edit(undefined),
+        () => {
+          edit(undefined)
+          list(undefined)
+        },
       )
     } catch {
       warn('需要 JSON 对象，请检查字段、引号和逗号')
@@ -197,7 +305,35 @@ function Policy({
           >
             重新载入
           </Button>
+          <Button
+            onClick={async () => {
+              try {
+                list(await request(`history/${net.id}/${target}`))
+              } catch {
+                warn('无法获取历史版本')
+              }
+            }}
+          >
+            历史版本
+          </Button>
         </div>
+        {versions && !versions.length && <small>暂无历史版本</small>}
+        {versions?.map((version) => (
+          <div key={version.revision} className="row spread">
+            <small>
+              版本 {version.revision} · {date(version.time)} 由 {version.replaced_by} 替换
+            </small>
+            <Button
+              size="small"
+              onClick={() => {
+                if (!draft || confirm('用此版本替换当前草稿？保存后才会下发。'))
+                  set(JSON.stringify(JSON.parse(version.body), null, 2))
+              }}
+            >
+              载入草稿
+            </Button>
+          </div>
+        ))}
       </div>
     </details>
   )
@@ -208,6 +344,8 @@ function App() {
   const [data, setData] = useState<Overview>()
   const [page, setPage] = useState(pages[0])
   const [selected, select] = useState(0)
+  const [query, search] = useState('')
+  const [filter, setFilter] = useState('all')
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, notify] = useState('')
@@ -223,6 +361,8 @@ function App() {
     setToken('')
     setKey('')
     select(0)
+    search('')
+    setFilter('all')
     setPage(pages[0])
     setCreate(false)
   }
@@ -245,7 +385,7 @@ function App() {
           {
             400: '请检查地址、密码长度或策略字段',
             403: '当前账号没有操作权限',
-            409: '名称、端口或配置版本发生冲突，请刷新后重试',
+            409: '名称、IP、端口、设备状态或配置版本发生冲突，请刷新后重试',
             429: '请求过于频繁，请稍后重试',
           } as Record<number, string>
         )[response.status] ?? `操作失败 (${response.status})`,
@@ -344,6 +484,20 @@ function App() {
 
   const net = data.networks.find((item) => item.id === selected) ?? data.networks[0]
   const devices = data.devices.filter((node) => node.network === net?.id)
+  const visible = devices.filter((node) => {
+    const matches =
+      filter === 'all' ||
+      node.status === filter ||
+      (filter === 'online' && online(data, node)) ||
+      (filter === 'offline' && !online(data, node)) ||
+      (filter === 'failed' && node.failed)
+    return (
+      matches &&
+      [node.hostname, node.os, node.ip, node.machine, node.version].some((value) =>
+        value.toLowerCase().includes(query.trim().toLowerCase()),
+      )
+    )
+  })
   const editable = data.user.role !== 'viewer'
   const canInvite = ['admin', 'owner'].includes(data.user.role)
   const endpoint = `tcp://${data.host || location.hostname}:${data.port}/${key}`
@@ -596,16 +750,58 @@ function App() {
                           </div>
                         )}
                       </details>
-                      <Policy key={net.id} data={data} net={net} save={change} busy={busy} />
+                      <Policy
+                        key={net.id}
+                        data={data}
+                        net={net}
+                        save={change}
+                        request={request}
+                        busy={busy}
+                      />
                     </>
                   )}
                 </div>
               </Card>
               <Card>
                 <div className="stack">
-                  <h2>设备 · {devices.length}</h2>
+                  <div className="row spread">
+                    <h2>
+                      设备 · {visible.length} / {devices.length}
+                    </h2>
+                    <Select
+                      aria-label="设备状态"
+                      value={filter}
+                      onChange={setFilter}
+                      options={Object.entries({
+                        all: '全部状态',
+                        pending: '待审批',
+                        approved: '已批准',
+                        revoked: '已撤销',
+                        online: '在线',
+                        offline: '离线',
+                        failed: '启动失败',
+                      }).map(([key, label]) => ({ key, label }))}
+                    />
+                  </div>
+                  <Input
+                    type="search"
+                    aria-label="搜索设备"
+                    placeholder="搜索主机名、虚拟 IP、系统、版本或机器 ID"
+                    value={query}
+                    onChange={(event) => search(event.target.value)}
+                  />
                   {!devices.length && <p>尚未收到心跳。请检查配置地址和 TCP {data.port} 端口。</p>}
-                  {devices.map((node) => (
+                  {devices.length > 0 && !visible.length && (
+                    <Button
+                      onClick={() => {
+                        search('')
+                        setFilter('all')
+                      }}
+                    >
+                      未找到设备，清除筛选
+                    </Button>
+                  )}
+                  {visible.map((node) => (
                     <article key={node.id}>
                       <div className="row spread">
                         <strong>
@@ -659,8 +855,53 @@ function App() {
                           </div>
                         )}
                       </div>
+                      {node.status === 'approved' && online(data, node) && (
+                        <Diagnostics
+                          revision={net.revision}
+                          load={() => request(`inspect/${node.id}`, {})}
+                        />
+                      )}
+                      {editable && node.status !== 'approved' && !node.running && (
+                        <details>
+                          <summary>分配固定 IP</summary>
+                          <form
+                            key={node.ip}
+                            onSubmit={(event) => {
+                              const { last } = form(event)
+                              change({
+                                action: 'assign',
+                                id: node.id,
+                                ip: `${net.subnet}.${Number(last)}`,
+                                revision: net.revision,
+                              })
+                            }}
+                          >
+                            <label>
+                              {net.subnet}.（可选 2–254）
+                              <Input
+                                name="last"
+                                type="number"
+                                required
+                                min={2}
+                                max={254}
+                                defaultValue={node.ip.split('.').pop()}
+                              />
+                            </label>
+                            <Button htmlType="submit" disabled={busy}>
+                              保存地址
+                            </Button>
+                          </form>
+                        </details>
+                      )}
                       {editable && (
-                        <Policy data={data} net={net} node={node} save={change} busy={busy} />
+                        <Policy
+                          data={data}
+                          net={net}
+                          node={node}
+                          save={change}
+                          request={request}
+                          busy={busy}
+                        />
                       )}
                     </article>
                   ))}

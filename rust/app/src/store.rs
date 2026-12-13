@@ -95,6 +95,26 @@ pub mod policy {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod history {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, DeriveEntityModel, Debug, PartialEq, serde::Serialize)]
+    #[sea_orm(table_name = "policy_history")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub network: i32,
+        pub target: String,
+        pub revision: i32,
+        pub body: String,
+        pub replaced_by: String,
+        pub time: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod audit {
     use sea_orm::entity::prelude::*;
 
@@ -132,6 +152,7 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         schema.create_table_from_entity(device::Entity),
         schema.create_table_from_entity(audit::Entity),
         schema.create_table_from_entity(policy::Entity),
+        schema.create_table_from_entity(history::Entity),
     ] {
         tx.execute(table.if_not_exists()).await?;
     }
@@ -190,13 +211,16 @@ pub async fn heartbeat(
     let mut row = match existing {
         Some(device) => device.into_active_model(),
         None => {
-            let last = devices.all(&tx).await?.len() + 2;
-            ensure!(last <= 254, "subnet full");
+            let occupied = devices.all(&tx).await?;
+            let ip = (2..=254)
+                .map(|last| format!("{}.{last}", network.subnet))
+                .find(|candidate| occupied.iter().all(|node| node.ip != *candidate))
+                .ok_or_else(|| anyhow::anyhow!("subnet full"))?;
             device::ActiveModel {
                 id: Set(Uuid::new_v4().to_string()),
                 network: Set(network.id),
                 machine: Set(machine),
-                ip: Set(format!("{}.{last}", network.subnet)),
+                ip: Set(ip),
                 status: Set("pending".into()),
                 ..Default::default()
             }

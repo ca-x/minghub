@@ -63,10 +63,65 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
     let (_, again) = store::heartbeat(&db, &heartbeat).await?;
     assert_eq!(first.id, again.id);
     assert_eq!(first.ip, again.ip);
+    let assign = |suffix, revision| Change::Assign {
+        id: first.id.clone(),
+        ip: std::net::Ipv4Addr::new(10, 77, 1, suffix),
+        revision,
+    };
+    assert_eq!(
+        change(state.clone(), headers.clone(), Json(assign(1, 1)))
+            .await
+            .unwrap_err(),
+        StatusCode::BAD_REQUEST
+    );
+    let _ = change(state.clone(), headers.clone(), Json(assign(3, 1)))
+        .await
+        .unwrap();
+    let (_, second) = store::heartbeat(
+        &db,
+        &HeartbeatRequest {
+            machine_id: Some(Uuid::new_v4().into()),
+            ..heartbeat.clone()
+        },
+    )
+    .await?;
+    assert_eq!(second.ip, first.ip);
+    assert_eq!(
+        change(state.clone(), headers.clone(), Json(assign(2, 2)))
+            .await
+            .unwrap_err(),
+        StatusCode::CONFLICT
+    );
+    let path = || Path((id, id.to_string()));
+    for revision in 2..14 {
+        let _ = change(
+            state.clone(),
+            headers.clone(),
+            Json(Change::Policy {
+                id,
+                revision,
+                device: None,
+                fields: serde_json::Map::from_iter([(
+                    "latency_first".into(),
+                    json!(revision % 2 == 0),
+                )]),
+            }),
+        )
+        .await
+        .unwrap();
+    }
+    let Json(rows) = versions(state.clone(), headers.clone(), path())
+        .await
+        .unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 10);
+    assert_eq!(rows[0]["revision"], 13);
+    assert_eq!(rows[0]["body"], r#"{"latency_first":true}"#);
     let _ = change(
         state.clone(),
         headers.clone(),
-        Json(Change::Approve { id: first.id }),
+        Json(Change::Approve {
+            id: first.id.clone(),
+        }),
     )
     .await
     .unwrap();
@@ -86,6 +141,12 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
     assert!(store::heartbeat(&db, &heartbeat).await.is_err());
     headers.insert("authorization", "Bearer guest".parse()?);
     assert_eq!(
+        versions(state.clone(), headers.clone(), path())
+            .await
+            .unwrap_err(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
         access(state.clone(), headers.clone(), Path(id))
             .await
             .unwrap_err(),
@@ -98,6 +159,18 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         StatusCode::FORBIDDEN
     );
     headers.insert("authorization", "Bearer other".parse()?);
+    assert_eq!(
+        versions(state.clone(), headers.clone(), path())
+            .await
+            .unwrap_err(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        inspect(state.clone(), headers.clone(), Path(first.id))
+            .await
+            .unwrap_err(),
+        StatusCode::NOT_FOUND
+    );
     let Json(isolated) = overview(state.clone(), headers.clone()).await.unwrap();
     for field in ["devices", "networks", "audit", "policies"] {
         assert_eq!(isolated[field], json!([]));

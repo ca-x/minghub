@@ -154,6 +154,20 @@ textarea:focus-visible,
 summary:focus-visible {
   outline: 3px solid var(--animal-primary-color);
 }
+.snapshot {
+  background: var(--animal-bg-color);
+  border-radius: 20px;
+  padding: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.route {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid var(--animal-border-color);
+  padding-top: 10px;
+}
 .address {
   user-select: all;
   background: var(--animal-bg-color);

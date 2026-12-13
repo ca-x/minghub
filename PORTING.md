@@ -31,4 +31,4 @@
 
 - 承诺兼容的是上述官方客户端链路，不是旧 REST、旧 SQLite 表、Go 的环境变量或每个 Go 导出函数。`rust-anything obligations --check` 在临时 Go 树报告 24 个阻塞项；未执行全应用 `app lift`，不宣称专业版完整等价。
 - 登录使用短期 Bearer 会话；设备接入使用网络密钥地址和手工审批。无效接入密钥直接拒绝 RPC，不复用 `TestInvalidEnrollmentKeyReturnsEmptyNetworkConfigList` 的 webhook 响应结构。已知设备离线时无法强制清空其缓存。
-- 内置中继只启 TCP、UDP，不套用旧版 `TestApplyRewritesPeerURLsByRelayProtocol` 的 WSS 端口推算。外部共享节点原样传给客户端。未实现旧的 WSS 证书预检、SSH 终端、HTTP/RDP 服务代理、WireGuard 门户、全量拓扑、旧库迁移及逐字段历史回滚。商业计费和工单不在本次范围内。
+- 内置中继只启 TCP、UDP，不套用旧版 `TestApplyRewritesPeerURLsByRelayProtocol` 的 WSS 端口推算。外部共享节点原样传给客户端。支持实例级实时连接和路由诊断、按网络或设备恢复策略历史，未实现旧的 WSS 证书预检、SSH 终端、HTTP/RDP 服务代理、WireGuard 门户、全量拓扑及逐字段历史回滚。旧库迁移、商业计费和工单不在本次范围内。
