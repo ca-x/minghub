@@ -19,6 +19,8 @@ pub mod account {
         pub name: String,
         pub nickname: Option<String>,
         #[serde(skip)]
+        pub mask_addresses: Option<bool>,
+        #[serde(skip)]
         pub password: String,
         pub workspace: String,
         pub role: String,
@@ -366,6 +368,17 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         .is_none()
     {
         tx.execute_unprepared("ALTER TABLE accounts ADD COLUMN nickname TEXT")
+            .await?;
+    }
+    if tx
+        .query_one_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            "SELECT name FROM pragma_table_info('accounts') WHERE name='mask_addresses'",
+        ))
+        .await?
+        .is_none()
+    {
+        tx.execute_unprepared("ALTER TABLE accounts ADD COLUMN mask_addresses BOOLEAN")
             .await?;
     }
     tx.execute_unprepared(

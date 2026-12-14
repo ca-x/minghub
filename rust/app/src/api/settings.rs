@@ -138,6 +138,29 @@ pub(super) async fn set_relay_host(
 }
 
 #[derive(Deserialize)]
+pub(super) struct AddressPrivacy {
+    pub masked: bool,
+    #[serde(default)]
+    pub migrate: bool,
+}
+
+pub(super) async fn address_privacy(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<AddressPrivacy>,
+) -> Reply {
+    let actor = hub.user(&headers).await?;
+    let mut update = account::Entity::update_many()
+        .col_expr(account::Column::MaskAddresses, Expr::value(input.masked))
+        .filter(account::Column::Name.eq(actor.name));
+    if input.migrate {
+        update = update.filter(account::Column::MaskAddresses.is_null());
+    }
+    update.exec(&hub.db).await.map_err(internal)?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
 pub(super) struct Profile {
     pub name: String,
     pub nickname: String,

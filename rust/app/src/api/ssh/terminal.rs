@@ -509,6 +509,7 @@ mod tests {
     fn actor(name: &str, role: &str, workspace: &str) -> account::Model {
         account::Model {
             name: name.into(),
+            mask_addresses: None,
             nickname: None,
             workspace: workspace.into(),
             role: role.into(),

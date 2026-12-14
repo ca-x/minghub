@@ -64,6 +64,7 @@ mod tests {
     async fn device_grants_rotate_and_memberships_are_scoped() -> Result<()> {
         let db = store::open("sqlite::memory:").await?;
         account::ActiveModel {
+            mask_addresses: Set(None),
             nickname: Set(None),
             name: Set("admin".into()),
             role: Set("admin".into()),
@@ -151,6 +152,8 @@ mod tests {
                 state.clone(),
                 headers.clone(),
                 Json(Change::Create {
+                    network_name: String::new(),
+                    network_secret: String::new(),
                     shared: false,
                     name: name.into(),
                     peer: "tcp://localhost:11010".into(),
@@ -537,6 +540,8 @@ async fn create(
         State(hub.clone()),
         headers,
         Json(Change::Create {
+            network_name: String::new(),
+            network_secret: String::new(),
             shared: true,
             name: input.name,
             peer: String::new(),

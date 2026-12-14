@@ -111,11 +111,13 @@ async fn shared_networks_and_wireguard() -> Result<()> {
     );
     let mut headers = HeaderMap::new();
     headers.insert("authorization", "Bearer test".parse()?);
-    for name in ["first", "second"] {
+    for (name, secret) in [("first", "shared-test-key"), ("second", "")] {
         let _ = change(
             state.clone(),
             headers.clone(),
             Json(Change::Create {
+                network_name: String::new(),
+                network_secret: secret.into(),
                 name: name.into(),
                 shared: true,
                 peer: String::new(),
@@ -128,6 +130,8 @@ async fn shared_networks_and_wireguard() -> Result<()> {
     }
     let networks = network::Entity::find().all(&db).await?;
     assert_eq!(networks[0].peer, networks[1].peer);
+    assert!(networks.iter().all(|net| !net.secret.is_empty()));
+    assert!(networks.iter().any(|net| net.secret == "shared-test-key"));
     assert_ne!(networks[0].secret, networks[1].secret);
     use easytier::proto::rpc::standalone::runtime_udp_tunnel_dialer;
     use easytier_core::connectivity::protocol::raw::TunnelDialer;
@@ -336,6 +340,7 @@ async fn rename_preserves_admin_and_invalidates_sessions() -> Result<()> {
     let db = store::open("sqlite::memory:").await?;
     account::ActiveModel {
         name: Set("admin".into()),
+        mask_addresses: Set(None),
         nickname: Set(None),
         role: Set("admin".into()),
         workspace: Set("test".into()),
@@ -388,6 +393,7 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         ("other", "owner", "office"),
     ] {
         account::ActiveModel {
+            mask_addresses: Set(None),
             nickname: Set(None),
             name: Set(name.into()),
             role: Set(role.into()),
@@ -427,6 +433,23 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
             expected
         );
         if user == "guest" {
+            for (masked, migrate) in [(true, false), (false, true)] {
+                let _ = settings::address_privacy(
+                    state.clone(),
+                    member.clone(),
+                    Json(settings::AddressPrivacy { masked, migrate }),
+                )
+                .await
+                .unwrap();
+            }
+            assert_eq!(
+                overview(state.clone(), member.clone()).await.unwrap().0["maskAddresses"],
+                true
+            );
+            assert!(
+                overview(state.clone(), headers.clone()).await.unwrap().0["maskAddresses"]
+                    .is_null()
+            );
             assert_eq!(
                 change(state.clone(), member, label("")).await.unwrap_err(),
                 StatusCode::FORBIDDEN
@@ -437,7 +460,19 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         .await
         .unwrap();
     assert!(overview(state.clone(), headers.clone()).await.unwrap().0["workspaceName"].is_null());
+    let missing_secret: Change = serde_json::from_value(json!({
+        "action": "create", "name": "test", "network_name": "remote-mesh",
+        "peer": "tcp://relay.example.org:11010", "no_tun": false, "disable_p2p": false
+    }))?;
+    assert_eq!(
+        change(state.clone(), headers.clone(), Json(missing_secret))
+            .await
+            .unwrap_err(),
+        StatusCode::BAD_REQUEST
+    );
     let create = Change::Create {
+        network_name: "remote-mesh".into(),
+        network_secret: "external-test-key".into(),
         shared: false,
         name: "test".into(),
         peer: "tcp://relay.example.org:11010".into(),
@@ -448,6 +483,9 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         .await
         .unwrap();
     let id = response["created"].as_i64().unwrap() as i32;
+    let created = network::Entity::find_by_id(id).one(&db).await?.unwrap();
+    assert_eq!(created.mesh, "remote-mesh");
+    assert_eq!(created.secret, "external-test-key");
     let Json(result) = access(state.clone(), headers.clone(), Path(id))
         .await
         .unwrap();

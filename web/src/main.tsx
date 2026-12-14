@@ -49,6 +49,7 @@ type Device = {
 }
 type User = { name: string; nickname: string | null; role: string; workspace: string }
 export type Overview = {
+  maskAddresses: boolean | null
   workspaceName: string | null
   tier: number
   tunnels: Tunnel[]
@@ -467,6 +468,26 @@ function Policy({
   )
 }
 
+function NetworkCredentials({ external }: { external: boolean }) {
+  const [networkName, setNetworkName] = useState('')
+  const joining = external && networkName.length > 0
+  return <>
+    {external && (
+      <label>
+        {t('EasyTier 网络名')}
+        <Input name="network_name" value={networkName} maxLength={128} pattern=".*\S.*"
+          onChange={(event) => setNetworkName(event.target.value)} placeholder={t('接入已有网络时填写')} />
+        <small>{t('使用对方提供的网络名和密码。通过公共节点新建网络时，网络名可留空。')}</small>
+      </label>
+    )}
+    <label>
+      {joining ? t('网络密码') : t('网络密码（可选）')}
+      <Input name="network_secret" type="password" autoComplete="new-password" required={joining}
+        maxLength={128} pattern=".*\S.*" placeholder={joining ? t('输入对方提供的网络密码') : t('留空自动生成')} />
+    </label>
+  </>
+}
+
 function App() {
   const [deviceCode, setDeviceCode] = useState(new URLSearchParams(location.search).get('device'))
   const [token, setToken] = useState(sessionStorage.getItem('session') ?? '')
@@ -494,6 +515,7 @@ function App() {
   const [create, setCreate] = useState(false)
   const [noTun, setNoTun] = useState(false)
   const [relayOnly, setRelayOnly] = useState(false)
+  const [client, setClient] = useState('core')
   const [mode, setMode] = useState('shared')
   const [section, setSection] = useState('devices')
   const [visitedDevices, visit] = useState<Set<string>>(new Set())
@@ -571,7 +593,14 @@ function App() {
     let current = true
     async function refresh() {
       try {
-        const value = await request('overview')
+        let value = await request('overview')
+        if (current && localStorage.getItem('maskAddresses') === 'true') {
+          if (value.maskAddresses == null) {
+            await request('address-privacy', { masked: true, migrate: true })
+            value = await request('overview')
+          }
+          localStorage.removeItem('maskAddresses')
+        }
         if (current) setData(value)
       } catch {
         if (current) notify(t('无法刷新，请检查网络或重新登录'))
@@ -665,7 +694,8 @@ function App() {
   const editable = data.user.role !== 'viewer'
   const canInvite = ['admin', 'owner'].includes(data.user.role)
   const key = access && access.network === net?.id ? access.key : ''
-  const endpoint = `tcp://${data.host || location.hostname}:${data.port}/${key}`
+  const server = `tcp://${data.host || location.hostname}:${data.port}`
+  const endpoint = `${server}/${key}`
   function saveRelayHost(host: string) {
     if (data?.host && host !== data.host && !confirm(t('将更新所有工作区的内置中继地址。使用旧配置地址的客户端需要手动更换地址。继续吗？'))) return
     run(async () => {
@@ -700,6 +730,7 @@ function App() {
     notify('')
   }
   return (
+    <AddressPrivacy.Provider value={data.maskAddresses ?? false}>
     <main>
       <header>
         <div className="brand">
@@ -851,6 +882,7 @@ function App() {
                       {t('将在')} <Address>{data.host}</Address> {t('启动独立中继，请在创建后查看需映射的端口。')}
                     </p>
                   )}
+                  <NetworkCredentials key={mode} external={mode === 'external' || !data.host} />
                   {settings(noTun, relayOnly, setNoTun, setRelayOnly)}
                   <Button icon={<PlusIcon />} htmlType="submit" type="primary" loading={busy}>
                     {t('创建网络')}
@@ -894,20 +926,40 @@ function App() {
                       </div>
                       {key && (
                         <div className="stack">
-                          <strong>{t('官方 GUI · 配置服务器地址')}</strong>
-                          <div className="address"><Address>{endpoint}</Address></div>
-                          <AccessCode key={net.id} endpoint={endpoint} />
-                          <div className="row">
-                            <Button icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制地址')}</Button>
-                            <Button icon={<CopyIcon />} onClick={() => copy(`easytier-core --config-server '${endpoint}'`)}>
-                              {t('复制 CLI 命令')}
-                            </Button>
+                          <div className="network-sections" role="group" aria-label={t('客户端类型')}>
+                            {['core', 'pro'].map(type => (
+                              <Button key={type} aria-pressed={client === type} type={client === type ? 'primary' : 'default'}
+                                onClick={() => setClient(type)}>{type === 'core' ? 'Core / GUI' : 'EasyTier Pro'}</Button>
+                            ))}
                           </div>
-                          <small>
-                            {t(
-                              '不要填入「公共服务器」。启动客户端后，在下方核对机器 ID 并审批。地址包含接入密钥，请勿公开。',
-                            )}
-                          </small>
+                          {client === 'pro' ? <>
+                            <strong>{t('配置服务器地址')}</strong>
+                            <div className="row spread">
+                              <div className="address"><Address>{server}</Address></div>
+                              <Button icon={<CopyIcon />} onClick={() => copy(server)}>{t('复制地址')}</Button>
+                            </div>
+                            <strong>Token</strong>
+                            <div className="row spread">
+                              <div className="address"><Address>{key}</Address></div>
+                              <Button icon={<CopyIcon />} onClick={() => copy(key)}>{t('复制 Token')}</Button>
+                            </div>
+                            <small>{t('在 EasyTier Pro 中分别填写配置服务器地址和 Token。请勿公开 Token。')}</small>
+                          </> : <>
+                            <strong>{t('官方 GUI · 配置服务器地址')}</strong>
+                            <div className="address"><Address>{endpoint}</Address></div>
+                            <AccessCode key={net.id} endpoint={endpoint} />
+                            <div className="row">
+                              <Button icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制地址')}</Button>
+                              <Button icon={<CopyIcon />} onClick={() => copy(`easytier-core --config-server '${endpoint}'`)}>
+                                {t('复制 CLI 命令')}
+                              </Button>
+                            </div>
+                            <small>
+                              {t(
+                                '不要填入「公共服务器」。启动客户端后，在下方核对机器 ID 并审批。地址包含接入密钥，请勿公开。',
+                              )}
+                            </small>
+                          </>}
                         </div>
                       )}
                     </>
@@ -1303,7 +1355,10 @@ function App() {
             <small>{t('更改账号后，所有会话将退出。请用新账号重新登录。')}</small>
             <Button type="primary" icon={<SaveIcon />} htmlType="submit" loading={busy}>{t('保存资料')}</Button>
           </form>
-          <AddressPreference />
+          <AddressPreference busy={busy} save={masked => run(async () => {
+            await request('address-privacy', { masked })
+            setData(await request('overview'))
+          })} />
           <details>
             <summary>{t('修改我的密码')}</summary>
             <form
@@ -1444,7 +1499,8 @@ function App() {
       )}
       {page === pages[3] && <AuditLog request={request} />}
     </main>
+    </AddressPrivacy.Provider>
   )
 }
 
-createRoot(document.getElementById('root')!).render(<AddressPrivacy><App /></AddressPrivacy>)
+createRoot(document.getElementById('root')!).render(<App />)

@@ -3,39 +3,20 @@ import { Button, Switch } from 'animal-island-ui'
 import { EyeIcon, EyeOffIcon } from 'naive-icons'
 import { t } from './locale'
 
-const preference = 'maskAddresses'
-const Privacy = createContext(false)
-const read = () => localStorage.getItem(preference) === 'true'
+export const AddressPrivacy = createContext(false)
 
-export function AddressPrivacy({ children }: { children: ReactNode }) {
-  const [masked, setMasked] = useState(read)
-  useEffect(() => {
-    const refresh = () => setMasked(read())
-    window.addEventListener('storage', refresh)
-    window.addEventListener('addressprivacy', refresh)
-    return () => {
-      window.removeEventListener('storage', refresh)
-      window.removeEventListener('addressprivacy', refresh)
-    }
-  }, [])
-  return <Privacy.Provider value={masked}>{children}</Privacy.Provider>
-}
-
-export function AddressPreference() {
-  const masked = useContext(Privacy)
+export function AddressPreference({ busy, save }: { busy: boolean; save: (value: boolean) => void }) {
+  const masked = useContext(AddressPrivacy)
   return <div className="stack">
     <div className="row spread"><strong>{t('地址打码')}</strong>
-      <Switch aria-label={t('地址打码')} checked={masked} onChange={value => {
-        localStorage.setItem(preference, String(value))
-        window.dispatchEvent(new Event('addressprivacy'))
-      }} />
+      <Switch aria-label={t('地址打码')} checked={masked} disabled={busy} onChange={save} />
     </div>
-    <small>{t('在此浏览器隐藏中继和接入地址。点击眼睛临时查看，不影响复制。')}</small>
+    <small>{t('在此账号的所有设备上隐藏中继地址、接入地址和 Token。临时查看不影响复制。')}</small>
   </div>
 }
 
 export function Address({ children }: { children: string }) {
-  return useContext(Privacy) ? <Masked key={children} value={children} /> : <>{children}</>
+  return useContext(AddressPrivacy) ? <Masked key={children} value={children} /> : <>{children}</>
 }
 
 function Masked({ value }: { value: string }) {
@@ -54,7 +35,7 @@ function Masked({ value }: { value: string }) {
 }
 
 export function AddressEditor({ host, children }: { host: string | null; children: ReactNode }) {
-  const masked = useContext(Privacy)
+  const masked = useContext(AddressPrivacy)
   const [editing, edit] = useState(false)
   if (!masked || !host) return <>{children}</>
   return <div className="stack">

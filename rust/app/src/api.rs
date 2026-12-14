@@ -111,6 +111,7 @@ impl Hub {
                 anyhow::anyhow!("set MINGHUB_ADMIN_PASSWORD for first start (12–256 bytes)")
             })?;
             account::ActiveModel {
+                mask_addresses: Set(None),
                 nickname: Set(None),
                 name: Set("admin".into()),
                 password: Set(password_hash(password).await?),
@@ -374,7 +375,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .filter(|_| user.role != "viewer")
         .and_then(|_| terminal::subject(&user));
     Ok(Json(
-        json!({"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -534,6 +535,10 @@ enum Change {
         document: String,
     },
     Create {
+        #[serde(default)]
+        network_name: String,
+        #[serde(default)]
+        network_secret: String,
         name: String,
         peer: String,
         #[serde(default)]
@@ -624,6 +629,8 @@ async fn change(
             "导入授权".to_owned()
         }
         Change::Create {
+            network_name,
+            network_secret,
             name,
             peer,
             shared,
@@ -634,6 +641,25 @@ async fn change(
             if name.is_empty() || name.len() > 128 {
                 return Err(StatusCode::BAD_REQUEST);
             }
+            let mesh = if network_name.is_empty() {
+                format!("mh_{}", Uuid::new_v4().simple())
+            } else {
+                if peer.is_empty()
+                    || network_name.trim().is_empty()
+                    || network_name.len() > 128
+                    || network_secret.is_empty()
+                {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                network_name
+            };
+            let secret = if network_secret.is_empty() {
+                Uuid::new_v4().simple().to_string()
+            } else if network_secret.trim().is_empty() || network_secret.chars().count() > 128 {
+                return Err(StatusCode::BAD_REQUEST);
+            } else {
+                network_secret
+            };
             let existing = network::Entity::find().all(&tx).await.map_err(internal)?;
             if existing
                 .iter()
@@ -687,8 +713,8 @@ async fn change(
             let net = network::ActiveModel {
                 workspace: Set(workspace.clone()),
                 name: Set(name.into()),
-                mesh: Set(format!("mh_{}", Uuid::new_v4().simple())),
-                secret: Set(Uuid::new_v4().simple().to_string()),
+                mesh: Set(mesh),
+                secret: Set(secret),
                 token: Set(format!("dek_{}", Uuid::new_v4().simple())),
                 subnet: Set(subnet),
                 peer: Set(peer),
@@ -1094,6 +1120,7 @@ async fn change(
                 .await
                 .map_err(|_| StatusCode::BAD_REQUEST)?;
             account::ActiveModel {
+                mask_addresses: Set(None),
                 nickname: Set(None),
                 name: Set(name.clone()),
                 password: Set(password),
@@ -1212,6 +1239,7 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/password", post(update_password))
         .route("/api/overview", get(overview))
+        .route("/api/address-privacy", post(settings::address_privacy))
         .route("/api/profile", post(settings::profile))
         .route("/api/check/{id}", post(settings::check))
         .route("/api/inspect/{id}", post(inspect))
