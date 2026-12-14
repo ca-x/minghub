@@ -1,6 +1,6 @@
-import { useState } from 'react'
-import { Button } from 'animal-island-ui'
-import { GlobeIcon, MonitorIcon, MoonIcon, SunIcon } from 'naive-icons'
+import { useEffect, useId, useRef, useState } from 'react'
+import { Button, Radio } from 'animal-island-ui'
+import { GlobeIcon, MonitorIcon, MoonIcon, PaletteIcon, SunIcon } from 'naive-icons'
 import { messages } from './messages'
 
 const english = (localStorage.getItem('language') ?? navigator.language).startsWith('en')
@@ -60,25 +60,67 @@ export function auditEvent(event: string) {
   )
 }
 
-const themes = ['system', 'light', 'dark']
+const themes = ['system', 'light', 'dark'] as const
+type ThemePreference = (typeof themes)[number]
+const palettes = [
+  { id: 'forest', label: '原版', hint: '柔和森林绿' },
+  { id: 'geek', label: '极客', hint: '深墨终端绿' },
+  { id: 'industrial', label: '工业', hint: '石墨钢灰与警示橙' },
+  { id: 'quiet', label: '素雅', hint: '冷灰瓷白低饱和' },
+  { id: 'calm', label: '静谧', hint: '深海墨蓝与雾蓝' },
+] as const
+type PaletteId = (typeof palettes)[number]['id']
+const paletteIds = palettes.map((item) => item.id)
 const system = window.matchMedia('(prefers-color-scheme: dark)')
+
+function storedTheme(): ThemePreference {
+  const value = localStorage.getItem('theme')
+  return themes.includes(value as ThemePreference) ? (value as ThemePreference) : 'system'
+}
+
+function storedPalette(): PaletteId {
+  const value = localStorage.getItem('palette')
+  return paletteIds.includes(value as PaletteId) ? (value as PaletteId) : 'forest'
+}
+
 function applyTheme() {
-  const preference = localStorage.getItem('theme')
+  const preference = storedTheme()
   const dark = preference === 'dark' || (preference !== 'light' && system.matches)
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  const root = document.documentElement
+  root.dataset.theme = dark ? 'dark' : 'light'
+  root.dataset.palette = storedPalette()
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
+  if (meta) meta.content = preference === 'dark' ? 'dark' : preference === 'light' ? 'light' : 'light dark'
 }
 applyTheme()
 system.addEventListener('change', applyTheme)
+window.addEventListener('storage', applyTheme)
 
 export function Preferences() {
-  const [theme, setTheme] = useState(
-    Math.max(0, themes.indexOf(localStorage.getItem('theme') ?? 'system')),
-  )
-  const ThemeIcon = [MonitorIcon, SunIcon, MoonIcon][theme]
+  const dialog = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
+  const [theme, setTheme] = useState<ThemePreference>(storedTheme)
+  const [palette, setPalette] = useState<PaletteId>(storedPalette)
+  useEffect(() => {
+    const sync = () => {
+      setTheme(storedTheme())
+      setPalette(storedPalette())
+      applyTheme()
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [])
   const languageLabel = english ? '切换至简体中文' : 'Switch to English'
-  const themeNames = english ? ['System', 'Light', 'Dark'] : ['跟随系统', '浅色', '深色']
-  const next = themeNames[(theme + 1) % themes.length]
-  const themeLabel = english ? `${themeNames[theme]} theme. Switch to ${next}` : `当前主题：${themeNames[theme]}，切换至${next}`
+  const chooseTheme = (next: ThemePreference) => {
+    setTheme(next)
+    localStorage.setItem('theme', next)
+    applyTheme()
+  }
+  const choosePalette = (next: PaletteId) => {
+    setPalette(next)
+    localStorage.setItem('palette', next)
+    applyTheme()
+  }
   return (
     <div className="row preferences">
       <Button
@@ -100,16 +142,61 @@ export function Preferences() {
         }}
       />
       <Button
-        icon={<ThemeIcon />}
-        aria-label={themeLabel}
-        title={themeLabel}
-        onClick={() => {
-          const next = (theme + 1) % themes.length
-          setTheme(next)
-          localStorage.setItem('theme', themes[next])
-          applyTheme()
-        }}
+        icon={<PaletteIcon />}
+        aria-label={t('外观设置')}
+        title={t('外观设置')}
+        onClick={() => dialog.current?.showModal()}
       />
+      <dialog ref={dialog} className="appearance-dialog" aria-labelledby={titleId}>
+        <div className="stack">
+          <h2 id={titleId}>{t('外观')}</h2>
+          <div className="stack">
+            <strong>{t('配色主题')}</strong>
+            <Radio
+              direction="vertical"
+              value={palette}
+              onChange={(value) => choosePalette(String(value) as PaletteId)}
+              options={palettes.map((item) => ({
+                value: item.id,
+                label: (
+                  <span className="theme-choice">
+                    <span className="theme-swatch" data-palette={item.id} aria-hidden="true" />
+                    <span className="theme-copy">
+                      <strong>{t(item.label)}</strong>
+                      <small>{t(item.hint)}</small>
+                    </span>
+                  </span>
+                ),
+              }))}
+            />
+          </div>
+          <div className="stack">
+            <strong>{t('明暗模式')}</strong>
+            <Radio
+              value={theme}
+              onChange={(value) => chooseTheme(String(value) as ThemePreference)}
+              options={[
+                {
+                  value: 'system',
+                  label: <span className="mode-choice"><MonitorIcon aria-hidden="true" />{t('跟随系统')}</span>,
+                },
+                {
+                  value: 'light',
+                  label: <span className="mode-choice"><SunIcon aria-hidden="true" />{t('浅色')}</span>,
+                },
+                {
+                  value: 'dark',
+                  label: <span className="mode-choice"><MoonIcon aria-hidden="true" />{t('深色')}</span>,
+                },
+              ]}
+            />
+          </div>
+          <div className="row spread">
+            <small>{t('主题和明暗模式保存在此浏览器中。')}</small>
+            <Button onClick={() => dialog.current?.close()}>{t('关闭')}</Button>
+          </div>
+        </div>
+      </dialog>
     </div>
   )
 }

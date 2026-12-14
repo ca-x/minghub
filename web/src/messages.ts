@@ -554,4 +554,24 @@ export const messages = {
   '在设备的 0.0.0.0 上开启无认证 SOCKS5 代理，其他可达主机可访问。仅在可信网络中启用。': "Opens an unauthenticated SOCKS5 proxy on 0.0.0.0. Any reachable host can use it. Enable only on trusted networks.",
 
   '请至少填写一个目标端口。': "Enter at least one destination port.",
+
+  '外观': "Appearance",
+  '外观设置': "Appearance settings",
+  '配色主题': "Color theme",
+  '明暗模式': "Light / dark mode",
+  '原版': "Default",
+  '极客': "Geek",
+  '工业': "Industrial",
+  '素雅': "Quiet",
+  '静谧': "Calm",
+  '柔和森林绿': "Soft forest green",
+  '深墨终端绿': "Ink terminal green",
+  '石墨钢灰与警示橙': "Graphite steel and safety orange",
+  '冷灰瓷白低饱和': "Cool porcelain neutrals",
+  '深海墨蓝与雾蓝': "Deep slate blue and mist",
+  '主题和明暗模式保存在此浏览器中。': "Theme and light/dark mode are saved in this browser.",
+
+  '跟随系统': "System",
+  '浅色': "Light",
+  '深色': "Dark",
 }
