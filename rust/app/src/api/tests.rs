@@ -761,6 +761,172 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
     )
     .await
     .unwrap();
+    let policy_change = |device: Option<&str>, revision: i32, fields: Value| {
+        Json(Change::Policy {
+            id,
+            device: device.map(str::to_owned),
+            revision,
+            fields: fields.as_object().unwrap().clone(),
+        })
+    };
+    let revision = network::Entity::find_by_id(id)
+        .one(&db)
+        .await?
+        .unwrap()
+        .revision;
+    let legacy = json!({"enable_socks5":true,"socks5_port":null});
+    for invalid in [json!({"enable_socks5":true}), legacy.clone()] {
+        assert_eq!(
+            change(
+                state.clone(),
+                headers.clone(),
+                policy_change(Some(&second.id), revision, invalid)
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let mut existing: policy::ActiveModel = policy::Entity::find_by_id(second.id.clone())
+        .one(&db)
+        .await?
+        .unwrap()
+        .into();
+    existing.body = Set(legacy.to_string());
+    existing.update(&db).await?;
+    let _ = change(
+        state.clone(),
+        headers.clone(),
+        policy_change(
+            None,
+            revision,
+            json!({
+                "instance_recv_bps_limit": 1024,
+                "data_compress_algo": "Zstd",
+                "encryption_algorithm": "chacha20-poly1305",
+                "enable_relay_network_whitelist": true,
+                "relay_network_whitelist": ["home"]
+            }),
+        ),
+    )
+    .await
+    .unwrap();
+    let stored: Value = serde_json::from_str(
+        &policy::Entity::find_by_id(id.to_string())
+            .one(&db)
+            .await?
+            .unwrap()
+            .body,
+    )?;
+    assert_eq!(stored["data_compress_algo"], json!(2));
+    assert_eq!(stored["encryption_algorithm"], json!("chacha20"));
+    let revision = network::Entity::find_by_id(id)
+        .one(&db)
+        .await?
+        .unwrap()
+        .revision;
+    let _ = change(
+        state.clone(),
+        headers.clone(),
+        policy_change(
+            Some(&second.id),
+            revision,
+            json!({"enable_relay_network_whitelist": false, "instance_recv_bps_limit": null}),
+        ),
+    )
+    .await
+    .unwrap();
+    let network_body = policy::Entity::find_by_id(id.to_string())
+        .one(&db)
+        .await?
+        .unwrap()
+        .body;
+    let device_body = policy::Entity::find_by_id(second.id.clone())
+        .one(&db)
+        .await?
+        .unwrap()
+        .body;
+    let effective = crate::policy::validate_effective(&network_body, &device_body, false)?;
+    assert_eq!(stored["instance_recv_bps_limit"], json!(1024));
+    assert_eq!(effective.instance_recv_bps_limit, None);
+    assert_eq!(effective.enable_relay_network_whitelist, Some(false));
+    assert!(effective.relay_network_whitelist.is_empty());
+    let revision = network::Entity::find_by_id(id)
+        .one(&db)
+        .await?
+        .unwrap()
+        .revision;
+    let _ = change(
+        state.clone(),
+        headers.clone(),
+        policy_change(
+            Some(&second.id),
+            revision,
+            json!({"dhcp_ipv6_cidr": "fd00::/64"}),
+        ),
+    )
+    .await
+    .unwrap();
+    let revision = network::Entity::find_by_id(id)
+        .one(&db)
+        .await?
+        .unwrap()
+        .revision;
+    let history_before = history::Entity::find()
+        .filter(history::Column::Network.eq(id))
+        .all(&db)
+        .await?
+        .len();
+    let network_before = policy::Entity::find_by_id(id.to_string()).one(&db).await?;
+    assert_eq!(
+        change(
+            state.clone(),
+            headers.clone(),
+            policy_change(None, revision, json!({"dhcpv6": false})),
+        )
+        .await
+        .unwrap_err(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        network::Entity::find_by_id(id)
+            .one(&db)
+            .await?
+            .unwrap()
+            .revision,
+        revision
+    );
+    assert_eq!(
+        history::Entity::find()
+            .filter(history::Column::Network.eq(id))
+            .all(&db)
+            .await?
+            .len(),
+        history_before
+    );
+    assert_eq!(
+        policy::Entity::find_by_id(id.to_string()).one(&db).await?,
+        network_before
+    );
+    let _ = change(
+        state.clone(),
+        headers.clone(),
+        policy_change(
+            Some(&second.id),
+            revision,
+            json!({"data_compress_algo": "Zstd"}),
+        ),
+    )
+    .await
+    .unwrap();
+    let stored: Value = serde_json::from_str(
+        &policy::Entity::find_by_id(second.id.clone())
+            .one(&db)
+            .await?
+            .unwrap()
+            .body,
+    )?;
+    assert_eq!(stored["data_compress_algo"], json!(2));
     assert_eq!(
         change(
             state.clone(),

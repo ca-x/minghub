@@ -963,7 +963,7 @@ async fn change(
             id,
             device,
             revision,
-            fields,
+            mut fields,
         } => {
             let net = network::Entity::find_by_id(id)
                 .filter(network::Column::Workspace.eq(workspace))
@@ -973,6 +973,9 @@ async fn change(
                 .ok_or(StatusCode::NOT_FOUND)?;
             if net.revision != revision {
                 return Err(StatusCode::CONFLICT);
+            }
+            if net.disable_p2p {
+                fields.remove("p2p_only");
             }
             let tier = license::plan(&tx, hub.host.as_deref())
                 .await
@@ -986,6 +989,9 @@ async fn change(
             let config = crate::policy::validate(&fields).map_err(|_| StatusCode::BAD_REQUEST)?;
             crate::policy::validate_gateway(&config, &net.subnet, device.is_some())
                 .map_err(|_| StatusCode::BAD_REQUEST)?;
+            if net.disable_p2p {
+                crate::policy::validate_relay_only(&config).map_err(|_| StatusCode::BAD_REQUEST)?;
+            }
             let member = match device {
                 Some(node) => Some(
                     device::Entity::find_by_id(node)
@@ -1025,7 +1031,6 @@ async fn change(
                 .one(&tx)
                 .await
                 .map_err(internal)?;
-            let mut fields = fields;
             let prior = previous
                 .as_ref()
                 .map(|entry| serde_json::from_str::<Value>(&entry.body))
@@ -1044,6 +1049,28 @@ async fn change(
                     {
                         fields.insert(key.into(), value.clone());
                     }
+                }
+            }
+            let fields = crate::policy::normalize(fields, &config);
+            let serialized = serde_json::to_string(&fields).map_err(internal)?;
+            if member.is_some() {
+                let base = policy::Entity::find_by_id(id.to_string())
+                    .one(&tx)
+                    .await
+                    .map_err(internal)?
+                    .map_or_else(|| "{}".to_owned(), |row| row.body);
+                crate::policy::validate_effective(&base, &serialized, net.disable_p2p)
+                    .map_err(|_| StatusCode::BAD_REQUEST)?;
+            } else {
+                let network_target = id.to_string();
+                let overrides = policy::Entity::find()
+                    .filter(policy::Column::Network.eq(id))
+                    .all(&tx)
+                    .await
+                    .map_err(internal)?;
+                for row in overrides.iter().filter(|row| row.target != network_target) {
+                    crate::policy::validate_effective(&serialized, &row.body, net.disable_p2p)
+                        .map_err(|_| StatusCode::BAD_REQUEST)?;
                 }
             }
             history::ActiveModel {
@@ -1109,6 +1136,25 @@ async fn change(
                 row.no_tun = Set(no_tun);
                 row.disable_p2p = Set(disable_p2p);
                 row.revision = Set(revision + 1);
+                if disable_p2p {
+                    let rows = policy::Entity::find()
+                        .filter(policy::Column::Network.eq(id))
+                        .all(&tx)
+                        .await
+                        .map_err(internal)?;
+                    for policy_row in rows {
+                        let mut body: Value =
+                            serde_json::from_str(&policy_row.body).map_err(internal)?;
+                        if body
+                            .as_object_mut()
+                            .is_some_and(|fields| fields.remove("p2p_only").is_some())
+                        {
+                            let mut active = policy_row.into_active_model();
+                            active.body = Set(serde_json::to_string(&body).map_err(internal)?);
+                            active.update(&tx).await.map_err(internal)?;
+                        }
+                    }
+                }
                 "更新配置"
             } else {
                 row.token = Set(format!("dek_{}", Uuid::new_v4().simple()));
