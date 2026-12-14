@@ -129,6 +129,22 @@ async fn shared_networks_and_wireguard() -> Result<()> {
         .unwrap();
     }
     let networks = network::Entity::find().all(&db).await?;
+    for net in &networks {
+        let Json(result) = network_secret(state.clone(), headers.clone(), Path(net.id))
+            .await
+            .unwrap();
+        assert_eq!(result["secret"], net.secret);
+        let Json(summary) = overview(state.clone(), headers.clone()).await.unwrap();
+        assert!(!summary.to_string().contains(&net.secret));
+    }
+    for scheme in ["tcp", "udp"] {
+        let target = format!("{scheme}://127.0.0.1:{base}").parse()?;
+        assert_eq!(crate::relay::check_peer(&networks[0], target).await?, "ok");
+    }
+    let mut wrong = networks[0].clone();
+    wrong.secret.push_str("-wrong");
+    let target = format!("tcp://127.0.0.1:{base}").parse()?;
+    assert_eq!(crate::relay::check_peer(&wrong, target).await?, "handshake");
     assert_eq!(networks[0].peer, networks[1].peer);
     assert!(networks.iter().all(|net| !net.secret.is_empty()));
     assert!(networks.iter().any(|net| net.secret == "shared-test-key"));
@@ -433,6 +449,12 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
             expected
         );
         if user == "guest" {
+            assert_eq!(
+                network_secret(state.clone(), member.clone(), Path(1))
+                    .await
+                    .unwrap_err(),
+                StatusCode::FORBIDDEN
+            );
             for (masked, migrate) in [(true, false), (false, true)] {
                 let _ = settings::address_privacy(
                     state.clone(),
@@ -460,6 +482,34 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         .await
         .unwrap();
     assert!(overview(state.clone(), headers.clone()).await.unwrap().0["workspaceName"].is_null());
+    let Json(empty) = change(
+        state.clone(),
+        headers.clone(),
+        Json(serde_json::from_value(json!({
+            "action":"create", "name":"offline", "peer":"tcp://127.0.0.1:11010",
+            "no_tun":true, "disable_p2p":false
+        }))?),
+    )
+    .await
+    .unwrap();
+    let empty_id = empty["created"].as_i64().unwrap() as i32;
+    let Json(check) = settings::check(state.clone(), headers.clone(), Path(empty_id))
+        .await
+        .unwrap();
+    assert_eq!(check["status"], "restricted");
+    let _ = change(
+        state.clone(),
+        headers.clone(),
+        Json(Change::DeleteNetwork { id: empty_id }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        network::Entity::find_by_id(empty_id)
+            .one(&db)
+            .await?
+            .is_none()
+    );
     let missing_secret: Change = serde_json::from_value(json!({
         "action": "create", "name": "test", "network_name": "remote-mesh",
         "peer": "tcp://relay.example.org:11010", "no_tun": false, "disable_p2p": false
@@ -484,6 +534,12 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         .unwrap();
     let id = response["created"].as_i64().unwrap() as i32;
     let created = network::Entity::find_by_id(id).one(&db).await?.unwrap();
+    assert_eq!(
+        network_secret(state.clone(), headers.clone(), Path(id))
+            .await
+            .unwrap_err(),
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(created.mesh, "remote-mesh");
     assert_eq!(created.secret, "external-test-key");
     let Json(result) = access(state.clone(), headers.clone(), Path(id))

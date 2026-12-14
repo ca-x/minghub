@@ -496,6 +496,28 @@ async fn inspect(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<S
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
 }
 
+async fn network_secret(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<i32>,
+) -> Reply {
+    let actor = hub.user(&headers).await?;
+    if !matches!(actor.role.as_str(), "admin" | "owner") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let net = network::Entity::find_by_id(id)
+        .filter(network::Column::Workspace.eq(&actor.workspace))
+        .filter(network::Column::Embedded.eq(true))
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    store::log(&hub.db, &actor, format!("查看网络密码：{}", net.name))
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({"secret": net.secret})))
+}
+
 async fn access(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<i32>) -> Reply {
     let actor = hub.user(&headers).await?;
     if actor.role == "viewer" {
@@ -1247,6 +1269,7 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/audit", post(logs))
         .route("/api/history/{id}/{target}", get(versions))
         .route("/api/access/{id}", post(access))
+        .route("/api/network-secret/{id}", post(network_secret))
         .route("/api/change", post(change))
         .route("/api/wireguard/{network}", post(wireguard::manage))
         .route("/api/wireguard/{network}", get(wireguard::list))

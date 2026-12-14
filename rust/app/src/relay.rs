@@ -169,3 +169,61 @@ pub async fn start(network: &network::Model, port: u16) -> Result<Arc<NativeCore
     }
     Ok(instance)
 }
+
+/// Use a short-lived client without TUN, routes, listeners or peer discovery.
+pub async fn check_peer(net: &network::Model, target: url::Url) -> Result<&'static str> {
+    use easytier::proto::rpc::standalone::{runtime_rpc_dialer, runtime_udp_tunnel_dialer};
+    use easytier_core::connectivity::protocol::raw::TunnelDialer;
+
+    let connect = async {
+        if target.scheme() == "tcp" {
+            runtime_rpc_dialer(target).connect().await
+        } else {
+            runtime_udp_tunnel_dialer(target).connect().await
+        }
+    };
+    let tunnel = match timeout(Duration::from_secs(4), connect).await {
+        Ok(Ok(tunnel)) => tunnel,
+        Ok(Err(error)) => {
+            return Ok(
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+                {
+                    "refused"
+                } else {
+                    "unreachable"
+                },
+            );
+        }
+        Err(_) => return Ok("timeout"),
+    };
+    let config = TomlConfigLoader::default();
+    config.set_hostname(Some("minghub-check".into()));
+    config.set_network_identity(NetworkIdentity::new(net.mesh.clone(), net.secret.clone()));
+    config.set_dhcp(false);
+    config.set_listeners(vec![]);
+    let mut flags = config.get_flags();
+    flags.no_tun = true;
+    flags.disable_p2p = true;
+    flags.bind_device = false;
+    flags.private_mode = true;
+    flags.relay_network_whitelist.clear();
+    config.set_flags(flags);
+    let client = create_native_instance(config)?;
+    client.start().await?;
+    let result = timeout(
+        Duration::from_secs(5),
+        client.peer_manager().add_client_tunnel(tunnel),
+    )
+    .await;
+    // A private relay can send its hello before rejecting the client's secret.
+    let connected = if let Ok(Ok((peer, _))) = result {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        client.peer_manager().has_directly_connected_conn(peer)
+    } else {
+        false
+    };
+    client.stop().await;
+    Ok(if connected { "ok" } else { "handshake" })
+}

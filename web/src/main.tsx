@@ -20,9 +20,11 @@ import { Sessions, type Session } from './Sessions'
 import { QRCodeCanvas } from 'qrcode.react'
 import { QrCodeIcon } from 'naive-icons'
 import { AuditLog, WireGuard, PolicyDiff } from './NetworkTools'
+import { DeleteNetwork, PeerCheck } from './NetworkActions'
 import { Address, AddressEditor, AddressPreference, AddressPrivacy } from './Address'
 
 type Network = {
+  mesh: string
   id: number
   name: string
   subnet: string
@@ -468,6 +470,43 @@ function Policy({
   )
 }
 
+function EmbeddedCredentials({ mesh, load, copy, busy }: {
+  mesh: string
+  load: (show: (value: string) => void) => void
+  copy: (value: string) => void
+  busy: boolean
+}) {
+  const [secret, setSecret] = useState('')
+  useEffect(() => {
+    if (!secret) return
+    const hide = () => setSecret('')
+    const timer = setTimeout(hide, 30000)
+    document.addEventListener('visibilitychange', hide)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', hide)
+    }
+  }, [secret])
+  return <div className="stack">
+    <strong>{t('EasyTier 网络名')}</strong>
+    <div className="row spread">
+      <div className="address"><Address>{mesh}</Address></div>
+      <Button icon={<CopyIcon />} onClick={() => copy(mesh)}>{t('复制网络名')}</Button>
+    </div>
+    <small>{t('手动组网时使用这个网络名和密码。通过配置服务器接入时会自动下发。')}</small>
+    <div className="row">
+      <Button icon={<KeyIcon />} disabled={busy} onClick={() => secret ? setSecret('') : load(setSecret)}>
+        {secret ? t('隐藏网络密码') : t('查看网络密码')}
+      </Button>
+      {secret && <Button icon={<CopyIcon />} onClick={() => copy(secret)}>{t('复制网络密码')}</Button>}
+    </div>
+    {secret && <>
+      <div className="address" style={{ whiteSpace: 'pre-wrap' }}>{secret}</div>
+      <small>{t('30 秒后自动隐藏。持有网络凭据的设备可直接组网，请勿公开。')}</small>
+    </>}
+  </div>
+}
+
 function NetworkCredentials({ external }: { external: boolean }) {
   const [networkName, setNetworkName] = useState('')
   const joining = external && networkName.length > 0
@@ -540,12 +579,13 @@ function App() {
     setInviteError('')
     setCreate(false)
   }
-  async function request(path: string, body?: object) {
+  async function request(path: string, body?: object, signal?: AbortSignal) {
     const response = await fetch(apiUrl(path), {
       method: body ? 'POST' : 'GET',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
       cache: 'no-store',
+      signal,
     })
     if (response.status === 401) {
       clear()
@@ -559,6 +599,8 @@ function App() {
     if (path === 'profile' && response.status === 400) throw Error(t('账号限 1 至 48 个英文字母、数字、点、短横线或下划线。'))
     if (response.status === 400 && body && 'action' in body && body.action === 'relay_host')
       throw Error(t('请输入有效的域名或 IPv4 地址，不含协议、端口或路径。'))
+    if (response.status === 409 && body && 'action' in body && body.action === 'delete_network')
+      throw Error(t('请先撤销已批准的设备和 WireGuard 客户端，等待在线实例停止。'))
     if (!response.ok)
       throw Error(
         (
@@ -860,7 +902,7 @@ function App() {
                 >
                   <h2>{t('创建虚拟网络')}</h2>
                   <label>
-                    {t('网络名称')}
+                    {t('网络显示名称')}
                     <Input name="name" required maxLength={40} placeholder={t('例如：家庭实验室')} />
                   </label>
                   {data.host && (
@@ -901,6 +943,9 @@ function App() {
                     <strong>{t('在线')} {devices.filter(node => online(data,node)).length} / {devices.length}</strong>
                   </div>
                   <div>{net.embedded ? net.shared ? t('共享中继') : t('独立中继') : t('外部中继')} · <Address>{net.peer}</Address></div>
+                  {!net.embedded && canInvite && (
+                    <PeerCheck check={() => request(`check/${net.id}`, {}, AbortSignal.timeout(16000))} />
+                  )}
                   {editable && (
                     <>
                       <div className="row">
@@ -978,6 +1023,13 @@ function App() {
               </Card>
               {section === 'wireguard' && canInvite && net.embedded && <WireGuard key={`${net.id}-${data.host}`} network={net.id} host={data.host ?? ''} request={request} />}
               {editable && <div hidden={section !== 'settings'}><Card><div className="stack">
+                      {section === 'settings' && canInvite && net.embedded && (
+                        <EmbeddedCredentials key={net.id} mesh={net.mesh} copy={copy} busy={busy}
+                          load={show => run(async () => {
+                            const result = await request(`network-secret/${net.id}`, {})
+                            if (!document.hidden) show(result.secret)
+                          })} />
+                      )}
                       <details>
                         <summary>
                           {t('高级配置 · 版本')} {net.revision}
@@ -1001,35 +1053,27 @@ function App() {
                             }),
                         )}
                         <small>{t('修改会重新下发配置，连接可能短暂中断。')}</small>
-                        {canInvite && (
-                          <div className="row">
-                            <Button
-                              icon={<TrashIcon />}
-                              danger
-                              disabled={
-                                busy ||
-                                devices.some(
-                                  (node) =>
-                                    node.status === 'approved' || (node.running && online(data, node)),
-                                )
+                        {canInvite && section === 'settings' && (
+                          <DeleteNetwork name={net.name} embedded={net.embedded} busy={busy}
+                            blocked={devices.some(node => node.status === 'approved' || (node.running && online(data, node)))}
+                            remove={async () => {
+                              const signal = AbortSignal.timeout(12000)
+                              try {
+                                await request('change', { action: 'delete_network', id: net.id }, signal)
+                              } catch (error) {
+                                if (signal.aborted) throw Error(t('删除请求超时，请先核对网络列表再重试。'))
+                                throw error
                               }
-                              onClick={() => {
-                                if (
-                                  confirm(
-                                    `${t('永久删除「')}${net.name}${t('」及其设备和策略？内置中继将停止，离线设备上的配置不会自动清除。')}`,
-                                  )
-                                ) {
-                                  change({ action: 'delete_network', id: net.id }, () => {
-                                    hideAccess()
-                                    select(0)
-                                  })
-                                }
-                              }}
-                            >
-                              {t('删除网络')}
-                            </Button>
-                            <small>{t('请先撤销全部已批准设备，等待在线实例停止。')}</small>
-                          </div>
+                              setData(current => current && ({
+                                ...current,
+                                networks: current.networks.filter(item => item.id !== net.id),
+                                devices: current.devices.filter(node => node.network !== net.id),
+                                tunnels: current.tunnels.filter(item => item.network !== net.id),
+                              }))
+                              showDevices()
+                              select(0)
+                              notify(t('网络已删除'))
+                            }} />
                         )}
                       </details>
                       <Policy

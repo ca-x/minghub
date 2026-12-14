@@ -225,6 +225,49 @@ async fn tcp(ip: Ipv4Addr, port: u16) -> bool {
     )
 }
 
+// Only dial a resolved public address. Never resolve the hostname again in the dialer.
+fn public_v4(ip: Ipv4Addr) -> bool {
+    !matches!(
+        ip.octets(),
+        [0 | 10 | 127 | 224..=255, ..]
+            | [100, 64..=127, ..]
+            | [169, 254, ..]
+            | [172, 16..=31, ..]
+            | [192, 0, 0 | 2, _]
+            | [192, 88, 99, _]
+            | [192, 168, ..]
+            | [198, 18 | 19, ..]
+            | [198, 51, 100, _]
+            | [203, 0, 113, _]
+    )
+}
+
+async fn external_check(net: network::Model) -> Reply {
+    let url = url::Url::parse(&net.peer).map_err(internal)?;
+    if !matches!(url.scheme(), "tcp" | "udp") {
+        return Ok(Json(json!({"status":"unsupported"})));
+    }
+    let port = port(&net.peer).map_err(internal)?;
+    let host = url.host_str().ok_or(StatusCode::BAD_REQUEST)?;
+    let start = std::time::Instant::now();
+    let Ok(Ok(mut addresses)) = timeout(DEADLINE, tokio::net::lookup_host((host, port))).await
+    else {
+        return Ok(Json(json!({"status":"dns"})));
+    };
+    let Some(addr) =
+        addresses.find(|addr| matches!(addr.ip(), std::net::IpAddr::V4(ip) if public_v4(ip)))
+    else {
+        return Ok(Json(json!({"status":"restricted"})));
+    };
+    let target = format!("{}://{addr}", url.scheme())
+        .parse()
+        .map_err(internal)?;
+    let status = relay::check_peer(&net, target).await.map_err(internal)?;
+    Ok(Json(
+        json!({"status":status,"elapsedMs":start.elapsed().as_millis()}),
+    ))
+}
+
 pub(super) async fn check(
     State(hub): State<Shared>,
     headers: HeaderMap,
@@ -239,12 +282,17 @@ pub(super) async fn check(
         .try_acquire()
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     let net = network::Entity::find_by_id(id)
-        .filter(network::Column::Workspace.eq(user.workspace))
-        .filter(network::Column::Embedded.eq(true))
+        .filter(network::Column::Workspace.eq(&user.workspace))
         .one(&hub.db)
         .await
         .map_err(internal)?
         .ok_or(StatusCode::NOT_FOUND)?;
+    if !net.embedded {
+        if !matches!(user.role.as_str(), "admin" | "owner") {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        return external_check(net).await;
+    }
     let host = hub
         .relay_host(&hub.db)
         .await?
