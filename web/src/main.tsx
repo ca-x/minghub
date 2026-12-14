@@ -68,7 +68,11 @@ export type Overview = {
   policies: { target: string; body: string }[]
   peers: Record<
     number,
-    { count: number; connections: { peer: number; rx: number; tx: number; latency: number }[] }
+    {
+      count: number
+      connections: { peer: number; rx: number; tx: number; latency: number }[]
+      latencies?: Record<string, number>
+    }
   >
   host: string | null
   defaultHost: string | null
@@ -83,6 +87,14 @@ const roles: Record<string, string> = {
 }
 const date = (seconds: number) =>
   new Date(seconds * 1000).toLocaleString(document.documentElement.lang, { hour12: false })
+const relativeFormat = new Intl.RelativeTimeFormat(document.documentElement.lang, { numeric: 'auto', style: 'short' })
+const relativeTime = (seconds: number, now: number) => {
+  const diff = Math.max(0, now - seconds)
+  if (diff < 60) return relativeFormat.format(-Math.round(diff), 'second')
+  if (diff < 3600) return relativeFormat.format(-Math.round(diff / 60), 'minute')
+  if (diff < 86400) return relativeFormat.format(-Math.round(diff / 3600), 'hour')
+  return relativeFormat.format(-Math.round(diff / 86400), 'day')
+}
 const pages = [t('网络与设备'), t('中继监控'), t('工作区成员'), t('审计日志'), t('中继自检'), t('关于'), t('个人设置'), t('服务穿透')]
 const navigation = [[0, RouterIcon], [1, RadioTowerIcon], [7, TerminalIcon], [2, UsersIcon], [3, AuditIcon], [4, ActivityIcon], [5, InfoIcon]] as const
 const online = (data: Overview, node: Device) => data.now - node.seen < 20
@@ -1139,7 +1151,20 @@ function App() {
                       if (event.currentTarget.open) visit(previous => previous.has(node.id) ? previous : new Set(previous).add(node.id))
                     }}>
                       <summary><span className="device-summary">
-                        <span><strong>{node.hostname || t('未命名设备')}</strong>{node.note && <span className="device-note">{node.note}</span>}<small>{node.ip} · {node.os}</small></span>
+                        <span>
+                          <strong>{node.hostname || t('未命名设备')}</strong>{node.note && <span className="device-note">{node.note}</span>}
+                          <small>
+                            {node.ip} · {node.os} · {t('心跳')}{' '}
+                            <time dateTime={new Date(node.seen * 1000).toISOString()} title={date(node.seen)}>
+                              {relativeTime(node.seen, data.now)}
+                            </time>{' '}
+                            · {t('延迟')}{' '}
+                            {(() => {
+                              const latency = data.peers[net.id]?.latencies?.[node.ip]
+                              return typeof latency === 'number' && latency > 0 ? `${(latency / 1000).toFixed(1)} ms` : '—'
+                            })()}
+                          </small>
+                        </span>
                         <span className="row">
                         {node.status !== 'approved' || node.failed ? <Tag color="app-orange">{node.status === 'pending' ? t('待审批') : node.status === 'paused' ? t('授权额度不足，已暂停') : node.status === 'revoked' ? t('已撤销') : t('启动失败')}</Tag> : null}
                         <Tag color={online(data, node) ? 'app-green' : 'default'}>

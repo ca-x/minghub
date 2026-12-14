@@ -250,7 +250,8 @@ impl WebServerService for Session {
             .1
             .lock()
             .await
-            .map_or(1, crate::license::Plan::active_tier);
+            .as_ref()
+            .map_or(1, |plan| plan.active_tier());
         for (network, device) in pairs {
             ids.push(device.id.clone());
             remote

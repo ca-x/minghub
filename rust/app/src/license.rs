@@ -32,16 +32,17 @@ struct Document {
     license: String,
 }
 
-#[derive(Clone, Copy, Serialize, Debug)]
+#[derive(Clone, Serialize, Debug)]
 pub struct Plan {
     pub tier: u8,
     pub limit: Option<usize>,
     expires_at: Option<u64>,
     inactive: bool,
+    subject: Option<String>,
 }
 
 impl Plan {
-    pub fn active_tier(self) -> u8 {
+    pub fn active_tier(&self) -> u8 {
         if self.expires_at.is_some_and(|expiry| expiry <= now() as u64) {
             1
         } else {
@@ -60,6 +61,7 @@ impl Plan {
             limit,
             expires_at,
             inactive: false,
+            subject: None,
         })
     }
 }
@@ -104,7 +106,12 @@ fn verify(document: &str, host: Option<&str>, time: i64) -> Result<Plan> {
         (claims.tier == 1) == domain.is_none() && (domain != Some("*") || claims.tier == 3),
         "invalid binding"
     );
-    Plan::new(claims.tier, claims.expires_at)
+    let mut plan = Plan::new(claims.tier, claims.expires_at)?;
+    let subject = claims.subject.trim();
+    if !subject.is_empty() {
+        plan.subject = Some(subject.to_owned());
+    }
+    Ok(plan)
 }
 
 pub async fn install(
@@ -237,6 +244,7 @@ mod tests {
         assert_eq!(Plan::new(2, Some(100))?.limit, Some(200));
         assert_eq!(Plan::new(3, None)?.limit, None);
         assert!(Plan::new(4, None).is_err());
+        assert_eq!(Plan::new(2, Some(100))?.subject, None);
         let db = store::open("sqlite::memory:").await?;
         assert!(install(&db, "{}".into(), None).await.is_err());
         for index in 0..52 {

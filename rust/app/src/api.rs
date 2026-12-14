@@ -348,12 +348,32 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         if let Some(instance) = relays.get(&net.id) {
             let snapshots = instance.peer_manager().list_peer_snapshots().await;
             let connections: Vec<_> = snapshots.iter().flat_map(|peer| &peer.conns)
+                .filter(|conn| !conn.is_closed)
                 .filter_map(|conn| conn.stats.as_ref().map(|stats| json!({
                     "peer":conn.peer_id,"rx":stats.rx_bytes,"tx":stats.tx_bytes,"latency":stats.latency_us
                 }))).collect();
+            let mut latencies = HashMap::new();
+            for route in instance.peer_manager().list_route_snapshots().await {
+                let Some(ip) = route.ipv4_addr.as_ref().and_then(|addr| addr.address) else {
+                    continue;
+                };
+                let Some(peer) = snapshots.iter().find(|peer| peer.peer_id == route.peer_id) else {
+                    continue;
+                };
+                let latency = peer
+                    .conns
+                    .iter()
+                    .filter(|conn| !conn.is_closed)
+                    .filter_map(|conn| conn.stats.as_ref().map(|stats| stats.latency_us))
+                    .filter(|latency| *latency > 0)
+                    .min();
+                if let Some(latency) = latency {
+                    latencies.insert(ip.to_string(), latency);
+                }
+            }
             peers.insert(
                 net.id,
-                json!({"count":snapshots.len(),"connections":connections}),
+                json!({"count":snapshots.len(),"connections":connections,"latencies":latencies}),
             );
         }
     }

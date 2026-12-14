@@ -28,7 +28,7 @@ export function NetworkOption({ label, help, value, toggle }: {
 
 export type License = {
   used: number
-  plan: { tier: number; limit: number | null; expires_at: number | null; inactive: boolean }
+  plan: { tier: number; limit: number | null; expires_at: number | null; inactive: boolean; subject: string | null }
 }
 
 export function About({ version, license, install }: {
@@ -57,6 +57,7 @@ export function About({ version, license, install }: {
         <section className="plate" data-tier={tier} aria-label={title}>
           <div className="brand"><span className="seal"><Seal /></span><strong>{title}</strong></div>
           <dl>
+            {plan.subject && <div><dt>{t('授权给')}</dt><dd className="license-subject">{plan.subject}</dd></div>}
             <div><dt>{t('已批准设备')}</dt><dd>{license.used} / {plan.limit ?? t('不限')}</dd></div>
             <div><dt>{t('授权期限')}</dt><dd>{plan.expires_at
               ? new Date(plan.expires_at * 1000).toLocaleString(document.documentElement.lang, { dateStyle: 'medium', timeStyle: 'short', hour12: false })
