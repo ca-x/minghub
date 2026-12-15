@@ -1,4 +1,5 @@
 //! Storage is opt-in. Never fall back to a plaintext file.
+#[cfg(not(target_os = "android"))]
 use anyhow::Result;
 
 #[cfg(not(target_os = "android"))]

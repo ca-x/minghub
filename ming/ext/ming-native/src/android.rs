@@ -40,6 +40,16 @@ fn service<'a>(env: &mut JNIEnv<'a>) -> nsh::jni::errors::Result<JClass<'a>> {
 }
 
 pub async fn consent() -> Result<()> {
+    // Erase the opaque future's captured JNI lifetimes before leaving with_env.
+    // NSH returns a Send + 'static receiver for the activity result.
+    type Consent = std::pin::Pin<
+        Box<
+            dyn Future<
+                    Output = std::result::Result<activity::ActivityResult, activity::ActivityError>,
+                > + Send
+                + 'static,
+        >,
+    >;
     let request = nsh::with_env(|env| {
         let intent = env
             .call_static_method(
@@ -49,7 +59,11 @@ pub async fn consent() -> Result<()> {
                 &[JValue::Object(&context())],
             )?
             .l()?;
-        Ok((!intent.is_null()).then(|| activity::start_for_result(env, &intent)))
+        if intent.is_null() {
+            return Ok(None);
+        }
+        let pending: Consent = Box::pin(activity::start_for_result(env, &intent));
+        Ok(Some(pending))
     })?;
     if let Some(request) = request {
         ensure!(

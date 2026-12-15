@@ -71,9 +71,7 @@ jobs:
           ming/ios/build.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            ming/ext/ming-native
-            ming/.nsh/rust
+          workspaces: ming/ext/ming-native
           key: ${{ matrix.target }}-${{ hashFiles('ming/nsh.lock','upstream.rev') }}
       - name: Check client
         working-directory: ming
