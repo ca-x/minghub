@@ -1152,7 +1152,7 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
             .unwrap_err(),
         StatusCode::NOT_FOUND
     );
-    let _ = logout(state.clone(), headers.clone()).await.unwrap();
+    let _ = login::logout(state.clone(), headers.clone()).await.unwrap();
     assert_eq!(
         overview(state, headers).await.unwrap_err(),
         StatusCode::UNAUTHORIZED

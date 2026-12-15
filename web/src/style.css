@@ -1797,3 +1797,26 @@ article[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .traffic-scroll * { transition: none !important; animation: none !important; }
 }
+
+.login:has(.login-challenge) > [class*='animal-card-'] { display: none; }
+.login-challenge { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.login-challenge p { margin: 0; font-weight: 600; }
+.login-challenge .clawcap { width: 100%; min-width: 0; box-sizing: border-box; }
+.login-challenge .clawcap-top,
+.login-challenge .clawcap-hint { display: none; }
+.login-challenge .clawcap-machine { width: 396px; max-width: none; zoom: var(--machine-scale, 1); }
+.login-challenge .clawcap { padding: 20px 16px; }
+.login-challenge .clawcap :is(p, li, button) { font-family: inherit; }
+:lang(zh) .login-challenge :is(.clawcap-steps, .cc-tray-label span) { display: none; }
+:lang(zh) .login-challenge .clawcap-sub { font-size: 0; margin-bottom: 14px; }
+:lang(zh) .login-challenge .clawcap-sub em { font-size: 0; }
+:lang(zh) .login-challenge .clawcap-sub-toy { width: 44px; height: 44px; }
+:lang(zh) .login-challenge .cc-action span { visibility: hidden; position: relative; }
+:lang(zh) .login-challenge .cc-action span::after { visibility: visible; position: absolute; inset: 0; content: '抓取'; }
+:lang(zh) .login-challenge .cc-action[aria-label='Drop the toy'] span::after { content: '放下'; }
+:lang(zh) .login-challenge .cc-tray-label::after { content: '出口'; }
+:lang(zh) .login-challenge .cc-tray--hot .cc-tray-label::after { content: '放下'; }
+:lang(zh) .login-challenge .cc-tray--no .cc-tray-label::after { content: '再试一次'; }
+@media (max-width: 440px) {
+  .login-challenge .clawcap { padding: 14px; }
+}

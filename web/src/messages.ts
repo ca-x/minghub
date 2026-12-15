@@ -1,4 +1,9 @@
 export const messages = {
+  登录验证: 'Sign-in verification',
+  权限范围: 'Access scope',
+  '连续登录失败，请完成验证或等待 {s} 秒后重试。': 'Too many attempts. Complete the challenge or wait {s} seconds to retry.',
+  '验证通过，{s} 秒后可重试。': 'Verified. Retry in {s} seconds.',
+  '用摇杆或方向键移动，用红色按钮或空格键抓取玩具，再移到出口放下。': 'Use the joystick or arrow keys to move. Press the red button or Space to grab the toy, then move to the hatch and drop it.',
   '请先移除关联的服务穿透或出口节点引用。': 'Remove dependent service tunnels or exit node references first.',
   撤销设备: 'Revoke device',
   删除设备: 'Delete device',

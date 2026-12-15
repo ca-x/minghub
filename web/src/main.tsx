@@ -2,7 +2,8 @@ import { useConfirmation, Confirmations } from './Confirmation'
 import { RelayTraffic, type RelayConnection } from './RelayTraffic'
 import { RelaySites,type Site } from "./RelaySites"
 import { t, Preferences, brand } from './locale'
-import { apiUrl } from './endpoint'
+import { useLoginGuard } from './useLoginGuard'
+import { apiUrl, apiBase } from './endpoint'
 import { About, NetworkOption, type License } from './Settings'
 import {
   ActivityIcon, AuditIcon, CheckIcon, CopyIcon, EditIcon, FileClockIcon, InfoIcon, KeyIcon,
@@ -11,7 +12,7 @@ import {
 } from 'naive-icons'
 import 'animal-island-ui/style'
 import { Button, Card, Input, Radio, Select, Switch, Tag } from 'animal-island-ui'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import logo from '../../logo.png'
 import './style.css'
@@ -617,14 +618,21 @@ function NetworkCredentials({ external }: { external: boolean }) {
   </>
 }
 
+const LoginChallenge = lazy(() => import('./LoginChallenge'))
+const consoleHeaders = { 'X-MingHub-Console': location.protocol }
+const logoutKey = 'logout:' + apiBase.href
+
 function App() {
   const ask = useConfirmation()
   const [deviceCode, setDeviceCode] = useState(new URLSearchParams(location.search).get('device'))
-  const [token, setToken] = useState(sessionStorage.getItem('session') ?? '')
+  const [token, setToken] = useState('')
+  const [restoring, restore] = useState(true)
+  const guard = useLoginGuard()
+  const [view] = useState(() => history.state?.consoleView)
   const [data, setData] = useState<Overview>()
-  const [page, setPage] = useState(pages[0])
+  const [page, setPage] = useState<string>(pages[view?.page] ?? pages[0])
   const [relayQuery,filterRelays]=useState('')
-  const [selected, select] = useState(0)
+  const [selected, select] = useState<number>(view?.network ?? 0)
   const [query, search] = useState('')
   const [filter, setFilter] = useState('all')
   const [access, setAccess] = useState<{ network: number; key: string }>()
@@ -648,7 +656,10 @@ function App() {
   const [relayOnly, setRelayOnly] = useState(false)
   const [client, setClient] = useState('core')
   const [mode, setMode] = useState('shared')
-  const [section, setSection] = useState('devices')
+  const [section, setSection] = useState<string>(view?.section ?? 'devices')
+  useEffect(() => {
+    history.replaceState({ ...history.state, consoleView: { page: pages.indexOf(page), network: selected, section } }, '')
+  }, [page, selected, section])
   const [panel, setPanel] = useState<{ id: string; view: DeviceView }>()
   const [visitedDevices, visit] = useState<Set<string>>(new Set())
   function showDevices() {
@@ -664,6 +675,8 @@ function App() {
     setPanel(undefined)
     visit(new Set())
     sessionStorage.removeItem('session')
+    restore(false)
+    setSection('devices')
     setData(undefined)
     setToken('')
     hideAccess()
@@ -676,14 +689,51 @@ function App() {
     setInviteError('')
     setCreate(false)
   }
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    function signedOut(event: StorageEvent) {
+      if (event.key === logoutKey) {
+        controller.abort()
+        clear()
+      }
+    }
+    window.addEventListener('storage', signedOut)
+    async function resume() {
+      try {
+        const response = await fetch(apiUrl('session'), {
+          method: 'POST', headers: consoleHeaders, cache: 'no-store', signal,
+        })
+        const saved = response.ok ? (await response.json()).token : sessionStorage.getItem('session')
+        if (!signal.aborted) {
+          if (saved) setToken(saved)
+          else restore(false)
+        }
+      } catch {
+        if (!signal.aborted) restore(false)
+      }
+    }
+    resume()
+    return () => {
+      controller.abort()
+      window.removeEventListener('storage', signedOut)
+    }
+  }, [])
   async function request(path: string, body?: object, signal?: AbortSignal) {
     const response = await fetch(apiUrl(path), {
       method: body ? 'POST' : 'GET',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: { ...consoleHeaders, 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
       cache: 'no-store',
       signal,
     })
+    if (path === 'login' && response.status === 429) {
+      const seconds = Number(response.headers.get('Retry-After'))
+      if (seconds > 0) {
+        guard.start(seconds)
+        return
+      }
+    }
     if (response.status === 401) {
       clear()
       throw Error(path === 'login' ? t('账号或密码不正确') : t('登录已过期，请重新登录'))
@@ -742,9 +792,9 @@ function App() {
           }
           localStorage.removeItem('maskAddresses')
         }
-        if (current) setData(value)
+        if (current) { setData(value); restore(false) }
       } catch {
-        if (current) notify(t('无法刷新，请检查网络或重新登录'))
+        if (current) { restore(false); notify(t('无法刷新，请检查网络或重新登录')) }
       }
     }
     refresh()
@@ -775,17 +825,26 @@ function App() {
       </Button>
     </div>
   )
+  if (!data && restoring) return <main className="login" aria-busy="true">{brand}</main>
   if (!data)
     return (
       <main className="login">
         <Preferences />
+        {guard.challenge && <div className="login-challenge">
+          <p role="status">{t('连续登录失败，请完成验证或等待 {s} 秒后重试。').replace('{s}', String(guard.remaining + 30))}</p>
+          <small>{t('用摇杆或方向键移动，用红色按钮或空格键抓取玩具，再移到出口放下。')}</small>
+          <Suspense><LoginChallenge done={guard.done} /></Suspense>
+        </div>}
         <Card pattern="app-green">
           <form
             onSubmit={(event) => {
               const credentials = form(event)
+              if (busy || guard.blocked) return
               run(async () => {
                 const result = await request('login', credentials)
-                sessionStorage.setItem('session', result.token)
+                if (!result) return
+                sessionStorage.removeItem('session')
+                restore(true)
                 setToken(result.token)
               })
             }}
@@ -807,7 +866,8 @@ function App() {
                 placeholder={t('输入管理员或成员密码')}
               />
             </label>
-            <Button icon={<LoginIcon />} type="primary" htmlType="submit" block loading={busy}>
+            {guard.blocked && !guard.challenge && <span role="status">{t('验证通过，{s} 秒后可重试。').replace('{s}', String(guard.remaining))}</span>}
+            <Button disabled={guard.blocked} icon={<LoginIcon />} type="primary" htmlType="submit" block loading={busy}>
               {t('进入工作区')}
             </Button>
             {message}
@@ -890,10 +950,11 @@ function App() {
           <Tag color="app-green">{roles[data.user.role]}</Tag>
           <Button
             icon={<LogoutIcon />}
-            onClick={() => {
-              request('logout', {}).catch(() => {})
+            onClick={() => run(async () => {
+              await request('logout', {})
               clear()
-            }}
+              localStorage.setItem(logoutKey, String(Date.now()))
+            })}
           >
             {t('退出')}
           </Button>
@@ -926,12 +987,20 @@ function App() {
             const approve = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'yes'
             run(async () => {
               await request('v1/auth/device/confirm', { code, approve })
-              history.replaceState(null, '', location.pathname)
+              const url = new URL(location.href)
+              url.searchParams.delete('device')
+              history.replaceState(history.state, '', url)
               setDeviceCode(null)
               notify(approve ? t('已授权，请返回客户端') : t('已拒绝授权'))
             })
           }}>
-            <Input name="code" required defaultValue={deviceCode} autoComplete="off" aria-label={t('设备码')} />
+            <p>{t('权限范围')} · {data.workspaceName || data.user.workspace} · {roles[data.user.role]}</p>
+            <Input name="code" required defaultValue={deviceCode} onChange={(event) => {
+              const url = new URL(location.href)
+              url.searchParams.set('device', event.target.value)
+              history.replaceState(history.state, '', url)
+              setDeviceCode(event.target.value)
+            }} autoComplete="off" aria-label={t('设备码')} />
             <div className="row">
               <Button htmlType="submit" value="no" disabled={busy}>{t('拒绝')}</Button>
               <Button htmlType="submit" value="yes" type="primary" disabled={busy}>{t('确认授权')}</Button>

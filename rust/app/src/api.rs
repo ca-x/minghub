@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
+mod login;
 mod ming;
 mod pro;
 mod services;
@@ -43,6 +44,7 @@ pub struct Hub {
     ingress: Mutex<relay::Ingress>,
     gateways: Mutex<wireguard::Gateways>,
     sessions: Mutex<HashMap<String, Session>>,
+    failures: Mutex<login::Failures>,
     login_slots: Semaphore,
     ssh: Option<ssh::Authority>,
     terminals: terminal::Sessions,
@@ -175,6 +177,7 @@ impl Hub {
             ingress: Mutex::new(ingress),
             gateways: Mutex::default(),
             sessions: Mutex::default(),
+            failures: Mutex::default(),
             login_slots: Semaphore::new(3),
             ssh: ssh::Authority::load()?,
             terminals: Default::default(),
@@ -227,52 +230,6 @@ fn bearer(headers: &HeaderMap) -> Result<&str, StatusCode> {
         .and_then(|header| header.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or(StatusCode::UNAUTHORIZED)
-}
-
-#[derive(Deserialize)]
-struct Credentials {
-    name: String,
-    password: String,
-}
-
-async fn login(State(hub): State<Shared>, Json(input): Json<Credentials>) -> Reply {
-    let _slot = hub
-        .login_slots
-        .try_acquire()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
-    let user = account::Entity::find_by_id(input.name)
-        .one(&hub.db)
-        .await
-        .map_err(internal)?;
-    let valid = tokio::task::spawn_blocking(move || {
-        user.filter(|user| minghub::password::verify(&user.password, &input.password))
-    })
-    .await
-    .map_err(internal)?;
-    let Some(user) = valid else {
-        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-        return Err(StatusCode::UNAUTHORIZED);
-    };
-    store::log(&hub.db, &user, "登录".into())
-        .await
-        .map_err(internal)?;
-    let token = Uuid::new_v4().simple().to_string();
-    let mut sessions = hub.sessions.lock().await;
-    sessions.retain(|_, session| session.expires > now());
-    sessions.insert(
-        token.clone(),
-        Session {
-            name: user.name,
-            hash: user.password,
-            expires: now() + 28800,
-        },
-    );
-    Ok(Json(json!({"token":token})))
-}
-
-async fn logout(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
-    hub.sessions.lock().await.remove(bearer(&headers)?);
-    Ok(Json(json!({})))
 }
 
 #[derive(Deserialize)]
@@ -1587,8 +1544,9 @@ pub fn router(hub: Shared) -> Router {
     let application = Router::new()
         .route("/", get(asset))
         .route("/healthz", get(|| async { "ok" }))
-        .route("/api/login", post(login))
-        .route("/api/logout", post(logout))
+        .route("/api/login", post(login::login))
+        .route("/api/session", post(login::resume))
+        .route("/api/logout", post(login::logout))
         .route("/api/password", post(update_password))
         .route("/api/overview", get(overview))
         .route("/api/address-privacy", post(settings::address_privacy))
