@@ -26,6 +26,7 @@ mod ming;
 mod pro;
 mod services;
 mod settings;
+mod sites;
 mod ssh;
 mod wireguard;
 use ssh::terminal;
@@ -48,6 +49,7 @@ pub struct Hub {
     pro: pro::Grants,
     invites: Mutex<HashMap<Uuid, ming::Invite>>,
     reports: Mutex<ming::Reports>,
+    parcels: Mutex<HashMap<Uuid, pro::sharing::Parcel>>,
     lazycat: bool,
 }
 
@@ -164,6 +166,7 @@ impl Hub {
             pro: pro::Grants::new()?,
             invites: Mutex::default(),
             reports: Mutex::default(),
+            parcels: Mutex::default(),
             lazycat: [
                 "LAZYCAT_APP_ID",
                 "LAZYCAT_APP_DOMAIN",
@@ -329,6 +332,13 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
             .await
             .map_err(internal)?
     };
+    let sites = store::site::Entity::find()
+        .filter(store::site::Column::Network.is_in(networks.iter().map(|net| net.id)))
+        .order_by_asc(store::site::Column::Priority)
+        .all(&hub.db)
+        .await
+        .map_err(internal)?;
+    let files = pro::sharing::settings(&hub.db, workspace).await?;
     let workspace_name = store::workspace_label::Entity::find_by_id(workspace.clone())
         .one(&hub.db)
         .await
@@ -408,7 +418,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .filter(|_| user.role != "viewer")
         .and_then(|_| terminal::subject(&user));
     Ok(Json(
-        json!({"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"sites":sites,"files":{"mib":files.mib,"revision":files.revision},"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -578,6 +588,10 @@ async fn access(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<i3
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Change {
+    FileLimit {
+        mib: i32,
+        revision: i32,
+    },
     WorkspaceName {
         name: String,
     },
@@ -652,6 +666,14 @@ async fn change(
     headers: HeaderMap,
     Json(change): Json<Change>,
 ) -> Reply {
+    apply(hub, headers, change, None).await
+}
+async fn apply(
+    hub: Shared,
+    headers: HeaderMap,
+    change: Change,
+    identity: Option<pro::sharing::Identity>,
+) -> Reply {
     let actor = hub.user(&headers).await?;
     if actor.role == "viewer" {
         return Err(StatusCode::FORBIDDEN);
@@ -666,7 +688,32 @@ async fn change(
     let mut updated_plan = None;
     let mut created = None;
     let mut retired = None;
+    let mut new_limit = None;
     let event = match change {
+        Change::FileLimit { mib, revision } => {
+            if actor.role != "admin" {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            if !(0..=64).contains(&mib) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let old = pro::sharing::settings(&tx, workspace).await?;
+            if old.revision != revision {
+                return Err(StatusCode::CONFLICT);
+            }
+            let row = store::file_limit::ActiveModel {
+                workspace: Set(workspace.clone()),
+                mib: Set(mib),
+                revision: Set(revision + 1),
+            };
+            if revision == 0 {
+                row.insert(&tx).await.map_err(internal)?;
+            } else {
+                row.update(&tx).await.map_err(internal)?;
+            }
+            new_limit = Some(mib);
+            format!("鸣文件中转上限：{} → {mib} MiB", old.mib)
+        }
         Change::ServiceTunnel(input) => services::save(&tx, workspace, input).await?,
         Change::DeleteTunnel { id, revision } => {
             services::remove(&tx, workspace, id, revision).await?
@@ -877,6 +924,11 @@ async fn change(
                 .exec(&tx)
                 .await
                 .map_err(internal)?;
+            store::site::Entity::delete_many()
+                .filter(store::site::Column::Network.eq(id))
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
             network::Entity::delete_by_id(id)
                 .exec(&tx)
                 .await
@@ -997,6 +1049,14 @@ async fn change(
                 .await
                 .map_err(internal)?
                 .ok_or(StatusCode::NOT_FOUND)?;
+            if store::site::Entity::find_by_id(id)
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .is_some()
+            {
+                return Err(StatusCode::CONFLICT);
+            }
             let approve = matches!(change, Change::Approve { .. });
             if approve
                 && !license::available(&tx, hub.host.as_deref(), &node.machine)
@@ -1029,6 +1089,9 @@ async fn change(
                 .ok_or(StatusCode::NOT_FOUND)?;
             if net.revision != revision {
                 return Err(StatusCode::CONFLICT);
+            }
+            if let Some(identity) = identity {
+                pro::sharing::merge(&tx, &actor, identity, id, &mut fields).await?;
             }
             if net.disable_p2p {
                 fields.remove("p2p_only");
@@ -1296,6 +1359,12 @@ async fn change(
         }
         return Err(internal(error));
     }
+    if let Some(limit) = new_limit {
+        hub.parcels
+            .lock()
+            .await
+            .retain(|_, p| p.allowed(workspace, limit));
+    }
     if updated_plan.is_some() {
         hub.clients.set_plan(updated_plan).await;
     }
@@ -1365,6 +1434,7 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/overview", get(overview))
         .route("/api/address-privacy", post(settings::address_privacy))
         .route("/api/profile", post(settings::profile))
+        .route("/api/sites", post(sites::manage))
         .route("/api/check/{id}", post(settings::check))
         .route("/api/inspect/{id}", post(inspect))
         .route("/api/retry/{id}", post(retry))

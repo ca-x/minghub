@@ -30,6 +30,22 @@ pub mod account {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod file_limit {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, DeriveEntityModel, Debug, PartialEq)]
+    #[sea_orm(table_name = "file_limits")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub workspace: String,
+        pub mib: i32,
+        pub revision: i32,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod workspace_label {
     use sea_orm::entity::prelude::*;
 
@@ -58,6 +74,79 @@ pub mod relay_address {
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod site {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, DeriveEntityModel, Debug, PartialEq, serde::Serialize)]
+    #[sea_orm(table_name = "relay_sites")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub node: String,
+        pub network: i32,
+        pub priority: i32,
+        pub tcp: String,
+        pub udp: String,
+        pub public_tcp: String,
+        pub public_udp: String,
+        pub enabled: bool,
+        pub dedicated: bool,
+        #[serde(skip)]
+        #[sea_orm(unique)]
+        pub digest: Option<String>,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub fn site_digest(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(token.as_bytes()))
+}
+pub async fn site_heartbeat(
+    db: &DatabaseConnection,
+    request: &HeartbeatRequest,
+) -> Result<(network::Model, device::Model)> {
+    let machine = identity(request)?;
+    let tx = db.begin().await?;
+    let site = site::Entity::find()
+        .filter(site::Column::Digest.eq(site_digest(&request.user_token)))
+        .one(&tx)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("invalid site"))?;
+    let net = network::Entity::find_by_id(site.network)
+        .one(&tx)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("missing network"))?;
+    let row = device::Entity::find_by_id(site.node)
+        .filter(device::Column::Network.eq(site.network))
+        .one(&tx)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("missing device"))?;
+    ensure!(
+        row.machine == machine || row.machine.starts_with("unbound:"),
+        "wrong machine"
+    );
+    if row.machine != machine {
+        ensure!(
+            device::Entity::find()
+                .filter(device::Column::Network.eq(site.network))
+                .filter(device::Column::Machine.eq(&machine))
+                .one(&tx)
+                .await?
+                .is_none(),
+            "already registered"
+        );
+    }
+    let mut row = row.into_active_model();
+    row.machine = Set(machine);
+    let mut node = update_node(&tx, row, false, request).await?;
+    tx.commit().await?;
+    if !site.enabled {
+        node.status = "paused".into();
+    }
+    Ok((net, node))
 }
 
 pub mod network {
@@ -309,10 +398,12 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
     let tx = db.begin().await?;
     for mut table in [
         schema.create_table_from_entity(network::Entity),
+        schema.create_table_from_entity(site::Entity),
         schema.create_table_from_entity(portal::Entity),
         schema.create_table_from_entity(wg_client::Entity),
         schema.create_table_from_entity(relay_address::Entity),
         schema.create_table_from_entity(workspace_label::Entity),
+        schema.create_table_from_entity(file_limit::Entity),
         schema.create_table_from_entity(account::Entity),
         schema.create_table_from_entity(device::Entity),
         schema.create_table_from_entity(audit::Entity),
@@ -505,6 +596,17 @@ pub async fn heartbeat(
         .filter(device::Column::Machine.eq(&machine))
         .one(&tx)
         .await?;
+    if let Some(row) = &existing {
+        ensure!(
+            !row.machine.starts_with("unbound:")
+                && site::Entity::find_by_id(&row.id)
+                    .filter(site::Column::Dedicated.eq(true))
+                    .one(&tx)
+                    .await?
+                    .is_none(),
+            "site key required"
+        );
+    }
     let is_new = existing.is_none();
     let row = match existing {
         Some(device) => {

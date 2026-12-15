@@ -1,3 +1,4 @@
+pub(super) mod sharing;
 use super::*;
 use crate::store::{enrollment, membership, registration};
 use axum::{Form, routing::delete};
@@ -279,6 +280,11 @@ pub(super) fn router() -> Router<Shared> {
         .route("/regions", get(regions))
         .route("/tenants/{tenant}/networks", get(networks).post(create))
         .route("/tenants/{tenant}/networks/{net}", delete(remove_network))
+        .route(
+            "/tenants/{tenant}/files",
+            post(sharing::files).layer(axum::extract::DefaultBodyLimit::max(360000)),
+        )
+        .route("/tenants/{tenant}/sharing", post(sharing::patch))
         .route("/tenants/{tenant}/devices", get(devices))
         .route(
             "/tenants/{tenant}/networks/{net}/nodes",
@@ -700,7 +706,30 @@ async fn nodes(
         .into_iter()
         .map(|link| (link.node, link.registration))
         .collect();
-    Ok(Json(Value::Array(rows.iter().map(|node|json!({"id":node.id,"device_id":bindings.get(&node.id).unwrap_or(&node.id),"machine_id":node.machine,"hostname":node.hostname,"ipv4_addr":node.ip,"os":node.os,"status":connection(node.seen),"desired_state":"present","lifecycle_state":"active"})).collect())))
+    let exits = policy::Entity::find()
+        .filter(policy::Column::Network.eq(id))
+        .all(&hub.db)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .filter_map(|row| {
+            (serde_json::from_str::<Value>(&row.body).ok()?["enable_exit_node"] == true)
+                .then_some(row.target)
+        })
+        .collect::<std::collections::HashSet<_>>();
+    let keys = owned(&hub.user(&headers).await?)
+        .all(&hub.db)
+        .await
+        .map_err(internal)?;
+    let mine = registration::Entity::find()
+        .filter(registration::Column::Key.is_in(keys.into_iter().map(|k| k.id)))
+        .all(&hub.db)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .map(|d| d.id)
+        .collect::<std::collections::HashSet<_>>();
+    Ok(Json(Value::Array(rows.iter().map(|node|json!({"id":node.id,"mine":bindings.get(&node.id).is_some_and(|d|mine.contains(d)),"seen":node.seen,"provides_exit":exits.contains(&node.id),"device_id":bindings.get(&node.id).unwrap_or(&node.id),"machine_id":node.machine,"hostname":node.hostname,"ipv4_addr":node.ip,"os":node.os,"status":connection(node.seen),"desired_state":"present","lifecycle_state":"active"})).collect())))
 }
 
 #[derive(Deserialize)]
@@ -860,6 +889,7 @@ async fn config(
         .await
         .map_err(internal)?
         .active_tier();
+    let mut sharing = json!({"file_mib":sharing::settings(&hub.db,&tenant).await?.mib,"network":node.network,"revision":net.revision,"dns_allowed":tier>=2});
     let mut subnets = Vec::new();
     for row in policy::Entity::find()
         .filter(policy::Column::Network.eq(node.network))
@@ -870,6 +900,9 @@ async fn config(
     {
         let fields: Value = serde_json::from_str(&row.body).map_err(internal)?;
         let target = if row.target == id {
+            for key in ["proxy_cidrs", "exit_nodes", "enable_exit_node"] {
+                sharing[key] = fields[key].clone();
+            }
             &mut local
         } else {
             &mut base
@@ -917,6 +950,6 @@ async fn config(
         dest.extend(source.clone());
     }
     Ok(Json(
-        json!({"defaults":base,"override":local,"effective":effective,"assigned_subnet_routes":subnets,"config_scope":"node","apply_status":if node.failed {"failed"} else if node.running {"applied"} else {"pending"}}),
+        json!({"sharing":sharing,"defaults":base,"override":local,"effective":effective,"assigned_subnet_routes":subnets,"config_scope":"node","apply_status":if node.failed {"failed"} else if node.running {"applied"} else {"pending"}}),
     ))
 }

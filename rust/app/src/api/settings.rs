@@ -242,7 +242,7 @@ fn public_v4(ip: Ipv4Addr) -> bool {
     )
 }
 
-async fn external_check(net: network::Model) -> Reply {
+pub(super) async fn external_check(net: network::Model) -> Reply {
     let url = url::Url::parse(&net.peer).map_err(internal)?;
     if !matches!(url.scheme(), "tcp" | "udp") {
         return Ok(Json(json!({"status":"unsupported"})));

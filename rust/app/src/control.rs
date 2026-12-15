@@ -19,7 +19,7 @@ use easytier_core::{
     tunnel::{Tunnel, web_security},
 };
 use prost::Message;
-use sea_orm::{DatabaseConnection, EntityTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::JoinSet};
 use uuid::Uuid;
@@ -41,6 +41,28 @@ pub struct Clients(
 );
 
 impl Clients {
+    pub async fn stop_site(&self, id: &str) {
+        let Some(session) = self.0.lock().await.remove(id).and_then(|w| w.upgrade()) else {
+            return;
+        };
+        let Ok(inst) = Uuid::parse_str(id) else {
+            return;
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            session
+                .lock()
+                .await
+                .client
+                .delete_network_instance(
+                    BaseController::default(),
+                    manage::DeleteNetworkInstanceRequest {
+                        inst_ids: vec![inst.into()],
+                    },
+                )
+                .await
+        })
+        .await;
+    }
     pub async fn retry(&self, id: &str, token: &str) -> Result<()> {
         let session = self
             .0
@@ -117,8 +139,8 @@ impl Clients {
             })).collect();
         Ok(
             json!({"time":store::now(), "peer":node.peer_id, "running":info.running,
-            "udp":stun.udp_nat_type().as_str_name(), "tcp":stun.tcp_nat_type().as_str_name(),
-            "routes":routes, "links":links, "revision":remote.applied.get(id)}),
+            "listeners":node.listeners,"udp":stun.udp_nat_type().as_str_name(), "tcp":stun.tcp_nat_type().as_str_name(),
+            "routes":routes, "links":links, "revision":remote.applied.get(id),"addresses":remote.addresses.get(id)}),
         )
     }
 }
@@ -130,6 +152,7 @@ struct Remote {
     dns_tiers: HashMap<String, u8>,
     forwards: HashMap<String, Vec<manage::PortForwardConfig>>,
     tokens: HashMap<String, String>,
+    addresses: HashMap<String, Vec<String>>,
 }
 
 impl Remote {
@@ -157,7 +180,32 @@ impl Remote {
             return Ok(());
         }
         let forwards = crate::tunnels::forwards(db, &node).await?;
-        if self.applied.get(&node.id) == Some(&net.revision)
+        let sites = store::site::Entity::find()
+            .filter(store::site::Column::Network.eq(net.id))
+            .filter(store::site::Column::Enabled.eq(true))
+            .order_by_asc(store::site::Column::Priority)
+            .order_by_asc(store::site::Column::Node)
+            .all(db)
+            .await?;
+        let mut addresses = vec![];
+        if !sites.is_empty() {
+            let ready = store::device::Entity::find()
+                .filter(store::device::Column::Network.eq(net.id))
+                .filter(store::device::Column::Status.eq("approved"))
+                .filter(store::device::Column::Running.eq(true))
+                .filter(store::device::Column::Failed.eq(false))
+                .filter(store::device::Column::Seen.gt(store::now() - 20))
+                .all(db)
+                .await?;
+            for site in &sites {
+                if site.node != node.id && ready.iter().any(|d| d.id == site.node) {
+                    addresses.extend([site.public_tcp.clone(), site.public_udp.clone()]);
+                }
+            }
+        }
+        addresses.push(net.peer.clone());
+        if self.addresses.get(&node.id) == Some(&addresses)
+            && self.applied.get(&node.id) == Some(&net.revision)
             && self
                 .dns_tiers
                 .get(&node.id)
@@ -180,6 +228,22 @@ impl Remote {
             base.as_ref().map_or("{}", |row| &row.body),
             overrides.as_ref().map_or("{}", |row| &row.body),
         )?;
+        config.peer_urls.clone_from(&addresses);
+        if let Some(site) = sites.iter().find(|s| s.node == node.id) {
+            if site.dedicated {
+                config.no_tun = Some(true);
+            }
+            for url in [&site.tcp, &site.udp] {
+                if !config.listener_urls.contains(url) {
+                    config.listener_urls.push(url.clone())
+                }
+            }
+            for url in [&site.public_tcp, &site.public_udp] {
+                if !config.mapped_listeners.contains(url) {
+                    config.mapped_listeners.push(url.clone())
+                }
+            }
+        }
         config.port_forwards.extend_from_slice(&forwards);
         let uses_dns = config.enable_magic_dns.is_some() || config.dns.is_some();
         crate::policy::apply_dns_tier(&mut config, tier);
@@ -200,6 +264,7 @@ impl Remote {
         } else {
             self.dns_tiers.remove(&node.id);
         }
+        self.addresses.insert(node.id.clone(), addresses);
         self.applied.insert(node.id, net.revision);
         Ok(())
     }
@@ -236,7 +301,11 @@ impl WebServerService for Session {
         if remote.identity.get_or_insert_with(|| identity.clone()) != &identity {
             return Err(error::Error::Shutdown);
         }
-        let pairs = if request.user_token.starts_with("prok_") {
+        let pairs = if request.user_token.starts_with("site_") {
+            store::site_heartbeat(&self.db, &request)
+                .await
+                .map(|pair| vec![pair])
+        } else if request.user_token.starts_with("prok_") {
             store::pro_heartbeat(&self.db, &request).await
         } else {
             store::heartbeat(&self.db, &request)
@@ -284,6 +353,7 @@ async fn session(db: DatabaseConnection, tunnel: Box<dyn Tunnel>, clients: Clien
         dns_tiers: HashMap::new(),
         forwards: HashMap::new(),
         tokens: HashMap::new(),
+        addresses: HashMap::new(),
     });
     rpc.rpc_server().registry().register(
         WebServerServiceServer::new(Session {

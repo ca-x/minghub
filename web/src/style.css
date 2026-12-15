@@ -1714,3 +1714,6 @@ main input[class]::placeholder { color: color-mix(in srgb, var(--animal-text-col
 @media (prefers-reduced-motion: reduce) {
   .policy-tabs [role='tab'], .device-actions button { transition: none; }
 }
+.relay-sites { margin-block: 16px; overflow-wrap: anywhere; }
+.relay-site { border-top: 1px solid var(--animal-border-color-light); padding-top: 12px; }
+.relay-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }

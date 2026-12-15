@@ -1126,3 +1126,84 @@ async fn audit_cursor_preserves_filtered_pages_during_inserts() -> Result<()> {
     assert_eq!(read(None, None).await["rows"][0]["event"], "match5");
     Ok(())
 }
+
+#[tokio::test]
+async fn dedicated_relay_is_bound_and_rotatable() -> Result<()> {
+    let db = store::open("sqlite::memory:").await?;
+    account::ActiveModel {
+        name: Set("admin".into()),
+        role: Set("admin".into()),
+        workspace: Set("test".into()),
+        password: Set("fixture".into()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await?;
+    let base = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let hub = Hub::new(db.clone(), Some("127.0.0.1".into()), 22020, base).await?;
+    let state = State(hub.clone());
+    hub.sessions.lock().await.insert(
+        "test".into(),
+        Session {
+            name: "admin".into(),
+            hash: "fixture".into(),
+            expires: now() + 120,
+        },
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer test".parse()?);
+
+    let Json(result) = change(
+        state.clone(),
+        headers.clone(),
+        Json(Change::Create {
+            network_name: String::new(),
+            network_secret: String::new(),
+            name: "sites".into(),
+            shared: false,
+            peer: "tcp://relay.example.org:11010".into(),
+            no_tun: false,
+            disable_p2p: false,
+            ipv4_cidr: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let network = result["created"].clone();
+    let edit = |body: Value| {
+        sites::manage(
+            state.clone(),
+            headers.clone(),
+            Json(serde_json::from_value(body).unwrap()),
+        )
+    };
+    let input = json!({"network":network,"revision":1,"op":"add","tcp":"tcp://0.0.0.0:11010","udp":"udp://0.0.0.0:11010","public_tcp":"tcp://a.example.org:1234","public_udp":"udp://a.example.org:1234"});
+    let Json(site) = edit(input.clone()).await.unwrap();
+    assert_eq!(edit(input).await.unwrap_err(), StatusCode::CONFLICT);
+    let mut heartbeat = crate::wire::HeartbeatRequest {
+        machine_id: Some(Uuid::new_v4().into()),
+        user_token: site["credential"].as_str().unwrap().into(),
+        ..Default::default()
+    };
+    let (net, node) = store::site_heartbeat(&db, &heartbeat).await?;
+    assert_eq!(node.id, site["node"]);
+    let mut wrong = heartbeat.clone();
+    wrong.machine_id = Some(Uuid::new_v4().into());
+    assert!(store::site_heartbeat(&db, &wrong).await.is_err());
+    wrong = heartbeat.clone();
+    wrong.user_token = net.token;
+    assert!(store::heartbeat(&db, &wrong).await.is_err());
+    let Json(rotated) = edit(json!({"network":network,"node":node.id,"revision":2,"op":"rotate"}))
+        .await
+        .unwrap();
+    assert!(store::site_heartbeat(&db, &heartbeat).await.is_err());
+    heartbeat.user_token = rotated["credential"].as_str().unwrap().into();
+    store::site_heartbeat(&db, &heartbeat).await?;
+    let _ = edit(json!({"network":network,"node":node.id,"revision":3,"op":"revoke"}))
+        .await
+        .unwrap();
+    assert!(store::site_heartbeat(&db, &heartbeat).await.is_err());
+    Ok(())
+}

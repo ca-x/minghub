@@ -1,3 +1,4 @@
+import { RelaySites,type Site } from "./RelaySites"
 import { t, Preferences, brand } from './locale'
 import { apiUrl } from './endpoint'
 import { About, NetworkOption, RelayCheck, type License } from './Settings'
@@ -52,9 +53,11 @@ type Device = {
 }
 type User = { name: string; nickname: string | null; role: string; workspace: string }
 export type Overview = {
+  sites?: Site[]
   lazycat?: boolean
   maskAddresses: boolean | null
   workspaceName: string | null
+  files?: { mib: number; revision: number }
   tier: number
   tunnels: Tunnel[]
   sshCa: boolean
@@ -172,6 +175,8 @@ function AccessCode({ endpoint }: { endpoint: string }) {
 }
 
 export type Snapshot = {
+  listeners?:string[]
+  addresses?:string[]
   peer: number
   time: number
   running: boolean
@@ -1423,7 +1428,7 @@ function App() {
               </strong>
               {item.embedded ? (
                 <div>
-                  {t('已绑定 TCP / UDP')} {new URL(item.peer).port} · {data.peers[item.id]?.count ?? 0}{' '}
+                  {t('已绑定 TCP / UDP')} {new URL(item.peer).port} · {t('活动连接')} {data.peers[item.id]?.connections.length ?? '—'} · {data.peers[item.id]?.count ?? '—'}{' '}
                   {t('个对端。请在防火墙、Docker 和路由器上保持端口一致。')}
                   {data.peers[item.id]?.connections.map((conn, index) => (
                     <div key={index}>
@@ -1436,6 +1441,7 @@ function App() {
               ) : (
                 <div>{t('外部节点 · 无本地运行数据')}</div>
               )}
+              <RelaySites data={data} net={item} request={request} busy={busy} copy={copy} run={run} refresh={async()=>setData(await request('overview'))}/>
             </article>
           ))}
         </Card>
@@ -1566,6 +1572,21 @@ function App() {
               <label>{t('显示名称')}<Input name="name" maxLength={32} defaultValue={data.workspaceName ?? ''} placeholder={data.user.workspace === 'default' ? t('默认工作区') : data.user.workspace} /></label>
               <small>{t('所有成员可见，留空恢复默认名称。')}</small>
               <Button icon={<SaveIcon />} htmlType="submit" disabled={busy}>{t('保存名称')}</Button>
+            </form>
+          </details>}
+          {data.user.role === 'admin' && data.files && <details>
+            <summary><EditIcon /> {t('鸣文件中转')} · {data.files.mib ? data.files.mib + ' MiB' : t('已关闭')}</summary>
+            <form key={data.files.revision} onSubmit={event => {
+              const mib = Number(form(event).mib)
+              run(async () => {
+                await request('change', { action: 'file_limit', mib, revision: data.files!.revision })
+                setData(await request('overview'))
+                notify(t('文件中转设置已保存'))
+              })
+            }}>
+              <label>{t('单文件上限（MiB）')}<Input name="mib" required pattern="([0-9]|[1-5][0-9]|6[0-4])" inputMode="numeric" defaultValue={String(data.files.mib)} /></label>
+              <small>{t('可设为 1–64，填 0 关闭。降低上限会取消超限传输。文件在服务端内存中最多保留 5 分钟。')}</small>
+              <Button icon={<SaveIcon />} htmlType="submit" disabled={busy}>{t('保存设置')}</Button>
             </form>
           </details>}
           <ul className="members">
