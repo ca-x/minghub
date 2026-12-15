@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: Build one GUI target or the full release matrix
+        description: Build one platform (including Windows CLI) or the full release matrix
         type: choice
         default: all
         options: [all, linux, windows, macos, android, ios]
@@ -133,20 +133,22 @@ jobs:
           path: ming/.nsh/out/release/
           if-no-files-found: error
   cli:
-    if: "!inputs.platform || inputs.platform == 'all'"
-    runs-on: ${{ matrix.runner }}
+    if: "!inputs.platform || inputs.platform == 'all' || inputs.platform == 'windows'"
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu}
-          - {runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu}
-          - {runner: ubuntu-24.04, target: x86_64-unknown-linux-musl}
-          - {runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl}
-          - {runner: windows-2025, target: x86_64-pc-windows-msvc, driver: amd64}
-          - {runner: windows-11-arm, target: aarch64-pc-windows-msvc, driver: arm64}
-          - {runner: macos-15-intel, target: x86_64-apple-darwin}
-          - {runner: macos-15, target: aarch64-apple-darwin}
+        target: ${{ fromJSON(inputs.platform == 'windows' && '["x86_64-pc-windows-msvc","aarch64-pc-windows-msvc"]' || '["x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu","x86_64-unknown-linux-musl","aarch64-unknown-linux-musl","x86_64-pc-windows-msvc","aarch64-pc-windows-msvc","x86_64-apple-darwin","aarch64-apple-darwin"]') }}
+    runs-on: >-
+      ${{ fromJSON('{
+        "x86_64-unknown-linux-gnu":"ubuntu-24.04",
+        "aarch64-unknown-linux-gnu":"ubuntu-24.04-arm",
+        "x86_64-unknown-linux-musl":"ubuntu-24.04",
+        "aarch64-unknown-linux-musl":"ubuntu-24.04-arm",
+        "x86_64-pc-windows-msvc":"windows-2025",
+        "aarch64-pc-windows-msvc":"windows-11-arm",
+        "x86_64-apple-darwin":"macos-15-intel",
+        "aarch64-apple-darwin":"macos-15"
+      }')[matrix.target] }}
     env:
       TARGET: ${{ matrix.target }}
     defaults:
@@ -180,7 +182,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             cp "$bin.exe" release/
             python ming/windows/resources.py release/ming-cli.exe
-            python ming/windows/wintun.py release "${{ matrix.driver }}"
+            python ming/windows/wintun.py release "${{ startsWith(matrix.target, 'aarch64') && 'arm64' || 'amd64' }}"
             release/ming-cli.exe --version
             python -c 'import shutil,os;shutil.make_archive("ming-cli-"+os.environ["TARGET"],"zip","release")'
           else

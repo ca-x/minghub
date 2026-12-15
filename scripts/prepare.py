@@ -45,6 +45,20 @@ def prepare(tmp):
         folder = tmp / name
         if not folder.exists():
             unpack(name, commit, folder)
+            # GitHub source archives leave gitlinks empty. Match the exact
+            # WinDivert revision pinned by the Rust wrapper on Windows.
+            if os.name == 'nt' and name == 'windivert-rust':
+                vendor = folder / 'windivert-sys' / 'vendor'
+                pins = {
+                    '3279353956cfe53408d6085f6caf3909a4253582': '4edd2a9818fe8f72b2c5fe92220274af1053db1e',
+                }
+                if commit not in pins:
+                    raise SystemExit(f'Update the WinDivert submodule pin for {commit}')
+                if vendor.exists():
+                    vendor.rmdir()  # only an empty gitlink placeholder
+                unpack('WinDivert', pins[commit], vendor)
+                if not (vendor / 'dll' / 'windivert.c').is_file():
+                    raise SystemExit('WinDivert source missing from submodule archive')
         manifests = [path for path in folder.rglob('Cargo.toml') if
                      tomllib.loads(path.read_text()).get('package', {}).get('name') == package['name']]
         if not manifests:
