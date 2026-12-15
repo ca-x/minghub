@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::wire::HeartbeatRequest;
 
 pub mod access;
+pub mod address_hold;
 pub mod retired;
 
 pub mod account {
@@ -287,6 +288,21 @@ pub mod wg_client {
 
 pub async fn reserved_ips(db: &impl ConnectionTrait, network: i32) -> Result<Vec<String>> {
     use sea_orm::QuerySelect;
+    let mut reserved = wireguard_ips(db, network).await?;
+    reserved.extend(
+        address_hold::Entity::find()
+            .filter(address_hold::Column::Network.eq(network))
+            .select_only()
+            .column(address_hold::Column::Ip)
+            .into_tuple::<String>()
+            .all(db)
+            .await?,
+    );
+    Ok(reserved)
+}
+
+pub async fn wireguard_ips(db: &impl ConnectionTrait, network: i32) -> Result<Vec<String>> {
+    use sea_orm::QuerySelect;
     Ok(wg_client::Entity::find()
         .filter(wg_client::Column::Network.eq(network))
         .select_only()
@@ -480,6 +496,7 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         schema.create_table_from_entity(file_limit::Entity),
         schema.create_table_from_entity(account::Entity),
         schema.create_table_from_entity(device::Entity),
+        schema.create_table_from_entity(address_hold::Entity),
         schema.create_table_from_entity(retired::Entity),
         schema.create_table_from_entity(audit::Entity),
         schema.create_table_from_entity(policy::Entity),
@@ -600,6 +617,10 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
     .await?;
     tx.execute_unprepared("CREATE UNIQUE INDEX IF NOT EXISTS device_ip ON devices(network,ip)")
         .await?;
+    tx.execute_unprepared(
+        "CREATE INDEX IF NOT EXISTS address_hold_node ON device_address_holds(node)",
+    )
+    .await?;
     tx.execute_unprepared(
         "CREATE INDEX IF NOT EXISTS approved_machines ON devices(status,machine)",
     )

@@ -191,6 +191,9 @@ impl Remote {
                 self.dns_tiers.remove(&node.id);
                 self.forwards.remove(&node.id);
             }
+            if store::address_hold::pending(db, &node.id).await? {
+                store::address_hold::confirm_stopped(db, &node.id).await?;
+            }
             return Ok(());
         }
         let forwards = crate::tunnels::forwards(db, &node).await?;
@@ -260,6 +263,26 @@ impl Remote {
             && node.running
             && !node.failed
         {
+            if store::address_hold::pending(db, &node.id).await?
+                && let Ok(Ok(response)) = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    self.client.collect_network_info(
+                        BaseController::default(),
+                        manage::CollectNetworkInfoRequest { inst_ids: vec![id] },
+                    ),
+                )
+                .await
+                && let Some(info) = response.info.and_then(|mut data| data.map.remove(&node.id))
+                && info.running
+                && info.error_msg.is_none()
+                && info
+                    .my_node_info
+                    .and_then(|info| info.virtual_ipv4)
+                    .and_then(|ipv4| ipv4.address)
+                    .is_some_and(|address| address.to_string() == node.ip)
+            {
+                store::address_hold::confirm(db, &net, &node).await?;
+            }
             return Ok(());
         }
         let base = store::policy::Entity::find_by_id(net.id.to_string())

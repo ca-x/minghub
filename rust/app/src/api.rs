@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     license, relay,
-    store::{self, account, audit, device, history, network, now, policy},
+    store::{self, account, address_hold, audit, device, history, network, now, policy},
 };
 use anyhow::{Result, ensure};
 use axum::{
@@ -14,8 +14,8 @@ use axum::{
 };
 use easytier::instance::factory::NativeCoreInstance;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter,
-    QueryOrder, QuerySelect, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -283,20 +283,31 @@ async fn update_password(
 async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
     let user = hub.user(&headers).await?;
     let workspace = &user.workspace;
+    let tx = hub.db.begin().await.map_err(internal)?;
     let networks = network::Entity::find()
         .filter(network::Column::Workspace.eq(workspace))
         .order_by_asc(network::Column::Id)
-        .all(&hub.db)
+        .all(&tx)
         .await
         .map_err(internal)?;
-    let checks = hub.checks.lock().await.snapshot(&networks);
     let devices = device::Entity::find()
         .filter(device::Column::Status.ne("deleted"))
         .filter(device::Column::Network.is_in(networks.iter().map(|net| net.id)))
         .order_by_desc(device::Column::Seen)
-        .all(&hub.db)
+        .all(&tx)
         .await
         .map_err(internal)?;
+    let pending_addresses = address_hold::Entity::find()
+        .filter(address_hold::Column::Network.is_in(networks.iter().map(|net| net.id)))
+        .select_only()
+        .column(address_hold::Column::Node)
+        .distinct()
+        .into_tuple::<String>()
+        .all(&tx)
+        .await
+        .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    let checks = hub.checks.lock().await.snapshot(&networks);
     let deadlines: HashMap<_, _> = store::access::binding::Entity::find()
         .filter(store::access::binding::Column::Network.is_in(networks.iter().map(|net| net.id)))
         .all(&hub.db)
@@ -419,7 +430,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .filter(|_| user.role != "viewer")
         .and_then(|_| terminal::subject(&user));
     Ok(Json(
-        json!({"checks":checks,"fakeTcp":relay::fake_tcp_available(),"sites":sites,"files":{"mib":files.mib,"revision":files.revision},"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"deadlines":deadlines,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"checks":checks,"fakeTcp":relay::fake_tcp_available(),"sites":sites,"files":{"mib":files.mib,"revision":files.revision},"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"pendingAddresses":pending_addresses,"deadlines":deadlines,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -772,6 +783,38 @@ enum Change {
     },
 }
 
+async fn save_policy_history(
+    tx: &DatabaseTransaction,
+    actor: &account::Model,
+    id: i32,
+    revision: i32,
+    target: &str,
+    body: String,
+) -> Result<()> {
+    history::ActiveModel {
+        network: Set(id),
+        target: Set(target.to_owned()),
+        revision: Set(revision),
+        body: Set(body),
+        replaced_by: Set(actor.name.clone()),
+        time: Set(now()),
+        ..Default::default()
+    }
+    .insert(tx)
+    .await?;
+    let obsolete = history::Entity::find()
+        .filter(history::Column::Target.eq(target))
+        .order_by_desc(history::Column::Id)
+        .offset(10)
+        .limit(1)
+        .one(tx)
+        .await?;
+    if let Some(old) = obsolete {
+        history::Entity::delete_by_id(old.id).exec(tx).await?;
+    }
+    Ok(())
+}
+
 async fn change(
     State(hub): State<Shared>,
     headers: HeaderMap,
@@ -1010,7 +1053,7 @@ async fn apply(
                 .all(&tx)
                 .await
                 .map_err(internal)?;
-            if !store::reserved_ips(&tx, id)
+            if !store::wireguard_ips(&tx, id)
                 .await
                 .map_err(internal)?
                 .is_empty()
@@ -1021,6 +1064,11 @@ async fn apply(
                 return Err(StatusCode::CONFLICT);
             }
             store::access::invalidate(&tx, id, true)
+                .await
+                .map_err(internal)?;
+            address_hold::Entity::delete_many()
+                .filter(address_hold::Column::Network.eq(id))
+                .exec(&tx)
                 .await
                 .map_err(internal)?;
             store::retired::Entity::delete_many()
@@ -1123,27 +1171,41 @@ async fn apply(
                 .await
                 .map_err(internal)?
                 .ok_or(StatusCode::NOT_FOUND)?;
-            if !(2..=254).contains(&ip.octets()[3])
-                || !ip.to_string().starts_with(&format!("{}.", net.subnet))
-            {
+            let ip = ip.to_string();
+            let Some(last) = ip.strip_prefix(&format!("{}.", net.subnet)) else {
                 return Err(StatusCode::BAD_REQUEST);
+            };
+            if net.revision != revision {
+                return Err(StatusCode::PRECONDITION_FAILED);
             }
-            if node.running
-                || store::reserved_ips(&tx, net.id)
+            if node.ip == ip {
+                return Ok(Json(json!({})));
+            }
+            if matches!(last, "0" | "1" | "255")
+                || store::wireguard_ips(&tx, net.id)
                     .await
                     .map_err(internal)?
-                    .contains(&ip.to_string())
-                || node.status == "approved"
-                || net.revision != revision
-                || device::Entity::find()
-                    .filter(device::Column::Network.eq(net.id))
-                    .filter(device::Column::Ip.eq(ip.to_string()))
+                    .contains(&ip)
+                || address_hold::Entity::find_by_id((net.id, ip.clone()))
                     .one(&tx)
                     .await
                     .map_err(internal)?
-                    .is_some()
+                    .is_some_and(|hold| hold.node != id)
+            {
+                return Err(StatusCode::UNPROCESSABLE_ENTITY);
+            }
+            if device::Entity::find()
+                .filter(device::Column::Network.eq(net.id))
+                .filter(device::Column::Ip.eq(&ip))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .is_some()
             {
                 return Err(StatusCode::CONFLICT);
+            }
+            if node.status == "approved" || node.running || node.failed {
+                address_hold::remember(&tx, &node).await.map_err(internal)?;
             }
             let policies = policy::Entity::find()
                 .filter(policy::Column::Network.eq(net.id))
@@ -1151,17 +1213,31 @@ async fn apply(
                 .await
                 .map_err(internal)?;
             for entry in policies {
-                let config: Value = serde_json::from_str(&entry.body).map_err(internal)?;
-                if config["exit_nodes"]
-                    .as_array()
-                    .is_some_and(|exits| exits.iter().any(|exit| exit == &node.ip))
+                let mut config: Value = serde_json::from_str(&entry.body).map_err(internal)?;
+                if let Some(exits) = config["exit_nodes"].as_array_mut()
+                    && exits.iter().any(|exit| exit == &node.ip)
                 {
-                    return Err(StatusCode::CONFLICT);
+                    for exit in exits.iter_mut().filter(|exit| **exit == node.ip) {
+                        *exit = json!(ip);
+                    }
+                    save_policy_history(
+                        &tx,
+                        &actor,
+                        net.id,
+                        revision,
+                        &entry.target,
+                        entry.body.clone(),
+                    )
+                    .await
+                    .map_err(internal)?;
+                    let mut row = entry.into_active_model();
+                    row.body = Set(serde_json::to_string(&config).map_err(internal)?);
+                    row.update(&tx).await.map_err(internal)?;
                 }
             }
             let event = format!("分配地址：{id} · {} → {ip}", node.ip);
             let mut row = node.into_active_model();
-            row.ip = Set(ip.to_string());
+            row.ip = Set(ip);
             row.update(&tx).await.map_err(internal)?;
             let mut network = net.into_active_model();
             network.revision = Set(revision + 1);
@@ -1257,7 +1333,10 @@ async fn apply(
             network.update(&tx).await.map_err(internal)?;
             let event = format!("删除设备：{} ({})", node.hostname, node.ip);
             // Keep the instance ID and machine binding so late heartbeats
-            // still withdraw the old instance. The unique IP slot is released.
+            // still withdraw the old instance. Preserve addresses for an in-flight move.
+            if address_hold::pending(&tx, &id).await.map_err(internal)? {
+                address_hold::remember(&tx, &node).await.map_err(internal)?;
+            }
             let mut row = node.into_active_model();
             row.ip = Set(format!("deleted:{id}"));
             row.status = Set("deleted".into());
@@ -1456,32 +1535,16 @@ async fn apply(
                         .map_err(|_| StatusCode::BAD_REQUEST)?;
                 }
             }
-            history::ActiveModel {
-                network: Set(id),
-                target: Set(target.clone()),
-                revision: Set(revision),
-                body: Set(previous.map_or_else(|| "{}".into(), |row| row.body)),
-                replaced_by: Set(actor.name.clone()),
-                time: Set(now()),
-                ..Default::default()
-            }
-            .insert(&tx)
+            save_policy_history(
+                &tx,
+                &actor,
+                id,
+                revision,
+                &target,
+                previous.map_or_else(|| "{}".into(), |row| row.body),
+            )
             .await
             .map_err(internal)?;
-            let obsolete = history::Entity::find()
-                .filter(history::Column::Target.eq(&target))
-                .order_by_desc(history::Column::Id)
-                .offset(10)
-                .limit(1)
-                .one(&tx)
-                .await
-                .map_err(internal)?;
-            if let Some(old) = obsolete {
-                history::Entity::delete_by_id(old.id)
-                    .exec(&tx)
-                    .await
-                    .map_err(internal)?;
-            }
             policy::Entity::delete_by_id(target.clone())
                 .exec(&tx)
                 .await

@@ -1857,18 +1857,23 @@ article[hidden] { display: none; }
 .access-time > :first-child [role='dialog'] { left: 0 !important; right: auto !important; }
 
 .deleted-device-search {
-  display: flex;
+  flex-direction: row;
   align-items: center;
-  flex-wrap: wrap;
   gap: 0.625rem;
+  width: 100%;
+  max-width: 32rem;
+  margin: 0;
 }
 .deleted-device-search > :first-child {
-  flex: 1 1 10rem;
+  flex: 1;
   min-width: 0;
-  max-width: 24rem;
+}
+.deleted-device-search > button {
+  flex: none;
 }
 .deleted-device-meta {
   display: grid;
   gap: 0.25rem;
   overflow-wrap: anywhere;
 }
+.device-address-form { margin: 0; }

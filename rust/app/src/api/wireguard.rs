@@ -281,12 +281,12 @@ pub(super) async fn manage(
                 .all(&tx)
                 .await
                 .map_err(internal)?;
+            let reserved = store::reserved_ips(&tx, network).await.map_err(internal)?;
             let ip = (2..=254)
                 .rev()
                 .map(|last| format!("{}.{last}", net.subnet))
                 .find(|addr| {
-                    !occupied.iter().any(|row| row.ip == *addr)
-                        && !rows.iter().any(|row| row.ip == *addr)
+                    !occupied.iter().any(|row| row.ip == *addr) && !reserved.contains(addr)
                 })
                 .ok_or(StatusCode::CONFLICT)?;
             wg_client::ActiveModel {

@@ -26,7 +26,7 @@ import { Sessions, type Session } from './Sessions'
 import { QRCodeCanvas } from 'qrcode.react'
 import { QrCodeIcon } from 'naive-icons'
 import { AuditLog, WireGuard, PolicyDiff } from './NetworkTools'
-import { DeleteNetwork, PeerCheck } from './NetworkActions'
+import { DeleteNetwork, DeviceAddress, PeerCheck } from './NetworkActions'
 import { Address, AddressEditor, AddressPreference, AddressPrivacy } from './Address'
 
 type Network = {
@@ -76,6 +76,7 @@ export type Overview = {
   user: User
   networks: Network[]
   devices: Device[]
+  pendingAddresses?: string[]
   deadlines?: Record<string, number>
   members: User[]
   audit: { id: number; actor: string; time: number; event: string }[]
@@ -757,6 +758,12 @@ function App() {
       throw Error(t('请输入有效的域名或 IPv4 地址，不含协议、端口或路径。'))
     if (response.status === 409 && body && 'action' in body && body.action === 'delete_network')
       throw Error(t('请先撤销已批准的设备和 WireGuard 客户端，等待在线实例停止。'))
+    if (path === 'change' && body && 'action' in body && body.action === 'assign') {
+      if (response.status === 400) throw Error(t('地址不在当前网段。'))
+      if (response.status === 409) throw Error(t('地址已被设备占用。'))
+      if (response.status === 422) throw Error(t('地址已保留，请使用其他地址。'))
+      if (response.status === 412) throw Error(t('网络配置已更新，请刷新后重试。'))
+    }
     if (!response.ok)
       throw Error(
         (
@@ -1451,39 +1458,14 @@ function App() {
                           </div>
                         )}
                       </div>
-                      {editable && node.status !== 'approved' && !node.running && (
-                        <details>
-                          <summary>{t('分配固定 IP')}</summary>
-                          <form
-                            key={node.ip}
-                            onSubmit={(event) => {
-                              const { last } = form(event)
-                              change({
-                                action: 'assign',
-                                id: node.id,
-                                ip: `${net.subnet}.${Number(last)}`,
-                                revision: net.revision,
-                              })
-                            }}
-                          >
-                            <label>
-                              {net.subnet}
-                              {t('.（可选 2–254）')}
-                              <Input
-                                name="last"
-                                type="number"
-                                required
-                                min={2}
-                                max={254}
-                                defaultValue={node.ip.split('.').pop()}
-                              />
-                            </label>
-                            <Button icon={<SaveIcon />} htmlType="submit" disabled={busy}>
-                              {t('保存地址')}
-                            </Button>
-                          </form>
-                        </details>
-                      )}
+                      {active === 'info' && <DeviceAddress address={node.ip} subnet={net.subnet} editable={editable && !busy}
+                        online={connected} running={node.status === 'approved' && node.running && !node.failed}
+                        pending={data.pendingAddresses?.includes(node.id) ?? false}
+                        requiresApply={node.status === 'approved'}
+                        save={async ip => {
+                          await request('change', { action: 'assign', id: node.id, ip, revision: net.revision })
+                          setData(await request('overview'))
+                        }} />}
                       </div>
                       {diagnose && active === 'diagnostics' && (
                         <Diagnostics

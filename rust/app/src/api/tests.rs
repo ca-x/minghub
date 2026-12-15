@@ -704,7 +704,7 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         change(state.clone(), headers.clone(), Json(assign(1, 1)))
             .await
             .unwrap_err(),
-        StatusCode::BAD_REQUEST
+        StatusCode::UNPROCESSABLE_ENTITY
     );
     let _ = change(state.clone(), headers.clone(), Json(assign(3, 1)))
         .await
@@ -1531,5 +1531,147 @@ async fn deleted_devices_can_reenroll_with_the_same_key_and_be_purged() -> Resul
             .await?
             .is_none()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn approved_device_address_changes_reserve_the_old_ip_until_confirmation() -> Result<()> {
+    let db = store::open("sqlite::memory:").await?;
+    let admin = account::ActiveModel {
+        name: Set("admin".into()),
+        role: Set("admin".into()),
+        workspace: Set("lab".into()),
+        password: Set("fixture".into()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await?;
+    let hub = Hub::new(db.clone(), None, 22020, 11010).await?;
+    hub.sessions.lock().await.insert(
+        "session".into(),
+        Session {
+            name: admin.name,
+            hash: admin.password,
+            expires: now() + 60,
+        },
+    );
+    let state = State(hub);
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer session".parse()?);
+    let net = network::ActiveModel {
+        workspace: Set("lab".into()),
+        name: Set("addresses".into()),
+        mesh: Set("addresses".into()),
+        secret: Set("fixture".into()),
+        token: Set("dek_test".into()),
+        peer: Set("tcp://127.0.0.1:11010".into()),
+        subnet: Set("10.77.1".into()),
+        revision: Set(1),
+        embedded: Set(false),
+        no_tun: Set(true),
+        disable_p2p: Set(false),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await?;
+    let request = || HeartbeatRequest {
+        machine_id: Some(Uuid::new_v4().into()),
+        hostname: "device".into(),
+        user_token: net.token.clone(),
+        ..Default::default()
+    };
+    let (_, first) = store::heartbeat(&db, &request(), None).await?;
+    let (_, other) = store::heartbeat(&db, &request(), None).await?;
+    let mut node = first.clone().into_active_model();
+    node.status = Set("approved".into());
+    node.note = Set(Some("preserved".into()));
+    node.running = Set(true);
+    node.update(&db).await?;
+    let original_policy = json!({"exit_nodes":[first.ip],"mtu":1300});
+    let policy_id = net.id.to_string();
+    policy::ActiveModel {
+        target: Set(policy_id.clone()),
+        network: Set(net.id),
+        body: Set(original_policy.to_string()),
+    }
+    .insert(&db)
+    .await?;
+    store::wg_client::ActiveModel {
+        id: Set("wireguard".into()),
+        name: Set("reserved".into()),
+        network: Set(net.id),
+        ip: Set("10.77.1.254".into()),
+        paused: Set(true),
+    }
+    .insert(&db)
+    .await?;
+    let assign = async |ip: &str, revision| {
+        change(
+            state.clone(),
+            headers.clone(),
+            Json(Change::Assign {
+                id: first.id.clone(),
+                ip: ip.parse().unwrap(),
+                revision,
+            }),
+        )
+        .await
+    };
+    for (ip, revision, status) in [
+        ("10.77.2.5", 1, StatusCode::BAD_REQUEST),
+        ("10.77.1.1", 1, StatusCode::UNPROCESSABLE_ENTITY),
+        ("10.77.1.254", 1, StatusCode::UNPROCESSABLE_ENTITY),
+        (other.ip.as_str(), 1, StatusCode::CONFLICT),
+        ("10.77.1.40", 0, StatusCode::PRECONDITION_FAILED),
+    ] {
+        assert_eq!(assign(ip, revision).await.unwrap_err(), status);
+    }
+    let current = || device::Entity::find_by_id(&first.id).one(&db);
+    assert_eq!(current().await?.unwrap().ip, first.ip);
+    let _ = assign("10.77.1.40", 1).await.unwrap();
+    let online = current().await?.unwrap();
+    assert_eq!(online.ip, "10.77.1.40");
+    assert!(online.running && online.status == "approved" && online.machine == first.machine);
+    assert_eq!(online.note.as_deref(), Some("preserved"));
+    assert_eq!(
+        overview(state.clone(), headers.clone()).await.unwrap().0["pendingAddresses"],
+        json!([first.id])
+    );
+    let (_, next) = store::heartbeat(&db, &request(), None).await?;
+    assert_ne!(next.ip, first.ip, "unconfirmed address must not be reused");
+    let saved = policy::Entity::find_by_id(&policy_id)
+        .one(&db)
+        .await?
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&saved.body)?,
+        json!({"exit_nodes":["10.77.1.40"],"mtu":1300})
+    );
+    let saved_history = history::Entity::find()
+        .filter(history::Column::Target.eq(policy_id))
+        .one(&db)
+        .await?
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&saved_history.body)?,
+        original_policy
+    );
+    let mut node = online.clone().into_active_model();
+    node.running = Set(false);
+    node.seen = Set(0);
+    node.update(&db).await?;
+    let _ = assign("10.77.1.41", 2).await.unwrap();
+    let offline = current().await?.unwrap();
+    assert!(!offline.running && offline.status == "approved" && offline.machine == first.machine);
+    assert_eq!(offline.ip, "10.77.1.41");
+    let mut stale_net = net.clone();
+    stale_net.revision = 2;
+    address_hold::confirm(&db, &stale_net, &online).await?;
+    assert!(address_hold::pending(&db, &first.id).await?);
+    let current_net = network::Entity::find_by_id(net.id).one(&db).await?.unwrap();
+    address_hold::confirm(&db, &current_net, &offline).await?;
+    assert!(!address_hold::pending(&db, &first.id).await?);
+    let (_, reclaimed) = store::heartbeat(&db, &request(), None).await?;
+    assert_eq!(reclaimed.ip, first.ip);
     Ok(())
 }

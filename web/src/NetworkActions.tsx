@@ -1,7 +1,8 @@
-import { useState } from 'react'
-import { Button, Modal, Tag } from 'animal-island-ui'
-import { ActivityIcon, TrashIcon } from 'naive-icons'
+import { useId, useState } from 'react'
+import { Button, Input, Modal, Tag } from 'animal-island-ui'
+import { ActivityIcon, EditIcon, TrashIcon } from 'naive-icons'
 import { t } from './locale'
+import { Address } from './Address'
 
 export const results = {
   ok: t('EasyTier 握手成功'),
@@ -15,6 +16,61 @@ export const results = {
 }
 
 type Check = { status: keyof typeof results; elapsedMs?: number }
+
+export function DeviceAddress({ address, subnet, editable, online, running, pending, requiresApply, save }: {
+  address: string
+  subnet: string
+  editable: boolean
+  online: boolean
+  running: boolean
+  pending: boolean
+  requiresApply: boolean
+  save: (ip: string) => Promise<void>
+}) {
+  const formId = useId()
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [last, setLast] = useState('')
+  const [error, setError] = useState('')
+  async function submit() {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await save(`${subnet}.${Number(last)}`)
+      setOpen(false)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('操作失败'))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <div className="row">
+    <span>{t('虚拟 IP')} · <Address>{address}</Address></span>
+    {editable && <Button size="small" icon={<EditIcon />} onClick={() => {
+      setLast(address.split('.').at(-1) ?? '')
+      setError('')
+      setOpen(true)
+    }}>{t('修改地址')}</Button>}
+    {pending && <small role="status">{online ? t('等待设备应用新地址') : t('设备重连后应用新地址')}</small>}
+    {!pending && online && running && <small role="status">{t('地址已生效')}</small>}
+    <Modal open={open} title={t('修改地址')} typewriter={false} width="min(440px, 92vw)"
+      maskClosable={!busy} onClose={() => { if (!busy) setOpen(false) }} footer={<div className="row">
+        <Button disabled={busy} onClick={() => setOpen(false)}>{t('取消')}</Button>
+        <Button type="primary" htmlType="submit" form={formId} loading={busy} disabled={busy}>{t('保存地址')}</Button>
+      </div>}>
+      <form id={formId} className="device-address-form" onSubmit={event => { event.preventDefault(); void submit() }}>
+        <label>
+          {t('地址末段')} · {subnet}.
+          <Input type="number" required min={2} max={254} autoFocus value={last}
+            disabled={busy} onChange={event => setLast(event.target.value)} />
+        </label>
+        {requiresApply && <small>{online ? t('修改会重新下发配置，连接可能短暂中断。') : t('设备重连后应用新地址')}</small>}
+        {error && <span role="alert">{error}</span>}
+      </form>
+    </Modal>
+  </div>
+}
 
 export function PeerCheck({ check }: { check: () => Promise<Check> }) {
   const [busy, setBusy] = useState(false)
