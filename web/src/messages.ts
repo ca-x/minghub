@@ -1,4 +1,5 @@
 export const messages = {
+  移除配置: 'Remove configuration',
   '筛选网络或中继设备': 'Filter by network or relay device',
   '中继已上报不支持该协议': 'Transport unavailable on this relay',
   '专用中继占用设备名额，建议为扩展协议保留 TCP 或 UDP 兜底。': 'A dedicated relay takes one device slot. Keep TCP or UDP as a fallback for optional transports.',

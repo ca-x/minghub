@@ -116,7 +116,7 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
   const [node, choose] = useState('new')
   const [isBuiltin, setBuiltin] = useState(false)
   const [revision, setRevision] = useState(net.revision)
-  const [draft, setDraft] = useState<Endpoint[]>([])
+  const [draft, setDraft] = useState<(Endpoint & { original?: Endpoint })[]>([])
   const [unit, setUnit] = useState('')
   const [script, setScript] = useState('')
   const [message, report] = useState('')
@@ -143,7 +143,8 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
     setBuiltin(local)
     choose(host ? 'new' : (available[0]?.id ?? ''))
     setEdit(s)
-    setDraft(local ? (net.transports ?? []) : s ? current(s) : basic.map(defaults))
+    const saved = local ? (net.transports ?? []) : s ? current(s) : null
+    setDraft(saved ? saved.map((original) => ({ ...original, original })) : basic.map(defaults))
   }
   function patch(p: Protocol, fields: Partial<Endpoint>) {
     setDraft((old) =>
@@ -253,12 +254,20 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
             event.preventDefault()
             const fields = Object.fromEntries(new FormData(event.currentTarget))
             const endpoints = draft
-              .filter((ep) => ep.enabled || ep.public)
+              .flatMap(({ original, ...ep }) => {
+                if (ep.enabled) return [ep]
+                // Keep saved settings on pause, but never persist an abandoned draft.
+                return original ? [{ ...original, enabled: false }] : []
+              })
               .map((ep) => ({
                 ...ep,
                 clients: ep.clients.filter((id) => id !== target && nodes.some((d) => d.id === id)),
               }))
             if (isBuiltin) {
+              if (revision === net.revision && JSON.stringify(endpoints) === JSON.stringify(net.transports ?? [])) {
+                setEdit(undefined)
+                return
+              }
               if (!window.confirm(t('连接可能短暂中断，保存并重启本网络中继？'))) return
               run(async () => {
                 await request('embedded', { network: net.id, revision, endpoints })
@@ -341,6 +350,14 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
                       onChange={(enabled) => patch(p, { enabled })}
                     />
                     <strong>{p === 'faketcp' ? 'FakeTCP' : p.toUpperCase()}</strong>
+                    {ep?.original && !ep.enabled && (
+                      <Button
+                        htmlType="button"
+                        onClick={() => setDraft((old) => old.filter((e) => e.protocol !== p))}
+                      >
+                        {t('移除配置')}
+                      </Button>
+                    )}
                   </div>
                   {unavailable && <small>{t('中继已上报不支持该协议')}</small>}
                   {ep?.enabled && (
