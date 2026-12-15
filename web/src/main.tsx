@@ -118,7 +118,7 @@ function dnsName(data: Overview, net: Network, node: Device) {
   return host ? `${host}.${domain.replace(/\.$/, '')}` : ''
 }
 
-function MingInvite({ id, copy, request }: { id: number, copy: (link: string) => void, request: (path: string, body: object) => Promise<{ link: string, ttl: number }> }) {
+function MingInvite({ id, server, endpoint, copy, request }: { id: number, server: string, endpoint: string, copy: (link: string) => void, request: (path: string, body: object) => Promise<{ link: string, ttl: number }> }) {
   const [link, setLink] = useState('')
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -149,7 +149,20 @@ function MingInvite({ id, copy, request }: { id: number, copy: (link: string) =>
     finally { setPending(false) }
   }
   return <div className="stack">
-    <small>{t('使用鸣扫码或在本机打开。接入码仅可兑换一次，重新生成后旧码失效。')}</small>
+    <strong>{t('TCP 接入')}</strong>
+    <div className="address"><Address>{server}</Address></div>
+    <small>{t('只需能访问配置端口，无需登录控制台。将完整链接粘贴到鸣的「连接 → 接入链接」，或用鸣扫码。')}</small>
+    <div className="row">
+      {navigator.clipboard && <Button type="primary" icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制 TCP 接入链接')}</Button>}
+      <AccessCode key={endpoint} endpoint={endpoint} />
+    </div>
+    <details>
+      <summary>{t('手动复制完整链接')}</summary>
+      <div className="address"><Address>{endpoint}</Address></div>
+    </details>
+    <small>{t('链接和二维码含长期接入密钥，请勿转发。连接后请在控制台核对并批准设备。')}</small>
+    <strong>{t('一次性接入码')}</strong>
+    <small>{t('设备需要能访问 Web 控制台。每个码只能兑换一次，重新生成后旧码失效。')}</small>
     {link && seconds > 0 && <div className="access-qr">
       <QRCodeCanvas value={link} size={320} level="M" marginSize={4} role="img" aria-label={t('设备接入二维码')} />
       <small>{seconds} s</small>
@@ -1058,7 +1071,7 @@ function App() {
                                 onClick={() => setClient(type)}>{type === 'core' ? 'Core / GUI' : type === 'ming' ? t('鸣') : 'EasyTier Pro'}</Button>
                             ))}
                           </div>
-                          {client === 'ming' ? <MingInvite key={net.id} id={net.id} copy={copy} request={request} /> : client === 'pro' ? <>
+                          {client === 'ming' ? <MingInvite key={net.id} id={net.id} server={server} endpoint={endpoint} copy={copy} request={request} /> : client === 'pro' ? <>
                             <strong>{t('配置服务器地址')}</strong>
                             <div className="row spread">
                               <div className="address"><Address>{server}</Address></div>
