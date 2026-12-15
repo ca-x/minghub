@@ -182,9 +182,14 @@ export function Topology({
                             {t('经 Peer')} {peer} {t('可达 ·')} {onward.length}
                           </small>
                           {onward.map((route) => (
-                            <div key={route.peer}>
-                              ↳ {route.host || `Peer ${route.peer}`} · {route.ip || t('无虚拟 IP')}{' '}
-                              {route.subnets.join(' · ')}
+                            <div className="next-hop" key={route.peer}>
+                              <strong>{route.host || `Peer ${route.peer}`}</strong>
+                              <span>{route.ip || t('无虚拟 IP')}</span>
+                              {!!route.subnets.length && (
+                                <div>
+                                  {route.subnets.map((cidr) => <span key={cidr}>{cidr}</span>)}
+                                </div>
+                              )}
                             </div>
                           ))}
                         </div>

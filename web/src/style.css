@@ -286,9 +286,10 @@ summary:focus-visible {
   container-type: inline-size;
   max-height: 520px;
   overflow: auto;
-  background:
-    radial-gradient(var(--animal-border-color) 1px, transparent 1px) 0 0/16px 16px,
-    var(--animal-bg-color);
+  background: var(--animal-bg-color);
+  color: var(--animal-text-color);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
   padding: 14px;
   border-radius: 22px;
 }
@@ -310,8 +311,12 @@ summary:focus-visible {
   background: var(--mh-neighbor-bg);
   border-color: var(--mh-neighbor-border);
 }
+.fabric small,
 .lane {
-  font-size: 13px;
+  font-size: 15px;
+  line-height: 1.55;
+}
+.lane {
   text-align: center;
   font-variant-numeric: tabular-nums;
   font-weight: 700;
@@ -352,27 +357,63 @@ summary:focus-visible {
   }
 }
 .onward {
-  grid-column: 2 / 4;
-  border-right: 2px dashed var(--animal-border-color);
-  padding: 10px;
-  text-align: right;
-  font-size: 14px;
+  grid-column: 1 / -1;
+  margin-top: 12px;
+  border-top: 2px dashed var(--animal-border-color);
+  padding-top: 10px;
+  font-size: 15px;
 }
-@container (max-width: 480px) {
+.onward > small {
+  display: block;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.next-hop {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr);
+  align-items: baseline;
+  gap: 5px 14px;
+  padding-block: 7px;
+}
+.next-hop + .next-hop {
+  border-top: 1px solid var(--animal-border-color-light);
+}
+.next-hop > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.next-hop > div span {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  border-radius: 6px;
+  padding-inline: 6px;
+}
+@container (max-width: 600px) {
   .branch {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
   }
   .station {
     grid-row: 1;
-    font-size: 13px;
+    font-size: 15px;
   }
   .station small {
-    font-size: 11px;
+    font-size: 14px;
   }
   .branch > :nth-child(2),
-  .onward {
+  .next-hop > div {
     grid-column: 1 / -1;
+  }
+  .next-hop {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+@container (max-width: 310px) {
+  .next-hop, .branch {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .station {
+    grid-row: auto;
   }
 }
 .snapshot {
