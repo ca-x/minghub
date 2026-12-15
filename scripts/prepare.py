@@ -80,6 +80,15 @@ if not destination.exists():
 elif (destination / 'revision').read_text() != revision:
     raise SystemExit('Move .upstream aside and rerun to update EasyTier')
 
+# Thunk checks this optional feature before setting the Windows linker subsystem.
+# Declare it without enabling it so existing builds keep their linker defaults.
+thunk = destination / 'thunk/thunk-rs/Cargo.toml'
+if thunk.is_file():
+    manifest = thunk.read_text()
+    features = tomllib.loads(manifest).get('features', {})
+    if 'subsystem_console' not in features and 'subsystem_windows' in features:
+        thunk.write_text(manifest.replace('[features]\n', '[features]\nsubsystem_console = []\n', 1))
+
 # rustls 0.23.49 deprecated the pinned WebSocket crate's TLS builder.
 # Keep its provider selection and scope the exception to that one call.
 tls = destination / 'tokio-websockets/src/tls.rs'
