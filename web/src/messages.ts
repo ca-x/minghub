@@ -30,7 +30,7 @@ export const messages = {
   操作: 'Actions',
   加载更多: 'Load more',
   '设备记录将永久删除。审计日志会保留。': 'The device record will be permanently deleted. Audit logs will be kept.',
-  '设备会移到「已删除设备」，虚拟地址会释放。重新接入需要新的限时链接和审批。': 'The device moves to Deleted devices and releases its virtual IP. To enroll again, use a new timed link and approve the device.',
+  '设备会移到「已删除设备」，虚拟地址会释放。设备重新连接后需要再次审批。': 'The device moves to Deleted devices and releases its virtual IP. Approve the device again after it reconnects.',
   移除配置: 'Remove configuration',
   '筛选网络或中继设备': 'Filter by network or relay device',
   '中继已上报不支持该协议': 'Transport unavailable on this relay',

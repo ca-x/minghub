@@ -662,7 +662,7 @@ async fn limited_access(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let key = store::access::issue(&tx, &net, d.join_until, d.expires)
+    let key = store::access::issue(&tx, net.id, d.join_until, d.expires)
         .await
         .map_err(internal)?;
     store::log(&tx, &actor, format!("生成限时接入链接：{}", net.name))

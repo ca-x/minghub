@@ -160,6 +160,7 @@ impl Clients {
 struct Remote {
     client: Box<dyn WebClientService<Controller = BaseController> + Send>,
     identity: Option<(String, String)>,
+    device_id: Option<String>,
     applied: HashMap<String, i32>,
     dns_tiers: HashMap<String, u8>,
     forwards: HashMap<String, Vec<manage::PortForwardConfig>>,
@@ -355,9 +356,14 @@ impl WebServerService for Session {
         } else if request.user_token.starts_with("prok_") {
             store::pro_heartbeat(&self.db, &request).await
         } else {
-            store::heartbeat(&self.db, &request)
+            store::heartbeat(&self.db, &request, remote.device_id.as_deref())
                 .await
-                .map(|pair| vec![pair])
+                .map(|pair| {
+                    if pair.1.status != "deleted" {
+                        remote.device_id = Some(pair.1.id.clone());
+                    }
+                    vec![pair]
+                })
         }
         .map_err(|_| error::Error::Shutdown)?;
         let mut ids = Vec::new();
@@ -417,6 +423,7 @@ async fn session(db: DatabaseConnection, tunnel: Box<dyn Tunnel>, clients: Clien
     let remote = Mutex::new(Remote {
         client,
         identity: None,
+        device_id: None,
         applied: HashMap::new(),
         dns_tiers: HashMap::new(),
         forwards: HashMap::new(),

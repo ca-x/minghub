@@ -1430,7 +1430,7 @@ function App() {
                             {node.status === 'revoked' && (
                               <Button icon={<TrashIcon />} danger disabled={busy}
                                 onClick={async () => {
-                                  if (await ask(t('移至已删除设备'), t('设备会移到「已删除设备」，虚拟地址会释放。重新接入需要新的限时链接和审批。'), node.hostname + ' · ' + node.ip))
+                                  if (await ask(t('移至已删除设备'), t('设备会移到「已删除设备」，虚拟地址会释放。设备重新连接后需要再次审批。'), node.hostname + ' · ' + node.ip))
                                     change({ action: 'delete_device', id: node.id, revision: net.revision })
                                 }}>{t('移除设备')}</Button>
                             )}

@@ -90,8 +90,13 @@ async fn official_client_lifecycle() -> Result<()> {
     let second = Arc::new(native_instance_manager_with_runtime(
         tokio::runtime::Handle::current(),
     ));
-    let temp =
-        store::access::issue(&db, &net, Some(store::now() + 60), Some(store::now() + 180)).await?;
+    let temp = store::access::issue(
+        &db,
+        net.id,
+        Some(store::now() + 60),
+        Some(store::now() + 180),
+    )
+    .await?;
     let _second_client = WebClient::new(
         runtime_rpc_dialer(endpoint),
         &temp,

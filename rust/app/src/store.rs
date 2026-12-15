@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Result, ensure};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection,
-    EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Schema, Set, TransactionTrait,
+    EntityTrait, IntoActiveModel, QueryFilter, Schema, Set, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -525,26 +525,16 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         tx.execute_unprepared("ALTER TABLE devices ADD COLUMN note TEXT")
             .await?;
     }
-    for (query, migration) in [
-        (
+    if tx
+        .query_one_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
             "SELECT name FROM pragma_table_info('devices') WHERE name='deleted_revision'",
-            "ALTER TABLE devices ADD COLUMN deleted_revision INTEGER",
-        ),
-        (
-            "SELECT name FROM pragma_table_info('access_passes') WHERE name='issued_revision'",
-            "ALTER TABLE access_passes ADD COLUMN issued_revision INTEGER",
-        ),
-    ] {
-        if tx
-            .query_one_raw(sea_orm::Statement::from_string(
-                db.get_database_backend(),
-                query,
-            ))
-            .await?
-            .is_none()
-        {
-            tx.execute_unprepared(migration).await?;
-        }
+        ))
+        .await?
+        .is_none()
+    {
+        tx.execute_unprepared("ALTER TABLE devices ADD COLUMN deleted_revision INTEGER")
+            .await?;
     }
     if tx
         .query_one_raw(sea_orm::Statement::from_string(
@@ -730,6 +720,7 @@ pub async fn pro_heartbeat(
 pub async fn heartbeat(
     db: &DatabaseConnection,
     request: &HeartbeatRequest,
+    previous_device: Option<&str>,
 ) -> Result<(network::Model, device::Model)> {
     let machine = identity(request)?;
     let tx = db.begin().await?;
@@ -740,11 +731,13 @@ pub async fn heartbeat(
         .clone()
         .filter(device::Column::Status.eq("deleted"));
     let retired = retired::for_machine(&machine).filter(retired::Column::Network.eq(network.id));
-    let reported = reported_instances(request);
-    if !reported.is_empty() {
+    // Keep an existing connection bound to its old instance after deletion.
+    // A new connection can enroll once it has withdrawn any old instances.
+    let mut withdrawal_ids = reported_instances(request);
+    withdrawal_ids.extend(previous_device.map(str::to_owned));
+    if !withdrawal_ids.is_empty() {
         if let Some(old) = retired
-            .clone()
-            .filter(retired::Column::Id.is_in(&reported))
+            .filter(retired::Column::Id.is_in(&withdrawal_ids))
             .one(&tx)
             .await?
         {
@@ -753,8 +746,7 @@ pub async fn heartbeat(
             return Ok((network, stopped));
         }
         if let Some(old) = deleted
-            .clone()
-            .filter(device::Column::Id.is_in(reported))
+            .filter(device::Column::Id.is_in(withdrawal_ids))
             .one(&tx)
             .await?
         {
@@ -767,30 +759,6 @@ pub async fn heartbeat(
         .filter(device::Column::Status.ne("deleted"))
         .one(&tx)
         .await?;
-    // Only a key issued after the latest deletion may request another instance.
-    let issued = grant.as_ref().and_then(|g| g.issued_revision);
-    if let Some(old) = retired
-        .order_by_desc(retired::Column::Revision)
-        .one(&tx)
-        .await?
-    {
-        ensure!(
-            issued.is_some_and(|revision| revision >= old.revision),
-            "device requires a newer access key"
-        );
-    }
-    if let Some(old) = deleted
-        .order_by_desc(device::Column::DeletedRevision)
-        .one(&tx)
-        .await?
-        && !issued.is_some_and(|revision| revision >= old.deleted_revision.unwrap_or_default())
-    {
-        ensure!(existing.is_none(), "device requires a newer access key");
-        access::authorize(&tx, grant.as_ref(), Some(&old), now()).await?;
-        let stopped = update_node(&tx, old.into_active_model(), false, request).await?;
-        tx.commit().await?;
-        return Ok((network, stopped));
-    }
     if let Some(row) = &existing {
         ensure!(
             !row.machine.starts_with("unbound:")

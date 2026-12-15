@@ -74,7 +74,7 @@ Open **Connect device**. Both options are off by default. Set either or both in 
 
 Keep both clocks synchronized. The server enforces the deadlines. Starting in 0.1.4, ming and ming-cli also stop the network locally if the control connection drops. Official EasyTier clients may keep an existing network running until the control connection returns. Anyone who knows the underlying mesh secret can still configure the mesh independently.
 
-After revoking and deleting a device, create a new timed link in the same network. Connect the device with that link to submit a new approval request.
+After revoking and deleting a device, reconnect using a valid enrollment link to submit a new approval request. If the link has expired, create a new one.
 
 Network administrators can search Deleted devices by name or ID and permanently remove device records. Audit logs are kept.
 

@@ -11,7 +11,6 @@ pub mod pass {
         pub network: i32,
         pub join_until: Option<i64>,
         pub expires: Option<i64>,
-        pub issued_revision: Option<i32>,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
@@ -37,7 +36,7 @@ pub mod binding {
 
 pub async fn issue(
     db: &impl ConnectionTrait,
-    network: &network::Model,
+    network: i32,
     join_until: Option<i64>,
     expires: Option<i64>,
 ) -> Result<String> {
@@ -48,10 +47,9 @@ pub async fn issue(
     );
     pass::ActiveModel {
         digest: Set(token_digest(&token)),
-        network: Set(network.id),
+        network: Set(network),
         join_until: Set(join_until),
         expires: Set(expires),
-        issued_revision: Set(Some(network.revision)),
     }
     .insert(db)
     .await?;
@@ -236,13 +234,13 @@ async fn independent_cutoffs_survive_reopen_and_reject_replay() -> Result<()> {
         ..Default::default()
     };
     let permanent = make(net.token.clone());
-    heartbeat(&db, &permanent).await?;
+    heartbeat(&db, &permanent, None).await?;
     let end = now() + 600;
-    let join = make(issue(&db, &net, Some(end), None).await?);
-    let timed = make(issue(&db, &net, None, Some(end)).await?);
-    let both = make(issue(&db, &net, Some(end), Some(end)).await?);
+    let join = make(issue(&db, net.id, Some(end), None).await?);
+    let timed = make(issue(&db, net.id, None, Some(end)).await?);
+    let both = make(issue(&db, net.id, Some(end), Some(end)).await?);
     for req in [&join, &timed, &both] {
-        let (_, row) = heartbeat(&db, req).await?;
+        let (_, row) = heartbeat(&db, req, None).await?;
         assert_eq!(row.status, "pending");
         let mut edit = row.into_active_model();
         edit.status = Set("approved".into());
@@ -250,7 +248,7 @@ async fn independent_cutoffs_survive_reopen_and_reject_replay() -> Result<()> {
     }
     let mut stolen = join.clone();
     stolen.machine_id = permanent.machine_id;
-    assert!(heartbeat(&db, &stolen).await.is_err());
+    assert!(heartbeat(&db, &stolen, None).await.is_err());
     pass::Entity::update_many()
         .col_expr(
             pass::Column::JoinUntil,
@@ -262,24 +260,28 @@ async fn independent_cutoffs_survive_reopen_and_reject_replay() -> Result<()> {
     db.close().await?;
     let db = open(&url).await?;
     for req in [&join, &both] {
-        assert!(heartbeat(&db, &make(req.user_token.clone())).await.is_err());
-        assert_eq!(heartbeat(&db, req).await?.1.status, "approved");
+        assert!(
+            heartbeat(&db, &make(req.user_token.clone()), None)
+                .await
+                .is_err()
+        );
+        assert_eq!(heartbeat(&db, req, None).await?.1.status, "approved");
     }
     assert!(expire(&db, end - 1).await?.is_empty());
     assert_eq!(expire(&db, end).await?.len(), 2);
     assert!(expire(&db, end).await?.is_empty());
     for req in [&timed, &both] {
-        assert!(heartbeat(&db, req).await.is_err());
+        assert!(heartbeat(&db, req, None).await.is_err());
     }
-    assert_eq!(heartbeat(&db, &join).await?.1.status, "approved");
+    assert_eq!(heartbeat(&db, &join, None).await?.1.status, "approved");
     let mut renewed = timed.clone();
-    renewed.user_token = issue(&db, &net, None, Some(end + 600)).await?;
-    assert_eq!(heartbeat(&db, &renewed).await?.1.status, "pending");
+    renewed.user_token = issue(&db, net.id, None, Some(end + 600)).await?;
+    assert_eq!(heartbeat(&db, &renewed, None).await?.1.status, "pending");
     let tx = db.begin().await?;
     invalidate(&tx, net.id, false).await?;
     tx.commit().await?;
-    assert!(heartbeat(&db, &renewed).await.is_err());
-    assert!(heartbeat(&db, &join).await.is_err());
+    assert!(heartbeat(&db, &renewed, None).await.is_err());
+    assert!(heartbeat(&db, &join, None).await.is_err());
     db.close().await?;
     std::fs::remove_file(path)?;
     Ok(())
