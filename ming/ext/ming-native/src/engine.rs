@@ -34,10 +34,24 @@ fn client_version() -> String {
     version
 }
 
+fn device_expiry(token: &str) -> Option<u64> {
+    let (end, nonce) = token.strip_prefix("tmp_")?.split_once('_')?;
+    Uuid::parse_str(nonce).ok()?;
+    end.parse().ok().filter(|time| *time > 0)
+}
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 struct Active {
     #[cfg(target_os = "linux")]
     needs_tun: bool,
-    client: WebClient<NativeInstanceFactory>,
+    client: Arc<tokio::sync::Mutex<Option<WebClient<NativeInstanceFactory>>>>,
+    expiry: Option<tokio::task::JoinHandle<()>>,
     manager: Arc<NativeInstanceManager>,
     endpoint: String,
     #[cfg(target_os = "android")]
@@ -176,7 +190,10 @@ impl State {
             worker.stop().await;
         }
         if let Some(active) = self.active.take() {
-            drop(active.client);
+            if let Some(task) = active.expiry {
+                task.abort();
+            }
+            active.client.lock().await.take();
             #[cfg(target_os = "android")]
             let _ = crate::android::stop();
             active.manager.retain_network_instances(&[]).await?;
@@ -186,6 +203,8 @@ impl State {
     async fn start(&mut self, addr: (String, String), args: &Value) -> Result<Value> {
         let (endpoint, token) = link::parse(&format!("{}/{}", addr.0, addr.1))?;
         ensure!(endpoint.starts_with("tcp://"), "invalid");
+        let expires = device_expiry(&token);
+        ensure!(expires.is_none_or(|end| end > unix_seconds()), "expired");
         let machine = Uuid::parse_str(field(args, "machine")?)?;
         let name = field(args, "name")?.trim();
         ensure!(!name.is_empty() && name.len() <= 100, "invalid");
@@ -218,11 +237,30 @@ impl State {
                 Arc::new(UnsupportedConfigFileStorage),
                 Arc::new(NativeLoggerControl),
             );
+            // A partition can leave the overlay running after the control
+            // channel is gone. Enforce the device deadline without UI polling.
+            let client = Arc::new(tokio::sync::Mutex::new(Some(client)));
+            let expiry = expires.map(|end| {
+                let weak = Arc::downgrade(&client);
+                let networks = Arc::downgrade(&manager);
+                tokio::spawn(async move {
+                    while weak.strong_count() > 0 && unix_seconds() < end {
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                    if let Some(client) = weak.upgrade() {
+                        client.lock().await.take();
+                        if let Some(manager) = networks.upgrade() {
+                            let _ = manager.retain_network_instances(&[]).await;
+                        }
+                    }
+                })
+            });
             self.saved = Some((endpoint.clone(), token));
             self.active = Some(Active {
                 #[cfg(target_os = "linux")]
                 needs_tun: false,
                 client,
+                expiry,
                 manager,
                 endpoint,
                 #[cfg(target_os = "android")]
@@ -264,6 +302,16 @@ impl State {
             self.stop().await?;
             return Ok(json!({"state":"offline","saved":true}));
         }
+        let connected = active
+            .client
+            .lock()
+            .await
+            .as_ref()
+            .map(|client| client.is_connected());
+        let Some(connected) = connected else {
+            self.stop().await?;
+            return Ok(json!({"state":"offline","saved":true,"errorHint":"expired"}));
+        };
         let infos = active.manager.collect_network_infos().await?;
         #[cfg(any(target_os = "ios", target_os = "android"))]
         let tun = {
@@ -330,16 +378,13 @@ impl State {
                 active.needs_tun =
                     crate::linux::needs_permission() && configs.any(|c| !c.get_flags().no_tun);
             }
-            if active.needs_tun
-                && active.client.is_connected()
-                && !rows.iter().any(|r| r["running"] == true)
-            {
+            if active.needs_tun && connected && !rows.iter().any(|r| r["running"] == true) {
                 return Ok(
                     json!({"state":"tunRequired","saved":true,"endpoint":active.endpoint,"rows":rows,"tunMissing":!std::path::Path::new("/dev/net/tun").exists()}),
                 );
             }
         }
-        let state = if !active.client.is_connected() {
+        let state = if !connected {
             "connecting"
         } else if rows.is_empty() {
             "waiting"

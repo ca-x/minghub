@@ -306,3 +306,23 @@ fn scanned_camera_frame_accepts_only_setup_codes() -> Result<()> {
     assert!(link::decode(vec![0; 4096]).is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn local_deadline_stops_even_without_hub() -> Result<()> {
+    let end = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        + 2;
+    let mut session = engine::State::default();
+    let args = json!({"machine":uuid::Uuid::new_v4().to_string(),"name":"temporary","input":format!("tcp://127.0.0.1:29909/tmp_{end}_{}",uuid::Uuid::new_v4().simple())});
+    session.run("connect", &args).await?;
+    sleep(Duration::from_secs(3)).await;
+    let status = session.run("status", &args).await?;
+    assert_eq!(status["state"], "offline");
+    assert_eq!(status["errorHint"], "expired");
+    assert_eq!(
+        session.run("connect", &args).await.unwrap_err().to_string(),
+        "expired"
+    );
+    Ok(())
+}

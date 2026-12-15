@@ -199,7 +199,7 @@ export function Preferences() {
       )}
       {failure() && <Text class="text-destructive">{t("failed")}</Text>}
       <Text class="text-muted-foreground text-sm">
-        {t("version")} 0.1.3 · EasyTier 2.7.1
+        {t("version")} 0.1.4 · EasyTier 2.7.1
       </Text>
     </View>
   );
