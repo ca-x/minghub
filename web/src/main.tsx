@@ -1,4 +1,5 @@
 import { useConfirmation, Confirmations } from './Confirmation'
+import { RelayTraffic, type RelayConnection } from './RelayTraffic'
 import { RelaySites,type Site } from "./RelaySites"
 import { t, Preferences, brand } from './locale'
 import { apiUrl } from './endpoint'
@@ -80,7 +81,7 @@ export type Overview = {
     {
       count: number
       listeners?: string[]
-      connections: { peer: number; protocol?:string; rx: number; tx: number; latency: number }[]
+      connections: RelayConnection[]
       latencies?: Record<string, number>
     }
   >
@@ -1533,24 +1534,16 @@ function App() {
                   item.name,
                   item.peer,
                   ...data.devices
-                    .filter((d) => d.network === item.id && data.sites?.some((s) => s.node === d.id))
+                    .filter((d) => d.network === item.id && (d.status === 'approved' || data.sites?.some((s) => s.node === d.id)))
                     .map((d) => d.hostname),
+                  ...(data.peers[item.id]?.connections ?? []).map(c => String(c.peer)),
                 ].some((s) => s.toLowerCase().includes(relayQuery.trim().toLowerCase()))
               }
             >
               <h3>{item.name}</h3>
               {item.embedded ? (
-                <div>
-                  {t('活动连接')} {data.peers[item.id]?.connections.length ?? '—'} ·{' '}
-                  {data.peers[item.id]?.count ?? '—'} {t('个对端。请按协议核对防火墙和端口映射。')}
-                  {data.peers[item.id]?.connections.map((conn, index) => (
-                    <div key={index}>
-                      Peer {conn.peer} · {conn.protocol?.toUpperCase() || t('未知协议')} {t('· 接收')}{' '}
-                      {(conn.rx / 1024).toFixed(1)} {t('KiB · 发送')} {(conn.tx / 1024).toFixed(1)}{' '}
-                      {t('KiB · 延迟')} {(conn.latency / 1000).toFixed(1)} ms
-                    </div>
-                  ))}
-                </div>
+                <RelayTraffic network={item.id} devices={data.devices}
+                  count={data.peers[item.id]?.count} links={data.peers[item.id]?.connections} />
               ) : (
                 <div>
                   {t('外部节点 · 无本地运行数据')} · <Address>{item.peer}</Address>

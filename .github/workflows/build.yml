@@ -53,6 +53,7 @@ jobs:
       - name: Build embedded console
         run: |
           npm ci --prefix web
+          node --test web/tests/*.test.mjs
           npm run build --prefix web
       - uses: Swatinem/rust-cache@v2
         with:

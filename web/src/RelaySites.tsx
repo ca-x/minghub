@@ -1,3 +1,4 @@
+import { RelayTraffic } from './RelayTraffic'
 import { useConfirmation } from './Confirmation'
 import { Button, Input, Select, Switch, Tag } from 'animal-island-ui'
 import { useState } from 'react'
@@ -580,16 +581,8 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
                 <div>
                   {t('实际监听')} · <Address>{snapshot.listeners?.join(' · ') || '—'}</Address>
                 </div>
-                <div>
-                  {t('直连对端')} {new Set(snapshot.links.map((l) => l.peer)).size} · {t('活动连接')}{' '}
-                  {snapshot.links.length}
-                </div>
-                {snapshot.links.map((link) => (
-                  <div key={link.id}>
-                    Peer {link.peer} · {link.primary && <Tag>{t('当前路径')}</Tag>}{' '}
-                    {link.protocol?.toUpperCase() || t('未知协议')}
-                  </div>
-                ))}
+                <RelayTraffic network={net.id} devices={nodes} links={snapshot.links}
+                  count={new Set(snapshot.links.map(link => link.peer)).size} routes={snapshot.routes} />
                 {snapshot.routes.map((r) => (
                   <div key={r.peer}>
                     {r.host || r.peer} · {t('下一跳')} {r.via} · {r.cost}

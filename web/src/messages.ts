@@ -52,6 +52,8 @@ export const messages = {
   '配置版本': 'Configuration version',
   '实际监听': 'Active listeners',
   '直连对端': 'Direct peers',
+  '发送': 'Sent',
+  '按本网络最大单向累计流量对比': 'Relative to the largest one-way byte count in this network',
   '活动连接': 'Active connections',
   '下一跳': 'Next hop',
   '可设为 1–64，填 0 关闭。降低上限会取消超限传输。文件在服务端内存中最多保留 5 分钟。': 'Use 1–64, or 0 to disable. Lowering the limit cancels oversized transfers. Files stay in server memory for up to 5 minutes.',

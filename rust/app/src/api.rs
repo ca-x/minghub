@@ -393,19 +393,18 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
                 listeners.extend(shared_listeners.iter().cloned());
             }
             let snapshots = instance.peer_manager().list_peer_snapshots().await;
-            let connections: Vec<_> = snapshots.iter().flat_map(|peer| &peer.conns)
-                .filter(|conn| !conn.is_closed)
-                .filter_map(|conn| conn.stats.as_ref().map(|stats| json!({
-                    "peer":conn.peer_id,"protocol":conn.tunnel.as_ref().map(|t|&t.tunnel_type),"rx":stats.rx_bytes,"tx":stats.tx_bytes,"latency":stats.latency_us
-                }))).collect();
+            let by_peer: HashMap<_, _> =
+                snapshots.iter().map(|peer| (peer.peer_id, peer)).collect();
+            let mut addresses = HashMap::new();
             let mut latencies = HashMap::new();
             for route in instance.peer_manager().list_route_snapshots().await {
                 let Some(ip) = route.ipv4_addr.as_ref().and_then(|addr| addr.address) else {
                     continue;
                 };
-                let Some(peer) = snapshots.iter().find(|peer| peer.peer_id == route.peer_id) else {
+                let Some(peer) = by_peer.get(&route.peer_id) else {
                     continue;
                 };
+                addresses.insert(route.peer_id, ip.to_string());
                 let latency = peer
                     .conns
                     .iter()
@@ -417,6 +416,20 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
                     latencies.insert(ip.to_string(), latency);
                 }
             }
+            let connections: Vec<_> = snapshots
+                .iter()
+                .flat_map(|peer| &peer.conns)
+                .filter(|conn| !conn.is_closed)
+                .map(|conn| {
+                    let stats = conn.stats.as_ref();
+                    json!({
+                        "id":conn.conn_id, "peer":conn.peer_id, "ip":addresses.get(&conn.peer_id),
+                        "protocol":conn.tunnel.as_ref().map(|t|&t.tunnel_type),
+                        "rx":stats.map(|s|s.rx_bytes),"tx":stats.map(|s|s.tx_bytes),
+                        "latency":stats.map(|s|s.latency_us)
+                    })
+                })
+                .collect();
             peers.insert(
                 net.id,
                 json!({"listeners":listeners.iter().filter(|l|l.scheme()!="ring").map(|l|l.as_str()).collect::<Vec<_>>(),"count":snapshots.len(),"connections":connections,"latencies":latencies}),

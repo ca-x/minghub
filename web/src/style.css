@@ -1735,3 +1735,38 @@ article[hidden] { display: none; }
 @media (min-width: 920px) {
   .relay-endpoints .endpoint > summary small { float: right; }
 }
+
+.relay-traffic {
+  --mh-traffic-rx: #4e9dc7;
+  --mh-traffic-tx: #64ae81;
+  container-type: inline-size;
+  min-width: 0;
+  width: 100%;
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+}
+.traffic-summary, .traffic-row { display: flex; gap: 6px 16px; align-items: center; flex-wrap: wrap; padding-block: 8px; }
+.traffic-summary span { font-size: .82rem; color: var(--animal-text-color-secondary); }
+.traffic-summary span + span { margin-inline-start: auto; }
+.traffic-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(74px, auto) minmax(72px, auto) minmax(210px, 1.45fr);
+  border-top: 1px solid var(--animal-border-color-light);
+}
+.traffic-peer, .traffic-path { display: grid; justify-items: start; gap: 3px; overflow-wrap: anywhere; }
+.traffic-peer small, .traffic-path small { font-size: .8rem; color: var(--animal-text-color-secondary); }
+.traffic-latency { text-align: right; white-space: nowrap; }
+.traffic-bar { display: grid; grid-template-columns: 1em 1fr 10ch; align-items: center; gap: 6px; font-size: .82rem; line-height: 1.6; }
+.traffic-bar > div { min-width: 0; }
+.traffic-bar > span:last-child { text-align: right; white-space: nowrap; }
+@container (max-width: 550px) {
+  .traffic-row { grid-template-columns: minmax(0,1fr) auto auto; column-gap: 8px; }
+  .traffic-chart { grid-column: 1 / -1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .traffic-row { animation: traffic-enter .24s ease-out; }
+  @keyframes traffic-enter { from { opacity: 0; transform: translateY(3px); } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .traffic-chart * { transition: none !important; animation: none !important; }
+}
