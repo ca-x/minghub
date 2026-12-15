@@ -907,17 +907,23 @@ async fn apply(
             if name.is_empty() || name.len() > 128 {
                 return Err(StatusCode::BAD_REQUEST);
             }
+            let embedded = peer.is_empty();
             let mesh = if network_name.is_empty() {
                 format!("mh_{}", Uuid::new_v4().simple())
             } else {
-                if peer.is_empty()
-                    || network_name.trim().is_empty()
+                let network_name = if embedded {
+                    network_name.trim()
+                } else {
+                    network_name.as_str()
+                };
+                if network_name.trim().is_empty()
                     || network_name.len() > 128
-                    || network_secret.is_empty()
+                    || (embedded && network_name.chars().any(char::is_control))
+                    || (!embedded && network_secret.is_empty())
                 {
                     return Err(StatusCode::BAD_REQUEST);
                 }
-                network_name
+                network_name.to_owned()
             };
             let secret = if network_secret.is_empty() {
                 Uuid::new_v4().simple().to_string()
@@ -930,10 +936,10 @@ async fn apply(
             let reserved = address_hold::reserved_subnets(&tx, None)
                 .await
                 .map_err(internal)?;
-            if existing
-                .iter()
-                .any(|net| net.workspace == *workspace && net.name == name)
-            {
+            if existing.iter().any(|net| {
+                (net.workspace == *workspace && net.name == name)
+                    || (embedded && net.embedded && net.mesh == mesh)
+            }) {
                 return Err(StatusCode::CONFLICT);
             }
             let subnet = if let Some(cidr) = ipv4_cidr {
@@ -951,7 +957,6 @@ async fn apply(
                     })
                     .ok_or(StatusCode::CONFLICT)?
             };
-            let embedded = peer.is_empty();
             if shared && !embedded {
                 return Err(StatusCode::BAD_REQUEST);
             }

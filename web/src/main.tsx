@@ -606,14 +606,13 @@ function NetworkCredentials({ external }: { external: boolean }) {
   const [networkName, setNetworkName] = useState('')
   const joining = external && networkName.length > 0
   return <>
-    {external && (
-      <label>
-        {t('EasyTier 网络名')}
-        <Input name="network_name" value={networkName} maxLength={128} pattern=".*\S.*"
-          onChange={(event) => setNetworkName(event.target.value)} placeholder={t('接入已有网络时填写')} />
-        <small>{t('使用对方提供的网络名和密码。通过公共节点新建网络时，网络名可留空。')}</small>
-      </label>
-    )}
+    <label>
+      {t('EasyTier 网络名')}
+      <Input name="network_name" value={networkName} maxLength={128} pattern=".*\S.*"
+        onChange={(event) => setNetworkName(event.target.value)}
+        placeholder={t(external ? '接入已有网络时填写' : '留空自动生成')} />
+      {external && <small>{t('使用对方提供的网络名和密码。通过公共节点新建网络时，网络名可留空。')}</small>}
+    </label>
     <label>
       {joining ? t('网络密码') : t('网络密码（可选）')}
       <Input name="network_secret" type="password" autoComplete="new-password" required={joining}
@@ -761,6 +760,8 @@ function App() {
       throw Error(t('请输入有效的域名或 IPv4 地址，不含协议、端口或路径。'))
     if (response.status === 409 && body && 'action' in body && body.action === 'delete_network')
       throw Error(t('请先撤销已批准的设备和 WireGuard 客户端，等待在线实例停止。'))
+    if (response.status === 409 && body && 'action' in body && body.action === 'create')
+      throw Error(t('请检查显示名称、EasyTier 网络名或中继端口是否已被使用。'))
     if (path === 'change' && body && 'action' in body && body.action === 'assign') {
       if (response.status === 400) throw Error(t('地址不在当前网段。'))
       if (response.status === 409) throw Error(t('地址已被设备占用。'))

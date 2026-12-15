@@ -80,7 +80,7 @@ Network administrators can search Deleted devices by name or ID and permanently 
 
 ## Connect two devices
 
-1. Select **New network**. Name the network. If using an external shared peer, enter its URL, for example `tcp://relay.example.org:11010`. To join an existing network, enter the supplied EasyTier network name and password separately from the local display name. For a new network, leave credentials blank to generate them or supply your own password. Keep the defaults for regular devices. No TUN skips the system virtual adapter.
+1. Select **New network**. Name the network. If using an external shared peer, enter its URL, for example `tcp://relay.example.org:11010`. To join an existing network, enter the supplied EasyTier network name and password separately from the local display name. For a new network, the EasyTier network name and password are optional. Blank fields are generated automatically. Keep the defaults for regular devices. No TUN skips the system virtual adapter.
 2. Select **Connect device**. For ming, choose **ming → Copy TCP link** and paste it under **Connect**, or scan the QR code. The configuration port must be reachable. The web console can stay private. Devices that can reach the console can also use a one-time code. For EasyTier Pro, select **EasyTier Pro** and copy the server address and token separately. For Core or the official GUI, copy the URL or select **Show QR code** and scan it on your phone. Paste the URL into the configuration server field of the official GUI, or copy the CLI command. The QR code contains your access key. Do not share screenshots. Verify the hostname is reachable from the device, especially when using an SSH tunnel.
 
    ```sh

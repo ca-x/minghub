@@ -104,6 +104,7 @@ export const messages = {
   '网络密码（可选）': 'Network password (optional)',
   留空自动生成: 'Leave blank to generate automatically',
   'EasyTier 网络名': 'EasyTier network name',
+  '请检查显示名称、EasyTier 网络名或中继端口是否已被使用。': 'Check whether the display name, EasyTier network name, or relay port is already in use.',
   接入已有网络时填写: 'Enter to join an existing network',
   '使用对方提供的网络名和密码。通过公共节点新建网络时，网络名可留空。': 'Use the supplied network name and password. Leave the network name blank for a new network on a public node.',
   网络密码: 'Network password',

@@ -111,13 +111,13 @@ async fn shared_networks_and_wireguard() -> Result<()> {
     );
     let mut headers = HeaderMap::new();
     headers.insert("authorization", "Bearer test".parse()?);
-    for (name, secret) in [("first", "shared-test-key"), ("second", "")] {
+    for (name, mesh, secret) in [("first", "lab-mesh", ""), ("second", "", "shared-test-key")] {
         let _ = change(
             state.clone(),
             headers.clone(),
             Json(Change::Create {
                 ipv4_cidr: None,
-                network_name: String::new(),
+                network_name: mesh.into(),
                 network_secret: secret.into(),
                 name: name.into(),
                 shared: true,
@@ -129,7 +129,29 @@ async fn shared_networks_and_wireguard() -> Result<()> {
         .await
         .unwrap();
     }
+    assert_eq!(
+        change(
+            state.clone(),
+            headers.clone(),
+            Json(Change::Create {
+                ipv4_cidr: None,
+                network_name: "lab-mesh".into(),
+                network_secret: String::new(),
+                name: "duplicate mesh".into(),
+                shared: false,
+                peer: String::new(),
+                no_tun: false,
+                disable_p2p: false,
+            }),
+        )
+        .await
+        .unwrap_err(),
+        StatusCode::CONFLICT
+    );
     let networks = network::Entity::find().all(&db).await?;
+    assert_eq!(networks.len(), 2);
+    assert_eq!(networks[0].mesh, "lab-mesh");
+    assert!(networks[1].mesh.starts_with("mh_"));
     for net in &networks {
         let Json(result) = network_secret(state.clone(), headers.clone(), Path(net.id))
             .await
