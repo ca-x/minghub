@@ -512,6 +512,81 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
     .await
     .unwrap();
     let empty_id = empty["created"].as_i64().unwrap() as i32;
+    let net = network::Entity::find_by_id(empty_id)
+        .one(&db)
+        .await?
+        .unwrap();
+    let mut beat = HeartbeatRequest {
+        machine_id: Some(Uuid::new_v4().into()),
+        hostname: "retired".into(),
+        user_token: net.token,
+        ..Default::default()
+    };
+    let (_, node) = store::heartbeat(&db, &beat).await?;
+    let delete = || {
+        Json(Change::DeleteDevice {
+            id: node.id.clone(),
+            revision: net.revision,
+        })
+    };
+    assert_eq!(
+        change(state.clone(), headers.clone(), delete())
+            .await
+            .unwrap_err(),
+        StatusCode::CONFLICT
+    );
+    let _ = change(
+        state.clone(),
+        headers.clone(),
+        Json(Change::Revoke {
+            id: node.id.clone(),
+        }),
+    )
+    .await
+    .unwrap();
+    for (user, expected) in [
+        ("guest", StatusCode::FORBIDDEN),
+        ("other", StatusCode::NOT_FOUND),
+    ] {
+        let mut denied = headers.clone();
+        denied.insert("authorization", format!("Bearer {user}").parse()?);
+        assert_eq!(
+            change(state.clone(), denied, delete()).await.unwrap_err(),
+            expected
+        );
+    }
+    let _ = change(state.clone(), headers.clone(), delete())
+        .await
+        .unwrap();
+    assert_eq!(
+        change(state.clone(), headers.clone(), delete())
+            .await
+            .unwrap_err(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        change(
+            state.clone(),
+            headers.clone(),
+            Json(Change::Approve {
+                id: node.id.clone()
+            })
+        )
+        .await
+        .unwrap_err(),
+        StatusCode::NOT_FOUND
+    );
+    beat.running_network_instances = vec![Uuid::parse_str(&node.id)?.into()];
+    let (_, late) = store::heartbeat(&db, &beat).await?;
+    assert!(late.running && late.status == "deleted" && late.hostname.is_empty());
+    assert!(
+        overview(state.clone(), headers.clone()).await.unwrap().0["devices"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    beat.machine_id = Some(Uuid::new_v4().into());
+    assert_eq!(store::heartbeat(&db, &beat).await?.1.ip, node.ip);
     let Json(check) = settings::check(state.clone(), headers.clone(), Path(empty_id))
         .await
         .unwrap();

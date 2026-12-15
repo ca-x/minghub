@@ -1,4 +1,8 @@
 export const messages = {
+  '请先移除关联的服务穿透或出口节点引用。': 'Remove dependent service tunnels or exit node references first.',
+  撤销设备: 'Revoke device',
+  删除设备: 'Delete device',
+  '将删除设备信息和设备覆盖，释放虚拟地址。保留审计记录和撤销标记，旧设备不能自动加入。': 'Remove device details and overrides and release the virtual IP. Audit logs and a revocation marker remain to prevent automatic re-enrollment.',
   移除配置: 'Remove configuration',
   '筛选网络或中继设备': 'Filter by network or relay device',
   '中继已上报不支持该协议': 'Transport unavailable on this relay',

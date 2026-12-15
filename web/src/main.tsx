@@ -1,3 +1,4 @@
+import { useConfirmation, Confirmations } from './Confirmation'
 import { RelaySites,type Site } from "./RelaySites"
 import { t, Preferences, brand } from './locale'
 import { apiUrl } from './endpoint'
@@ -318,6 +319,7 @@ function Policy({
   ) => Promise<{ revision: number; time: number; replaced_by: string; body: string }[]>
   busy: boolean
 }) {
+  const ask = useConfirmation()
   const target = node?.id ?? String(net.id)
   const original = data.policies.find((row) => row.target === target)?.body ?? '{}'
   const [draft, edit] = useState<{ text: string; revision: number }>()
@@ -536,8 +538,8 @@ function Policy({
           </small>
           <Button
             size="small"
-            onClick={() => {
-              if (!draft || confirm(t('用此版本替换当前草稿？保存后才会下发。')))
+            onClick={async () => {
+              if (!draft || await ask(t('载入草稿'), t('用此版本替换当前草稿？保存后才会下发。'), String(version.revision), false))
                 set(JSON.stringify(JSON.parse(version.body), null, 2))
             }}
           >
@@ -615,6 +617,7 @@ function NetworkCredentials({ external }: { external: boolean }) {
 }
 
 function App() {
+  const ask = useConfirmation()
   const [deviceCode, setDeviceCode] = useState(new URLSearchParams(location.search).get('device'))
   const [token, setToken] = useState(sessionStorage.getItem('session') ?? '')
   const [data, setData] = useState<Overview>()
@@ -690,6 +693,7 @@ function App() {
       throw Error(t('当前密码不正确，或新密码与原密码相同'))
     if (path === 'profile' && response.status === 409) throw Error(t('账号已被使用，请换一个'))
     if (path === 'profile' && response.status === 400) throw Error(t('账号限 1 至 48 个英文字母、数字、点、短横线或下划线。'))
+    if (response.status===422 && path==='change' && body && 'action' in body && body.action==='delete_device') throw Error(t('请先移除关联的服务穿透或出口节点引用。'))
     if (response.status===400 && (path==='sites'||path==='embedded')) throw Error(t('请检查协议、地址、端口冲突和设备能力。'))
     if (response.status === 400 && body && 'action' in body && body.action === 'relay_host')
       throw Error(t('请输入有效的域名或 IPv4 地址，不含协议、端口或路径。'))
@@ -832,8 +836,8 @@ function App() {
   const key = access && access.network === net?.id ? access.key : ''
   const server = `tcp://${data.host || location.hostname}:${data.port}`
   const endpoint = `${server}/${key}`
-  function saveRelayHost(host: string) {
-    if (data?.host && host !== data.host && !confirm(t('将更新所有工作区的内置中继地址。使用旧配置地址的客户端需要手动更换地址。继续吗？'))) return
+  async function saveRelayHost(host: string) {
+    if (data?.host && host !== data.host && !await ask(t('保存设置'), t('将更新所有工作区的内置中继地址。使用旧配置地址的客户端需要手动更换地址。继续吗？'), host)) return
     run(async () => {
       await request('change', { action: 'relay_host', host })
       setData(await request('overview'))
@@ -1054,9 +1058,9 @@ function App() {
                         {key && <Button
                           icon={<RefreshIcon />}
                           danger
-                          onClick={() =>
-                            confirm(
-                              t('旧接入地址将失效，已有设备需更换地址。不会清除已保存的网络配置。'),
+                          onClick={async () =>
+                            await ask(t('轮换密钥'),
+                              t('旧接入地址将失效，已有设备需更换地址。不会清除已保存的网络配置。'), net.name,
                             ) && change({ action: 'rotate', id: net.id }, hideAccess)
                           }
                         >
@@ -1334,14 +1338,21 @@ function App() {
                                 {t('批准')}
                               </Button>
                             )}
+                            {node.status === 'revoked' && (
+                              <Button icon={<TrashIcon />} danger disabled={busy}
+                                onClick={async () => {
+                                  if (await ask(t('删除设备'), t('将删除设备信息和设备覆盖，释放虚拟地址。保留审计记录和撤销标记，旧设备不能自动加入。'), node.hostname + ' · ' + node.ip))
+                                    change({ action: 'delete_device', id: node.id, revision: net.revision })
+                                }}>{t('删除设备')}</Button>
+                            )}
                             {node.status !== 'revoked' && (
                               <Button
                                 icon={<UserXIcon />}
                                 danger
                                 disabled={busy}
-                                onClick={() =>
-                                  confirm(
-                                    t('撤销后将在下次有效心跳移除托管实例，离线设备不能立即回收。'),
+                                onClick={async () =>
+                                  await ask(t('撤销设备'),
+                                    t('撤销后将在下次有效心跳移除托管实例，离线设备不能立即回收。'), node.hostname + ' · ' + node.ip,
                                   ) && change({ action: 'revoke', id: node.id })
                                 }
                               >
@@ -1677,8 +1688,8 @@ function App() {
                   title={`${t('移除')} ${member.name}`}
                   type="text"
                   danger
-                  onClick={() =>
-                    confirm(`${t('移除该成员？')} ${member.name}`) && change({ action: 'remove', name: member.name })
+                  onClick={async () =>
+                    await ask(t('移除'), t('移除该成员？'), member.name) && change({ action: 'remove', name: member.name })
                   }
                 />
               )}
@@ -1749,4 +1760,4 @@ function App() {
   )
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(<Confirmations cancel={t('取消')}><App /></Confirmations>)

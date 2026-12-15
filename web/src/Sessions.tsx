@@ -1,3 +1,4 @@
+import { useConfirmation } from './Confirmation'
 import { useEffect, useRef, useState } from 'react'
 import { Button, Card, Tag, Title } from 'animal-island-ui'
 import { ArrowRightIcon, CheckIcon, FileClockIcon, TerminalIcon, TrashIcon } from 'naive-icons'
@@ -14,6 +15,7 @@ export function Sessions({ data, token, manage }: {
   data: Overview; token: string; manage: (id: string, action: string) => Promise<{ frames?: Frame[] }>
 }) {
   const [view, display] = useState<View>()
+  const ask = useConfirmation()
   const [error, report] = useState('')
   const admin = ['admin', 'owner'].includes(data.user.role)
   async function act(session: Session, action: string) {
@@ -39,7 +41,7 @@ export function Sessions({ data, token, manage }: {
           <Button icon={<CheckIcon />} onClick={() => act(session, 'approve')}>{t('批准连接')}</Button>}
         {session.status === 'ready' && session.account === data.user.name &&
           <Button icon={<TerminalIcon />} type="primary" onClick={() => display({ session })}>{t('打开终端')}</Button>}
-        {session.status !== 'closed' && <Button icon={<TrashIcon />} onClick={() => confirm(t('确认结束此会话？')) && act(session, 'close')}>{t('结束会话')}</Button>}
+        {session.status !== 'closed' && <Button icon={<TrashIcon />} onClick={async () => await ask(t('结束会话'), t('确认结束此会话？'), session.target) && act(session, 'close')}>{t('结束会话')}</Button>}
         {session.status === 'closed' && admin && session.record && <Button icon={<FileClockIcon />} onClick={() => act(session, 'replay')}>{t('录像回放')}</Button>}
       </div>
     </div>)}

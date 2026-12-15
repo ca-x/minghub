@@ -742,6 +742,11 @@ async fn update_node(
     let id = Uuid::parse_str(row.id.as_ref())?.into();
     row.running = Set(request.running_network_instances.contains(&id));
     row.failed = Set(request.failed_network_instances.contains(&id));
+    // Late heartbeats must not repopulate a deleted device.
+    if !is_new && row.status.as_ref() == "deleted" {
+        use sea_orm::TryIntoModel;
+        return Ok(row.try_into_model()?);
+    }
     row.hostname = Set(request.hostname.clone());
     row.version = Set(request.easytier_version.clone());
     row.os = Set(request

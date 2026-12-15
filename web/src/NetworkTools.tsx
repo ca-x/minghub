@@ -1,3 +1,4 @@
+import { useConfirmation } from './Confirmation'
 import { useEffect, useRef, useState } from 'react'
 import { Button, Card, Input, Select, Table, Tag, Title } from 'animal-island-ui'
 import { DownloadIcon, PlusIcon, QrCodeIcon, RefreshIcon, SearchIcon, TrashIcon } from 'naive-icons'
@@ -21,6 +22,7 @@ type Gateway = {
 }
 
 export function WireGuard({ network, host, request }: { network: number; host: string; request: Request }) {
+  const ask = useConfirmation()
   const path = `wireguard/${network}`
   const [gateway, setGateway] = useState<Gateway>()
   const [profile, show] = useState<{ id: string; config: string }>()
@@ -69,7 +71,7 @@ export function WireGuard({ network, host, request }: { network: number; host: s
       <div className="row spread"><div><strong>{row.name} · {row.ip}</strong> <Tag>{row.paused ? t('授权额度不足，已暂停') : gateway.online.includes(row.id) ? t('在线') : t('离线')}</Tag></div>
         <div className="row">{row.paused ? <Button icon={<RefreshIcon />} disabled={busy} onClick={() => run({ action: 'resume', id: row.id })}>{t('重新启用')}</Button> : <Button icon={<QrCodeIcon />} disabled={busy || !gateway.active} aria-expanded={profile?.id === row.id}
           onClick={() => profile?.id === row.id ? show(undefined) : run({ action: 'config', id: row.id })}>{profile?.id === row.id ? t('隐藏配置') : t('查看配置')}</Button>}
-          <Button icon={<TrashIcon />} danger disabled={busy} onClick={() => confirm(t('撤销后，此配置将无法再连接。')) && run({ action: 'revoke', id: row.id })}>{t('撤销')}</Button></div>
+          <Button icon={<TrashIcon />} danger disabled={busy} onClick={async () => await ask(t('撤销'), t('撤销后，此配置将无法再连接。'), row.name) && run({ action: 'revoke', id: row.id })}>{t('撤销')}</Button></div>
       </div>
       {profile?.id === row.id && <div className="access-qr">
         <QRCodeCanvas value={profile.config} size={400} level="M" marginSize={4} role="img" aria-label={t('WireGuard 配置二维码')} />

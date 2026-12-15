@@ -1,3 +1,4 @@
+import { useConfirmation } from './Confirmation'
 import { Button, Input, Select, Switch, Tag } from 'animal-island-ui'
 import { useState } from 'react'
 import { t } from './locale'
@@ -112,6 +113,7 @@ function Guide() {
   )
 }
 export function RelaySites({ data, net, request, refresh, busy, run, copy }: Props) {
+  const ask = useConfirmation()
   const [edit, setEdit] = useState<Site | null>()
   const [node, choose] = useState('new')
   const [isBuiltin, setBuiltin] = useState(false)
@@ -166,8 +168,8 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
     )
   }
   const available = nodes.filter((d) => !sites.some((s) => s.node === d.id))
-  function act(op: string, id: string, fields: object = {}) {
-    if ((op === 'revoke' || op === 'rotate') && !window.confirm(t('原部署凭据将失效，继续操作？'))) return
+  async function act(op: string, id: string, fields: object = {}) {
+    if ((op === 'revoke' || op === 'rotate') && !await ask(op === 'rotate' ? t('轮换密钥') : t('撤销'), t('原部署凭据将失效，继续操作？'), net.name)) return
     run(async () => {
       const response = await request('sites', {
         network: net.id,
@@ -250,7 +252,7 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
           id={'relay-edit-' + net.id}
           className="stack"
           key={isBuiltin ? 'embedded' : (edit?.node ?? 'new')}
-          onSubmit={(event) => {
+          onSubmit={async (event) => {
             event.preventDefault()
             const fields = Object.fromEntries(new FormData(event.currentTarget))
             const endpoints = draft
@@ -268,7 +270,7 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
                 setEdit(undefined)
                 return
               }
-              if (!window.confirm(t('连接可能短暂中断，保存并重启本网络中继？'))) return
+              if (!await ask(t('保存设置'), t('连接可能短暂中断，保存并重启本网络中继？'), net.name, false)) return
               run(async () => {
                 await request('embedded', { network: net.id, revision, endpoints })
                 setEdit(undefined)

@@ -773,6 +773,9 @@ async fn attach(
         .await
         .map_err(internal)?;
     let node = if let Some(previous) = peers.iter().find(|node| node.machine == row.machine) {
+        if previous.status == "deleted" {
+            return Err(StatusCode::CONFLICT);
+        }
         membership::Entity::find_by_id(previous.id.clone())
             .filter(membership::Column::Registration.eq(&row.id))
             .one(&tx)
@@ -877,6 +880,7 @@ async fn config(
 ) -> Reply {
     actor(&hub, &headers, &tenant, false).await?;
     let node = device::Entity::find_by_id(id.clone())
+        .filter(device::Column::Status.ne("deleted"))
         .one(&hub.db)
         .await
         .map_err(internal)?

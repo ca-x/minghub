@@ -1,3 +1,4 @@
+import { useConfirmation } from './Confirmation'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Button, Card, CodeBlock, Drawer, Input, Select, Switch, Tag, Title } from 'animal-island-ui'
 import { ArrowRightIcon, CopyIcon, EditIcon, KeyIcon, MonitorIcon, PlusIcon, SaveIcon, ServerIcon, TerminalIcon, TrashIcon } from 'naive-icons'
@@ -27,6 +28,7 @@ function connection(row: Tunnel) {
 }
 
 export function ServiceTunnels({ data, copy, save, issue, open }: Props) {
+  const ask = useConfirmation()
   const [editing, edit] = useState<Tunnel | 'new'>()
   const [error, report] = useState('')
   const [busy, setBusy] = useState(false)
@@ -65,7 +67,7 @@ export function ServiceTunnels({ data, copy, save, issue, open }: Props) {
             <Button icon={<EditIcon />} aria-label={`${t('编辑')} ${row.name}`} disabled={busy || !source || !target}
               onClick={() => { report(''); edit(row) }} />
             <Button icon={<TrashIcon />} aria-label={`${t('移除')} ${row.name}`} disabled={busy}
-              onClick={() => confirm(t('移除此服务穿透？')) && submit({ action: 'delete_tunnel', id: row.id, revision: row.revision })} />
+              onClick={async () => await ask(t('移除'), t('移除此服务穿透？'), row.name) && submit({ action: 'delete_tunnel', id: row.id, revision: row.revision })} />
           </div>
         </div>
         <div className="tunnel-path">

@@ -1,3 +1,4 @@
+import { useConfirmation } from './Confirmation'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Button, Radio } from 'animal-island-ui'
 import { GlobeIcon, MonitorIcon, MoonIcon, PaletteIcon, SunIcon } from 'naive-icons'
@@ -97,6 +98,7 @@ system.addEventListener('change', applyTheme)
 window.addEventListener('storage', applyTheme)
 
 export function Preferences() {
+  const ask = useConfirmation()
   const dialog = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   const [theme, setTheme] = useState<ThemePreference>(storedTheme)
@@ -127,10 +129,10 @@ export function Preferences() {
         icon={<GlobeIcon />}
         aria-label={languageLabel}
         title={languageLabel}
-        onClick={() => {
+        onClick={async () => {
           if (
             document.querySelector('textarea') &&
-            !confirm(
+            !await ask(languageLabel,
               english
                 ? 'Switching languages reloads the page and discards unsaved edits. Continue?'
                 : '切换语言将重新加载页面，未保存的内容会丢失。继续？',

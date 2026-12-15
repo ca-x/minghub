@@ -334,6 +334,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .map_err(internal)?;
     let checks = hub.checks.lock().await.snapshot(&networks);
     let devices = device::Entity::find()
+        .filter(device::Column::Status.ne("deleted"))
         .filter(device::Column::Network.is_in(networks.iter().map(|net| net.id)))
         .order_by_desc(device::Column::Seen)
         .all(&hub.db)
@@ -524,6 +525,7 @@ async fn retry(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<Str
         return Err(StatusCode::FORBIDDEN);
     }
     let node = device::Entity::find_by_id(&id)
+        .filter(device::Column::Status.ne("deleted"))
         .filter(device::Column::Status.eq("approved"))
         .one(&hub.db)
         .await
@@ -548,6 +550,7 @@ async fn retry(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<Str
 async fn inspect(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Reply {
     let actor = hub.user(&headers).await?;
     let node = device::Entity::find_by_id(id.clone())
+        .filter(device::Column::Status.ne("deleted"))
         .one(&hub.db)
         .await
         .map_err(internal)?
@@ -651,6 +654,10 @@ enum Change {
     Assign {
         id: String,
         ip: std::net::Ipv4Addr,
+        revision: i32,
+    },
+    DeleteDevice {
+        id: String,
         revision: i32,
     },
     Revoke {
@@ -997,6 +1004,7 @@ async fn apply(
                 return Err(StatusCode::BAD_REQUEST);
             }
             let node = device::Entity::find_by_id(id)
+                .filter(device::Column::Status.ne("deleted"))
                 .one(&tx)
                 .await
                 .map_err(internal)?
@@ -1014,6 +1022,7 @@ async fn apply(
         }
         Change::Assign { id, ip, revision } => {
             let node = device::Entity::find_by_id(id.clone())
+                .filter(device::Column::Status.ne("deleted"))
                 .one(&tx)
                 .await
                 .map_err(internal)?
@@ -1069,8 +1078,112 @@ async fn apply(
             network.update(&tx).await.map_err(internal)?;
             event
         }
+        Change::DeleteDevice { id, revision } => {
+            use sea_orm::sea_query::ExprTrait;
+            use store::service_tunnel as tunnel;
+            let node = device::Entity::find_by_id(&id)
+                .filter(device::Column::Status.ne("deleted"))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            let net = network::Entity::find_by_id(node.network)
+                .filter(network::Column::Workspace.eq(workspace))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            if node.status != "revoked"
+                || net.revision != revision
+                || store::site::Entity::find_by_id(&id)
+                    .one(&tx)
+                    .await
+                    .map_err(internal)?
+                    .is_some()
+            {
+                return Err(StatusCode::CONFLICT);
+            }
+            if tunnel::Entity::find()
+                .filter(tunnel::Column::Network.eq(net.id))
+                .filter(
+                    tunnel::Column::Source
+                        .eq(&id)
+                        .or(tunnel::Column::Destination.eq(&id)),
+                )
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .is_some()
+            {
+                return Err(StatusCode::UNPROCESSABLE_ENTITY);
+            }
+            for entry in policy::Entity::find()
+                .filter(policy::Column::Network.eq(net.id))
+                .filter(policy::Column::Target.ne(&id))
+                .all(&tx)
+                .await
+                .map_err(internal)?
+            {
+                let config: Value = serde_json::from_str(&entry.body).map_err(internal)?;
+                if config["exit_nodes"]
+                    .as_array()
+                    .is_some_and(|ips| ips.iter().any(|v| v == &node.ip))
+                {
+                    return Err(StatusCode::UNPROCESSABLE_ENTITY);
+                }
+            }
+            policy::Entity::delete_by_id(&id)
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
+            history::Entity::delete_many()
+                .filter(history::Column::Target.eq(&id))
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
+            let mut extra = net.extra().map_err(internal)?;
+            for ep in &mut extra {
+                ep.clients.retain(|c| c != &id);
+            }
+            for site in store::site::Entity::find()
+                .filter(store::site::Column::Network.eq(net.id))
+                .all(&tx)
+                .await
+                .map_err(internal)?
+            {
+                let mut endpoints = site.endpoints().map_err(internal)?;
+                if endpoints.iter().any(|ep| ep.clients.contains(&id)) {
+                    for ep in &mut endpoints {
+                        ep.clients.retain(|c| c != &id);
+                    }
+                    let mut row = site.into_active_model();
+                    row.endpoints = Set(Some(json!(endpoints)));
+                    row.update(&tx).await.map_err(internal)?;
+                }
+            }
+            let mut network = net.into_active_model();
+            network.transports = Set(Some(json!(extra)));
+            network.revision = Set(revision + 1);
+            network.update(&tx).await.map_err(internal)?;
+            let event = format!("删除设备：{} ({})", node.hostname, node.ip);
+            // Keep the instance ID and machine binding so late heartbeats
+            // still withdraw the old instance. The unique IP slot is released.
+            let mut row = node.into_active_model();
+            row.ip = Set(format!("deleted:{id}"));
+            row.status = Set("deleted".into());
+            row.hostname = Set(String::new());
+            row.note = Set(None);
+            row.version = Set(String::new());
+            row.os = Set(String::new());
+            row.seen = Set(0);
+            row.running = Set(false);
+            row.failed = Set(false);
+            row.update(&tx).await.map_err(internal)?;
+            event
+        }
         Change::Approve { ref id } | Change::Revoke { ref id } => {
             let node = device::Entity::find_by_id(id.clone())
+                .filter(device::Column::Status.ne("deleted"))
                 .one(&tx)
                 .await
                 .map_err(internal)?
@@ -1146,6 +1259,7 @@ async fn apply(
             let member = match device {
                 Some(node) => Some(
                     device::Entity::find_by_id(node)
+                        .filter(device::Column::Status.ne("deleted"))
                         .filter(device::Column::Network.eq(id))
                         .one(&tx)
                         .await

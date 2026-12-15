@@ -111,6 +111,7 @@ pub(super) async fn save(
         return Err(StatusCode::CONFLICT);
     }
     let endpoints = device::Entity::find()
+        .filter(device::Column::Status.ne("deleted"))
         .filter(device::Column::Network.eq(input.network))
         .filter(device::Column::Id.is_in([&input.source, &input.destination]))
         .all(tx)
