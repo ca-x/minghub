@@ -21,6 +21,8 @@ import { Application, isAvailable, Window } from "nsh/desktop";
 import { Camera } from "nsh-extra";
 import {
   AlertDialog,
+  IconButton,
+  type IconButtonProps,
   Banner,
   Button,
   Card,
@@ -37,9 +39,13 @@ import {
   TabBar,
   TextField,
 } from "ely/ui";
+import { Tooltip } from "nsh/base";
 import { Icon } from "nsh-icon";
 import {
   Activity,
+  Monitor,
+  ServerCog,
+  Router,
   Network,
   Settings,
   ScanQrCode,
@@ -143,6 +149,40 @@ const bytes = (n: number) =>
       ? (n / 1024).toFixed(1) + " KiB"
       : (n / 1048576).toFixed(1) + " MiB";
 const mobile = platform.os === "android" || platform.os === "ios";
+
+// A network poll can replace the status panel while the pointer is stationary.
+const activeTip = signal<string | null>(null);
+function ActionIcon(props: IconButtonProps) {
+  const show = () => activeTip.set(props.label);
+  const hide = () => {
+    if (activeTip() === props.label) activeTip.set(null);
+  };
+  return (
+    <IconButton
+      testID={props.testID}
+      label={props.label}
+      glyph={props.glyph}
+      disabled={!!props.disabled}
+      variant={props.variant ?? "outline"}
+      onMouseEnter={show}
+      onMouseLeave={hide}
+      onPress={() => {
+        hide();
+        props.onPress?.();
+      }}
+      tooltip={
+        <Tooltip
+          open={activeTip() === props.label}
+          onOpenChange={({ open }) => (open ? show() : hide())}
+          delay={320}
+          class="rounded-md bg-foreground px-3 py-2"
+        >
+          <Text class="text-background text-sm">{props.label}</Text>
+        </Tooltip>
+      }
+    />
+  );
+}
 
 function App() {
   const desktop = () => !mobile && windowSize().width >= 760;
@@ -318,6 +358,12 @@ function App() {
       return true;
     }
   };
+  effect(() => {
+    page();
+    selected();
+    details();
+    activeTip.set(null);
+  });
   const online = () => status().state !== "offline";
   const preview = () => Ming.preview(input());
   const importLink = (url: string) => {
@@ -455,7 +501,12 @@ function App() {
       await readService();
       if (serviceActive()) throw "serviceMode";
     }
-    if (action === "disconnect") lastWifi = wifi();
+    if (action === "disconnect") {
+      lastWifi = wifi();
+      showingPort.set(false);
+      port.set("");
+      serveIP.set("");
+    }
     update(await call(action, { input: input() }));
     if (action === "connect") input.set("");
     name.set(name().trim());
@@ -666,6 +717,13 @@ function App() {
                 }}
               />
             )}
+            {desktop() && (
+              <Icon
+                icon={[Monitor, Network, Settings][page()]}
+                size={23}
+                class="text-foreground"
+              />
+            )}
             <Text class="text-2xl font-bold text-foreground flex-1">
               {desktop()
                 ? [t("device"), t("networks"), t("settings")][page()]
@@ -846,54 +904,83 @@ function App() {
                           body={status().endpoint}
                           variant="rail"
                         />
-                        <Button
-                          label={t("disconnect")}
-                          size="large"
-                          disabled={busy()}
-                          onPress={() => run(() => connect("disconnect"))}
-                        />
+                        {isAvailable ? (
+                          <View class="flex-row items-center gap-2">
+                            {!!endpoints().length && !status().service && (
+                              <ActionIcon
+                                glyph={showingPort() ? "close" : "link"}
+                                testID="togglePort"
+                                label={t(
+                                  showingPort() ? "cancel" : "sharePort",
+                                )}
+                                disabled={busy()}
+                                onPress={() => showingPort.set(!showingPort())}
+                              />
+                            )}
+                            <ActionIcon
+                              glyph="power"
+                              testID="disconnect"
+                              label={t("disconnect")}
+                              disabled={busy()}
+                              onPress={() => run(() => connect("disconnect"))}
+                            />
+                          </View>
+                        ) : (
+                          <Button
+                            label={t("disconnect")}
+                            size="large"
+                            disabled={busy()}
+                            onPress={() => run(() => connect("disconnect"))}
+                          />
+                        )}
                       </View>
                       {isAvailable &&
                         !!endpoints().length &&
                         (status().service ? (
-                          <Button
-                            label={t("stopPort") + " · " + status().service}
-                            onPress={() =>
-                              run(async () =>
-                                update(await call("serve", { stop: true })),
-                              )
-                            }
-                          />
-                        ) : !showingPort() ? (
-                          <Button
-                            label={t("sharePort")}
-                            onPress={() => showingPort.set(true)}
-                          />
-                        ) : (
-                          <View class="gap-2">
-                            <Button
-                              label={t("cancel")}
-                              onPress={() => showingPort.set(false)}
+                          <View class="flex-row items-center gap-2">
+                            <Icon
+                              icon={Router}
+                              size={18}
+                              class="text-foreground"
                             />
-                            <Select
-                              label={t("sharePort")}
-                              items={endpoints()}
-                              value={serveIP()}
-                              placeholder="IPv4"
-                              onChange={({ value }) => serveIP.set(value)}
-                            />
-                            <TextField
-                              label="TCP"
-                              placeholder="8080"
-                              value={port()}
-                              onChange={({ value }) => port.set(value)}
-                            />
-                            <Button
-                              label={t("sharePort")}
-                              disabled={!serveIP() || !port()}
-                              onPress={() => serveConfirm.set(true)}
+                            <Text class="flex-1 text-foreground">
+                              {status().service}
+                            </Text>
+                            <ActionIcon
+                              glyph="stop"
+                              label={t("stopPort")}
+                              disabled={busy()}
+                              onPress={() =>
+                                run(async () => {
+                                  update(await call("serve", { stop: true }));
+                                  showingPort.set(false);
+                                })
+                              }
                             />
                           </View>
+                        ) : (
+                          showingPort() && (
+                            <View class="gap-2">
+                              <Select
+                                label={t("sharePort")}
+                                items={endpoints()}
+                                value={serveIP()}
+                                placeholder="IPv4"
+                                onChange={({ value }) => serveIP.set(value)}
+                              />
+                              <TextField
+                                label="TCP"
+                                placeholder="8080"
+                                value={port()}
+                                onChange={({ value }) => port.set(value)}
+                              />
+                              <Button
+                                label={t("sharePort")}
+                                disabled={!serveIP() || !port()}
+                                onPress={() => serveConfirm.set(true)}
+                              />
+                            </View>
+                          )
                         ))}
                       {rates().length >= 2 && (
                         <Sparkline
@@ -970,65 +1057,77 @@ function App() {
                 <View class={split() ? "flex-1 gap-4" : "gap-3"}>
                   {isAvailable && (
                     <ServicePanel title={t("systemService")} variant="ruled">
-                      <View class="gap-3">
-                        <StatusDot
-                          variant={serviceActive() ? "online" : "offline"}
-                          label={t(
-                            serviceActive() ? "serviceActive" : serviceState(),
-                          )}
-                        />
-                        {serviceState() === "unknown" ? (
-                          <Button
-                            label={t("serviceCheck")}
-                            disabled={busy()}
-                            onPress={() => run(readService)}
+                      <View class="gap-2">
+                        <View class="flex-row items-center gap-2">
+                          <Icon
+                            icon={ServerCog}
+                            size={19}
+                            class="text-foreground"
                           />
-                        ) : serviceState() === "notInstalled" ? (
-                          <View class="gap-2">
-                            {!status().saved && (
-                              <Text class="text-sm text-muted-foreground">
-                                {t("serviceHint")}
-                              </Text>
-                            )}
-                            <Button
+                          <View class="flex-1">
+                            <StatusDot
+                              variant={serviceActive() ? "online" : "offline"}
+                              label={t(
+                                serviceActive()
+                                  ? "serviceActive"
+                                  : serviceState(),
+                              )}
+                            />
+                          </View>
+                          {serviceState() === "unknown" ? (
+                            <ActionIcon
+                              glyph="loop"
+                              label={t("serviceCheck")}
+                              disabled={busy()}
+                              onPress={() => run(readService)}
+                            />
+                          ) : serviceState() === "notInstalled" ? (
+                            <ActionIcon
+                              glyph="plus"
                               testID="installService"
                               label={t("installService")}
                               disabled={busy() || !status().saved}
                               onPress={() => pendingService.set("install")}
                             />
-                          </View>
-                        ) : (
-                          <View class="gap-2">
-                            {!serviceActive() && (
-                              <Text class="text-sm text-muted-foreground">
-                                {t(
-                                  online() ? "disconnectFirst" : "serviceIdle",
+                          ) : (
+                            <View class="flex-row items-center gap-2">
+                              <ActionIcon
+                                glyph={serviceActive() ? "stop" : "play"}
+                                testID="powerService"
+                                label={t(
+                                  serviceActive()
+                                    ? "stopService"
+                                    : "startService",
                                 )}
-                              </Text>
-                            )}
-                            <Button
-                              testID="powerService"
-                              label={t(
-                                serviceActive()
-                                  ? "stopService"
-                                  : "startService",
-                              )}
-                              disabled={
-                                busy() || (!serviceActive() && online())
-                              }
-                              onPress={() =>
-                                pendingService.set(
-                                  serviceActive() ? "stop" : "start",
-                                )
-                              }
-                            />
-                            <Button
-                              testID="uninstallService"
-                              label={t("uninstall")}
-                              disabled={busy()}
-                              onPress={() => pendingService.set("uninstall")}
-                            />
-                          </View>
+                                disabled={
+                                  busy() || (!serviceActive() && online())
+                                }
+                                onPress={() =>
+                                  pendingService.set(
+                                    serviceActive() ? "stop" : "start",
+                                  )
+                                }
+                              />
+                              <ActionIcon
+                                glyph="trash"
+                                testID="uninstallService"
+                                label={t("uninstall")}
+                                disabled={busy()}
+                                onPress={() => pendingService.set("uninstall")}
+                              />
+                            </View>
+                          )}
+                        </View>
+                        {serviceState() === "notInstalled" &&
+                          !status().saved && (
+                            <Text class="text-sm text-muted-foreground">
+                              {t("serviceHint")}
+                            </Text>
+                          )}
+                        {serviceState() === "stopped" && (
+                          <Text class="text-sm text-muted-foreground">
+                            {t(online() ? "disconnectFirst" : "serviceIdle")}
+                          </Text>
                         )}
                       </View>
                     </ServicePanel>
@@ -1110,17 +1209,32 @@ function App() {
                       action={t("refresh")}
                       onAction={() => run(refresh)}
                     />
-                    <Button
-                      label={t("register")}
-                      disabled={
-                        busy() || online() || serviceActive() || invalidName()
+                    <View
+                      class={
+                        isAvailable ? "flex-row items-center gap-2" : "gap-2"
                       }
-                      onPress={() => run(() => connect("register"))}
-                    />
-                    <Button
-                      label={t("console")}
-                      onPress={() => openUrl(hub())}
-                    />
+                    >
+                      <Button
+                        class={isAvailable ? "flex-1" : ""}
+                        label={t("register")}
+                        disabled={
+                          busy() || online() || serviceActive() || invalidName()
+                        }
+                        onPress={() => run(() => connect("register"))}
+                      />
+                      {isAvailable ? (
+                        <ActionIcon
+                          glyph="arrowUpRight"
+                          label={t("console")}
+                          onPress={() => openUrl(hub())}
+                        />
+                      ) : (
+                        <Button
+                          label={t("console")}
+                          onPress={() => openUrl(hub())}
+                        />
+                      )}
+                    </View>
                     <NetworkList
                       label={t("networks")}
                       items={networks().map((n) => n.name)}
@@ -1161,25 +1275,40 @@ function App() {
                 )}
                 {selected() && details() && (
                   <View class="gap-3">
-                    <Button
-                      label={t("back")}
-                      onPress={() => details.set(null)}
-                    />
-                    <Card
-                      title={details()!.node.hostname}
-                      body={
-                        details()!.node.os + " · " + t(details()!.node.status)
+                    <View
+                      class={
+                        isAvailable ? "flex-row gap-2 items-center" : "gap-3"
                       }
-                      meta={t(
-                        details()!.phase === "applied"
-                          ? "applied"
-                          : details()!.phase === "failed"
-                            ? "applyFailed"
-                            : "applying",
+                    >
+                      {isAvailable ? (
+                        <ActionIcon
+                          glyph="turnBack"
+                          label={t("back")}
+                          onPress={() => details.set(null)}
+                        />
+                      ) : (
+                        <Button
+                          label={t("back")}
+                          onPress={() => details.set(null)}
+                        />
                       )}
-                      action={t("refresh")}
-                      onAction={() => run(() => inspectNode(details()!.node))}
-                    />
+                      <Card
+                        class={isAvailable ? "flex-1" : ""}
+                        title={details()!.node.hostname}
+                        body={
+                          details()!.node.os + " · " + t(details()!.node.status)
+                        }
+                        meta={t(
+                          details()!.phase === "applied"
+                            ? "applied"
+                            : details()!.phase === "failed"
+                              ? "applyFailed"
+                              : "applying",
+                        )}
+                        action={t("refresh")}
+                        onAction={() => run(() => inspectNode(details()!.node))}
+                      />
+                    </View>
                     <Button
                       label={t("copyIp") + " · " + details()!.node.ipv4_addr}
                       onPress={() =>
@@ -1309,16 +1438,31 @@ function App() {
                 )}
                 {selected() && !details() && (
                   <View class="gap-3">
-                    <Button
-                      label={t("back")}
-                      onPress={() => selected.set(null)}
-                    />
-                    <Card
-                      title={selected()!.name}
-                      body={selected()!.ipv4_cidr}
-                      action={t("refresh")}
-                      onAction={() => run(() => inspect(selected()!))}
-                    />
+                    <View
+                      class={
+                        isAvailable ? "flex-row gap-2 items-center" : "gap-3"
+                      }
+                    >
+                      {isAvailable ? (
+                        <ActionIcon
+                          glyph="turnBack"
+                          label={t("back")}
+                          onPress={() => selected.set(null)}
+                        />
+                      ) : (
+                        <Button
+                          label={t("back")}
+                          onPress={() => selected.set(null)}
+                        />
+                      )}
+                      <Card
+                        class={isAvailable ? "flex-1" : ""}
+                        title={selected()!.name}
+                        body={selected()!.ipv4_cidr}
+                        action={t("refresh")}
+                        onAction={() => run(() => inspect(selected()!))}
+                      />
+                    </View>
                     {!local() && (
                       <Button
                         label={t("join")}

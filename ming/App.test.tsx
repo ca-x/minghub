@@ -257,6 +257,9 @@ test("desktop service requires consent and prevents duplicate foreground connect
     },
   });
   await app.waitUntil(() => changes.includes("resume"));
+  await app.hover("id:installService");
+  await app.wait(600);
+  await app.waitFor("text:INSTALL SYSTEM SERVICE");
   await app.press("id:installService");
   await app.press("CANCEL");
   expect(changes.join(",")).toBe("resume");
@@ -266,7 +269,6 @@ test("desktop service requires consent and prevents duplicate foreground connect
     "Start system service",
     "Uninstall system service",
   ]) {
-    await app.waitFor("text:" + label.toUpperCase());
     await app.press(
       label.startsWith("Install")
         ? "id:installService"
@@ -276,10 +278,59 @@ test("desktop service requires consent and prevents duplicate foreground connect
     );
     await app.press("CONFIRM");
     if (label === "Install system service") {
-      await app.waitFor("text:STOP SYSTEM SERVICE");
+      await app.waitFor("id:powerService");
       expect(app.layout("id:connect")).toBe(null);
     }
   }
-  await app.waitFor("text:INSTALL SYSTEM SERVICE");
+  await app.waitFor("id:installService");
   expect(changes.join(",")).toBe("resume,install,stop,start,uninstall");
+});
+test("localized desktop tooltips and keyboard", async () => {
+  const app = await open("./App.tsx", {
+    width: 1080,
+    height: 740,
+    platform: "linux",
+    locale: "zh-CN",
+    storage: { remember: "1" },
+    modules: {
+      "ming-native": {
+        "Ming.command": (action: string) =>
+          JSON.stringify(
+            action === "daemon"
+              ? { state: "notInstalled" }
+              : {
+                  state: "running",
+                  saved: true,
+                  endpoint: "tcp://localhost:22020",
+                  rows: [
+                    { id: "1", ip: "10.77.2.3", routes: [], rx: 10, tx: 24 },
+                  ],
+                },
+          ),
+      },
+    },
+  });
+  await app.waitFor("id:togglePort");
+  for (let i = 0; i < 12; i++) {
+    await app.keyboard.press("tab");
+    if (app.texts().includes("共享本地 TCP 端口")) break;
+  }
+  expect(app.texts()).toContain("共享本地 TCP 端口");
+  await app.hover("id:disconnect");
+  await app.wait(600);
+  await app.waitFor("text:断开");
+  await app.wait(2600);
+  expect(app.texts()).toContain("断开");
+  await app.press("设置");
+  await app.press("English");
+  await app.press("Connect");
+  await app.hover("id:installService");
+  await app.hover("id:disconnect");
+  await app.wait(600);
+  await app.waitFor("text:DISCONNECT");
+  await app.press("id:togglePort");
+  await app.hover("id:disconnect");
+  await app.hover("id:togglePort");
+  await app.wait(600);
+  await app.waitFor("text:CANCEL");
 });
