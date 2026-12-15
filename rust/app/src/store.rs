@@ -9,6 +9,8 @@ use uuid::Uuid;
 
 use crate::wire::HeartbeatRequest;
 
+pub mod access;
+
 pub mod account {
     use sea_orm::entity::prelude::*;
 
@@ -166,7 +168,7 @@ impl site::Model {
     }
 }
 
-pub fn site_digest(token: &str) -> String {
+pub fn token_digest(token: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(token.as_bytes()))
 }
@@ -177,7 +179,7 @@ pub async fn site_heartbeat(
     let machine = identity(request)?;
     let tx = db.begin().await?;
     let site = site::Entity::find()
-        .filter(site::Column::Digest.eq(site_digest(&request.user_token)))
+        .filter(site::Column::Digest.eq(token_digest(&request.user_token)))
         .one(&tx)
         .await?
         .ok_or_else(|| anyhow::anyhow!("invalid site"))?;
@@ -465,6 +467,8 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
     let tx = db.begin().await?;
     for mut table in [
         schema.create_table_from_entity(network::Entity),
+        schema.create_table_from_entity(access::pass::Entity),
+        schema.create_table_from_entity(access::binding::Entity),
         schema.create_table_from_entity(site::Entity),
         schema.create_table_from_entity(portal::Entity),
         schema.create_table_from_entity(wg_client::Entity),
@@ -561,6 +565,10 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         tx.execute_unprepared("ALTER TABLE accounts ADD COLUMN mask_addresses BOOLEAN")
             .await?;
     }
+    tx.execute_unprepared(
+        "CREATE INDEX IF NOT EXISTS access_due ON device_access(expired,expires)",
+    )
+    .await?;
     tx.execute_unprepared(
         "CREATE UNIQUE INDEX IF NOT EXISTS device_machine ON devices(network,machine)",
     )
@@ -674,11 +682,7 @@ pub async fn heartbeat(
 ) -> Result<(network::Model, device::Model)> {
     let machine = identity(request)?;
     let tx = db.begin().await?;
-    let network = network::Entity::find()
-        .filter(network::Column::Token.eq(&request.user_token))
-        .one(&tx)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("invalid access key"))?;
+    let (network, grant) = access::resolve(&tx, &request.user_token).await?;
     let devices = device::Entity::find().filter(device::Column::Network.eq(network.id));
     let existing = devices
         .clone()
@@ -696,8 +700,27 @@ pub async fn heartbeat(
             "site key required"
         );
     }
+    // A disconnected client may still run its last instance. Only allow
+    // withdrawal of that exact binding, never another configuration push.
+    if let (Some(g), Some(node)) = (&grant, &existing)
+        && g.expires.is_some_and(|end| end <= now())
+        && request
+            .running_network_instances
+            .contains(&Uuid::parse_str(&node.id)?.into())
+        && access::binding::Entity::find_by_id(&node.id)
+            .one(&tx)
+            .await?
+            .is_some_and(|b| b.digest == g.digest)
+    {
+        let mut stopped = node.clone();
+        stopped.status = "revoked".into();
+        stopped.running = true;
+        tx.commit().await?;
+        return Ok((network, stopped));
+    }
+    let bind = access::authorize(&tx, grant.as_ref(), existing.as_ref(), now()).await?;
     let is_new = existing.is_none();
-    let row = match existing {
+    let mut row = match existing {
         Some(device) => {
             ensure!(
                 membership::Entity::find_by_id(device.id.clone())
@@ -728,7 +751,13 @@ pub async fn heartbeat(
             }
         }
     };
+    if bind {
+        row.status = Set("pending".into());
+    }
     let device = update_node(&tx, row, is_new, request).await?;
+    if bind && let Some(grant) = grant {
+        access::bind(&tx, &grant, &device).await?;
+    }
     tx.commit().await?;
     Ok((network, device))
 }

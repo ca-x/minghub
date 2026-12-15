@@ -10,7 +10,7 @@ Manage EasyTier devices at home, at work and on the road from one server. Approv
 
 ## ming and ming-cli
 
-[Download ming 0.1.3](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.3) · [Client guide (Chinese)](ming/README.md)
+[Download ming 0.1.4](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.4) · [Client guide (Chinese)](ming/README.md)
 
 Use ming to check latency, see which peers connect directly and find devices on your network. On a headless server, use `ming-cli` to start or stop the daemon. It keeps running when you quit the terminal interface.
 
@@ -64,6 +64,15 @@ export MINGHUB_HOST=et.example.org
 ```
 
 Open <http://127.0.0.1:8080> and sign in as `admin`. For a remote server, run `ssh -L 8080:127.0.0.1:8080 user@server` on your computer first. Keep the HTTP port private. Use an access-controlled HTTPS reverse proxy for team access.
+
+## Timed access
+
+Open **Connect device**. Both options are off by default. Set either or both in local time, choose **Create timed link**, and share the link, QR code or token. Review each new machine ID before approval.
+
+- **Enrollment deadline** blocks new registrations after the cutoff. Registered devices can reconnect.
+- **Device expiration** revokes devices, stops online network instances and blocks reconnection. Issue a fresh link and approve the device again to restore access.
+
+Keep both clocks synchronized. The server enforces the deadlines. Starting in 0.1.4, ming and ming-cli also stop the network locally if the control connection drops. Official EasyTier clients may keep an existing network running until the control connection returns. Anyone who knows the underlying mesh secret can still configure the mesh independently.
 
 ## Connect two devices
 

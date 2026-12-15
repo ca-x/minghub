@@ -43,7 +43,7 @@ pub struct Clients {
 }
 
 impl Clients {
-    pub async fn stop_site(&self, id: &str) {
+    pub async fn stop_device(&self, id: &str) {
         let Some(session) = self
             .sessions
             .lock()
@@ -384,6 +384,27 @@ impl WebServerService for Session {
             heartbeat_interval_ms: Some(5000),
             heartbeat_timeout_ms: Some(10000),
         })
+    }
+}
+
+pub async fn monitor_access(db: &DatabaseConnection, clients: &Clients) {
+    let mut timer = tokio::time::interval(Duration::from_secs(1));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut stops = JoinSet::new();
+    loop {
+        timer.tick().await;
+        while stops.try_join_next().is_some() {}
+        match store::access::expire(db, store::now()).await {
+            Ok(ids) => {
+                for id in ids {
+                    let clients = clients.clone();
+                    stops.spawn(async move {
+                        clients.stop_device(&id).await;
+                    });
+                }
+            }
+            Err(error) => eprintln!("device expiration failed: {error}"),
+        }
     }
 }
 

@@ -297,6 +297,14 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .all(&hub.db)
         .await
         .map_err(internal)?;
+    let deadlines: HashMap<_, _> = store::access::binding::Entity::find()
+        .filter(store::access::binding::Column::Network.is_in(networks.iter().map(|net| net.id)))
+        .all(&hub.db)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .filter_map(|b| b.expires.map(|end| (b.device, end)))
+        .collect();
     let tunnels = if user.role == "viewer" {
         Vec::new()
     } else {
@@ -411,7 +419,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .filter(|_| user.role != "viewer")
         .and_then(|_| terminal::subject(&user));
     Ok(Json(
-        json!({"checks":checks,"fakeTcp":relay::fake_tcp_available(),"sites":sites,"files":{"mib":files.mib,"revision":files.revision},"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"checks":checks,"fakeTcp":relay::fake_tcp_available(),"sites":sites,"files":{"mib":files.mib,"revision":files.revision},"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"deadlines":deadlines,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -561,6 +569,49 @@ async fn network_secret(
         .await
         .map_err(internal)?;
     Ok(Json(json!({"secret": net.secret})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Deadlines {
+    join_until: Option<i64>,
+    expires: Option<i64>,
+}
+
+async fn limited_access(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<i32>,
+    Json(d): Json<Deadlines>,
+) -> Reply {
+    let actor = hub.user(&headers).await?;
+    if actor.role == "viewer" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let tx = hub.db.begin().await.map_err(internal)?;
+    let net = network::Entity::find_by_id(id)
+        .filter(network::Column::Workspace.eq(&actor.workspace))
+        .one(&tx)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let time = now();
+    if (d.join_until.is_none() && d.expires.is_none())
+        || [d.join_until, d.expires]
+            .into_iter()
+            .flatten()
+            .any(|end| end <= time || end > 253402300799)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let key = store::access::issue(&tx, id, d.join_until, d.expires)
+        .await
+        .map_err(internal)?;
+    store::log(&tx, &actor, format!("生成限时接入链接：{}", net.name))
+        .await
+        .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    Ok(Json(json!({"key":key})))
 }
 
 async fn access(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<i32>) -> Reply {
@@ -908,6 +959,9 @@ async fn apply(
             {
                 return Err(StatusCode::CONFLICT);
             }
+            store::access::invalidate(&tx, id, true)
+                .await
+                .map_err(internal)?;
             device::Entity::delete_many()
                 .filter(device::Column::Network.eq(id))
                 .exec(&tx)
@@ -1174,6 +1228,15 @@ async fn apply(
             }
             let approve = matches!(change, Change::Approve { .. });
             if approve
+                && store::access::binding::Entity::find_by_id(id)
+                    .one(&tx)
+                    .await
+                    .map_err(internal)?
+                    .is_some_and(|b| b.inactive(now()))
+            {
+                return Err(StatusCode::GONE);
+            }
+            if approve
                 && !license::available(&tx, hub.host.as_deref(), &node.machine)
                     .await
                     .map_err(internal)?
@@ -1392,6 +1455,9 @@ async fn apply(
                 }
                 "更新配置"
             } else {
+                store::access::invalidate(&tx, id, false)
+                    .await
+                    .map_err(internal)?;
                 row.token = Set(format!("dek_{}", Uuid::new_v4().simple()));
                 "轮换接入密钥"
             };
@@ -1568,6 +1634,7 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/ming/invite/{id}", post(ming::invite))
         .route("/api/ming/redeem", post(ming::redeem))
         .route("/api/access/{id}", post(access))
+        .route("/api/access/{id}/limited", post(limited_access))
         .route("/api/network-secret/{id}", post(network_secret))
         .route("/api/change", post(change))
         .route("/api/wireguard/{network}", post(wireguard::manage))

@@ -90,9 +90,16 @@ async fn official_client_lifecycle() -> Result<()> {
     let second = Arc::new(native_instance_manager_with_runtime(
         tokio::runtime::Handle::current(),
     ));
+    let temp = store::access::issue(
+        &db,
+        net.id,
+        Some(store::now() + 60),
+        Some(store::now() + 180),
+    )
+    .await?;
     let _second_client = WebClient::new(
         runtime_rpc_dialer(endpoint),
-        &net.token,
+        &temp,
         Uuid::new_v4(),
         "second",
         true,
@@ -273,6 +280,24 @@ async fn official_client_lifecycle() -> Result<()> {
     })
     .await
     .expect("revoked instance removed");
+    let expired = store::access::expire(&db, store::now() + 180).await?;
+    assert_eq!(expired, vec![other.id.clone()]);
+    clients.stop_device(&other.id).await;
+    timeout(Duration::from_secs(10), async {
+        while !second.instance_ids().is_empty() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("expiration withdraws the official client instance");
+    assert_eq!(
+        device::Entity::find_by_id(other.id)
+            .one(&db)
+            .await?
+            .unwrap()
+            .status,
+        "revoked"
+    );
     server.abort();
     relay.stop().await;
     Ok(())

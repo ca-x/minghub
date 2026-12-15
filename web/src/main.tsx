@@ -2,6 +2,7 @@ import { useConfirmation, Confirmations } from './Confirmation'
 import { RelayTraffic, type RelayConnection } from './RelayTraffic'
 import { RelaySites,type Site } from "./RelaySites"
 import { t, Preferences, brand } from './locale'
+import { AccessOptions } from './AccessOptions'
 import { useLoginGuard } from './useLoginGuard'
 import { apiUrl, apiBase } from './endpoint'
 import { About, NetworkOption, type License } from './Settings'
@@ -74,6 +75,7 @@ export type Overview = {
   user: User
   networks: Network[]
   devices: Device[]
+  deadlines?: Record<string, number>
   members: User[]
   audit: { id: number; actor: string; time: number; event: string }[]
   policies: { target: string; body: string }[]
@@ -121,7 +123,7 @@ function dnsName(data: Overview, net: Network, node: Device) {
   return host ? `${host}.${domain.replace(/\.$/, '')}` : ''
 }
 
-function MingInvite({ id, server, endpoint, copy, request }: { id: number, server: string, endpoint: string, copy: (link: string) => void, request: (path: string, body: object) => Promise<{ link: string, ttl: number }> }) {
+function MingInvite({ id, server, endpoint, copy, request, limited }: { limited: boolean, id: number, server: string, endpoint: string, copy: (link: string) => void, request: (path: string, body: object) => Promise<{ link: string, ttl: number }> }) {
   const [link, setLink] = useState('')
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -163,6 +165,7 @@ function MingInvite({ id, server, endpoint, copy, request }: { id: number, serve
       <summary>{t('手动复制完整链接')}</summary>
       <div className="address"><Address>{endpoint}</Address></div>
     </details>
+    {!limited && <>
     <small>{t('链接和二维码含长期接入密钥，请勿转发。连接后请在控制台核对并批准设备。')}</small>
     <strong>{t('一次性接入码')}</strong>
     <small>{t('设备需要能访问 Web 控制台。每个码只能兑换一次，重新生成后旧码失效。')}</small>
@@ -178,6 +181,7 @@ function MingInvite({ id, server, endpoint, copy, request }: { id: number, serve
       </>}
       <Button loading={pending} icon={<QrCodeIcon />} onClick={generate}>{t('生成一次性接入码')}</Button>
     </div>
+    </>}
   </div>
 }
 
@@ -740,6 +744,8 @@ function App() {
     }
     if (path.startsWith('ssh/') && response.status === 403)
       throw Error(t('未获 SSH 授权，请让管理员检查账号、设备、系统用户与有效期。'))
+    if (response.status === 400 && path.endsWith('/limited')) throw Error(t('请选择有效的未来时间。'))
+    if (response.status === 410) throw Error(t('已失效'))
     if (response.status === 403 && path === 'password')
       throw Error(t('当前密码不正确，或新密码与原密码相同'))
     if (path === 'profile' && response.status === 409) throw Error(t('账号已被使用，请换一个'))
@@ -896,7 +902,7 @@ function App() {
   const canInvite = ['admin', 'owner'].includes(data.user.role)
   const key = access && access.network === net?.id ? access.key : ''
   const server = `tcp://${data.host || location.hostname}:${data.port}`
-  const endpoint = `${server}/${key}`
+
   async function saveRelayHost(host: string) {
     if (data?.host && host !== data.host && !await ask(t('保存设置'), t('将更新所有工作区的内置中继地址。使用旧配置地址的客户端需要手动更换地址。继续吗？'), host)) return
     run(async () => {
@@ -1145,34 +1151,41 @@ function App() {
                                 onClick={() => setClient(type)}>{type === 'core' ? 'Core / GUI' : type === 'ming' ? t('鸣') : 'EasyTier Pro'}</Button>
                             ))}
                           </div>
-                          {client === 'ming' ? <MingInvite key={net.id} id={net.id} server={server} endpoint={endpoint} copy={copy} request={request} /> : client === 'pro' ? <>
-                            <strong>{t('配置服务器地址')}</strong>
-                            <div className="row spread">
-                              <div className="address"><Address>{server}</Address></div>
-                              <Button icon={<CopyIcon />} onClick={() => copy(server)}>{t('复制地址')}</Button>
-                            </div>
-                            <strong>Token</strong>
-                            <div className="row spread">
-                              <div className="address"><Address>{key}</Address></div>
-                              <Button icon={<CopyIcon />} onClick={() => copy(key)}>{t('复制 Token')}</Button>
-                            </div>
-                            <small>{t('在 EasyTier Pro 中分别填写配置服务器地址和 Token。请勿公开 Token。')}</small>
-                          </> : <>
-                            <strong>{t('官方 GUI · 配置服务器地址')}</strong>
-                            <div className="address"><Address>{endpoint}</Address></div>
-                            <AccessCode key={net.id} endpoint={endpoint} />
-                            <div className="row">
-                              <Button icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制地址')}</Button>
-                              <Button icon={<CopyIcon />} onClick={() => copy(`easytier-core --config-server '${endpoint}'`)}>
-                                {t('复制 CLI 命令')}
-                              </Button>
-                            </div>
-                            <small>
-                              {t(
-                                '不要填入「公共服务器」。启动客户端后，在下方核对机器 ID 并审批。地址包含接入密钥，请勿公开。',
-                              )}
-                            </small>
-                          </>}
+                          <AccessOptions permanent={key} issue={async limits => (await request(`access/${net.id}/limited`, limits)).key}>
+                            {(key, limited) => {
+                              const endpoint = `${server}/${key}`
+                              if (client === 'ming') return <MingInvite limited={limited} key={key} id={net.id}
+                                server={server} endpoint={endpoint} copy={copy} request={request} />
+                              return client === 'pro' ? <>
+                                <strong>{t('配置服务器地址')}</strong>
+                                <div className="row spread">
+                                  <div className="address"><Address>{server}</Address></div>
+                                  <Button icon={<CopyIcon />} onClick={() => copy(server)}>{t('复制地址')}</Button>
+                                </div>
+                                <strong>Token</strong>
+                                <div className="row spread">
+                                  <div className="address"><Address>{key}</Address></div>
+                                  <Button icon={<CopyIcon />} onClick={() => copy(key)}>{t('复制 Token')}</Button>
+                                </div>
+                                <small>{t('在 EasyTier Pro 中分别填写配置服务器地址和 Token。请勿公开 Token。')}</small>
+                              </> : <>
+                                <strong>{t('官方 GUI · 配置服务器地址')}</strong>
+                                <div className="address"><Address>{endpoint}</Address></div>
+                                <AccessCode key={endpoint} endpoint={endpoint} />
+                                <div className="row">
+                                  <Button icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制地址')}</Button>
+                                  <Button icon={<CopyIcon />} onClick={() => copy(`easytier-core --config-server '${endpoint}'`)}>
+                                    {t('复制 CLI 命令')}
+                                  </Button>
+                                </div>
+                                <small>
+                                  {t(
+                                    '不要填入「公共服务器」。启动客户端后，在下方核对机器 ID 并审批。地址包含接入密钥，请勿公开。',
+                                  )}
+                                </small>
+                              </>
+                            }}
+                          </AccessOptions>
                         </div>
                       )}
                     </>
@@ -1304,6 +1317,8 @@ function App() {
                   )}
                   <div className="device-list">
                   {visible.map((node) => {
+                    const expires = data.deadlines?.[node.id]
+                    const expired = expires !== undefined && expires <= data.now
                     const active = panel?.id === node.id ? panel.view : undefined
                     const connected = online(data, node)
                     const diagnose = connected && node.status === 'approved'
@@ -1344,7 +1359,8 @@ function App() {
                           </b></span>
                         </div>
                         <div className="row">
-                          {node.status !== 'approved' || node.failed ? <Tag color="app-orange">{node.status === 'pending' ? t('待审批') : node.status === 'paused' ? t('授权额度不足，已暂停') : node.status === 'revoked' ? t('已撤销') : t('启动失败')}</Tag> : null}
+                          {expires !== undefined && <Tag color={expired ? 'app-orange' : 'app-teal'}>{expired ? t('已失效') : t('失效时间')} · {new Date(expires * 1000).toLocaleString(document.documentElement.lang, { dateStyle: 'short', timeStyle: 'short' })}</Tag>}
+                          {!expired && (node.status !== 'approved' || node.failed) ? <Tag color="app-orange">{node.status === 'pending' ? t('待审批') : node.status === 'paused' ? t('授权额度不足，已暂停') : node.status === 'revoked' ? t('已撤销') : t('启动失败')}</Tag> : null}
                           <Tag color={connected ? 'app-green' : 'default'}>{connected ? t('在线') : t('离线')}</Tag>
                         </div>
                         <div className="device-actions">
@@ -1398,7 +1414,7 @@ function App() {
                             {node.status === 'approved' && online(data,node) && <Button icon={<RefreshIcon />} disabled={busy} onClick={() => run(async () => {
                               await request(`retry/${node.id}`, {}); notify(t('下次心跳将重新下发配置。'))
                             })}>{t('重新下发配置')}</Button>}
-                            {node.status !== 'approved' && (
+                            {!expired && node.status !== 'approved' && (
                               <Button
                                 icon={<CheckIcon />}
                                 type="primary"

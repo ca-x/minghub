@@ -33,9 +33,16 @@
 | 管理 API | `authorization_rotation_and_workspace_isolation` 通过，覆盖未登录、只读、跨工作区、接入密钥轮换与登出。会话有效期 8 小时，修改密码后清除对应会话。账号密码摘要、网络密钥与接入令牌不参与模型默认序列化。 |
 | 资源限制 | HTTP 提取器默认上限 16 KiB，登录校验并发 3，控制会话任务最多 512。这些是资源上限，不代替公网限速。 |
 | 控制与中继 | 官方客户端回归覆盖审批、撤销和强制经中继传输。中继使用私有网络身份，不需要宿主机 TUN。未在用户的公网路由器或微服真机验证。 |
-| Web | `npm audit` 全量及 `--omit=dev` 均为 0 条。浏览器会话令牌存于 `sessionStorage`，只通过可信入口访问。 |
+| Web | `npm audit` 全量及 `--omit=dev` 均为 0 条。浏览器通过 HttpOnly、SameSite=Strict 会话 Cookie 恢复登录，HTTPS 下设置 Secure。敏感操作使用内存中的 Bearer 令牌。控制台请使用独立可信域名。连续输错 3 次后，服务端按账号限制重试，间隔从 5 秒递增到 60 秒。PlayCaptcha 在浏览器本地运行，可额外等待 30 秒跳过。 |
 | Rust | RustSec 库 `9af89d8d`，锁文件命中 25 条公告，另有 4 条停止维护、1 条 unsound 警告。公告数量不是可利用问题数量。 |
 
 **待处理依赖**：优先跟踪 EasyTier 对 `hickory-proto 0.25.2`（16 条）、经 `x25519-dalek` 引入的 `curve25519-dalek 4.1.3`（1 条）及经 `reed-solomon-erasure` 引入的 `lru 0.7.8`（unsound）的升级。它们在正常依赖树中，未证明公告涉及的功能在实际部署中可达。部分公告无修复版本，其他涉及不兼容版本升级。升级时需重跑官方客户端协商和中继测试。`zip 8.6.0` 的 8 条只命中锁文件，`cargo tree --locked --target <target> -i zip` 在 `x86_64-unknown-linux-gnu` 和 `aarch64-unknown-linux-gnu` 均无依赖路径。
 
 定期检查见 [Security checks](https://github.com/ca-x/minghub/actions/workflows/security.yml)。本地可运行 `cargo audit` 和 `npm audit --prefix web`；按 [构建说明](docs/build.md) 准备源码及前端后运行 `cargo test --locked`。请私下向维护者报告安全问题，不要公开真实密钥、数据库或设备配置。
+
+
+### 限时接入
+
+数据库只保存限时 Token 的 SHA-256 摘要。设备首次登记时将凭据摘要和设备失效时间绑定到设备，原有机器 ID 不会因换用限时链接自动继承审批。轮换网络接入密钥会一并注销该网络的限时链接并撤销相应设备。修改时间后重新生成链接不会收回之前分享的链接。
+
+服务端按秒检查期限，先提交撤销和审计记录，再通过控制连接通知客户端停止。服务器宕机期间无法发送指令，重启时会补处理到期记录。设备到期保护适用于受管理的客户端。控制连接中断、自行修改客户端、复用机器 ID 或直接使用底层网络密钥都可能影响隔离效果。不要向临时访客公开网络密码。强隔离场景请使用单独的临时网络。

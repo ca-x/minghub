@@ -298,7 +298,7 @@ pub(super) async fn manage(
             }
             let digest = credential
                 .as_deref()
-                .map(store::site_digest)
+                .map(store::token_digest)
                 .or_else(|| existing.as_ref()?.digest.clone());
             let row = site::ActiveModel {
                 node: Set(node.clone()),
@@ -347,7 +347,7 @@ pub(super) async fn manage(
                 }
                 stop = true;
                 let key = issue();
-                row.digest = Set(Some(store::site_digest(&key)));
+                row.digest = Set(Some(store::token_digest(&key)));
                 credential = Some(key);
             } else {
                 row.enabled = Set(e.op == "resume");
@@ -395,7 +395,7 @@ pub(super) async fn manage(
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     if stop {
-        hub.clients.stop_site(&node).await;
+        hub.clients.stop_device(&node).await;
     }
     Ok(Json(json!({"node":node,"credential":credential})))
 }
