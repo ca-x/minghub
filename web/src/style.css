@@ -1855,3 +1855,20 @@ article[hidden] { display: none; }
   .access-time > :first-child [role='dialog'] { zoom: .85; }
 }
 .access-time > :first-child [role='dialog'] { left: 0 !important; right: auto !important; }
+
+.deleted-device-search {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+}
+.deleted-device-search > :first-child {
+  flex: 1 1 10rem;
+  min-width: 0;
+  max-width: 24rem;
+}
+.deleted-device-meta {
+  display: grid;
+  gap: 0.25rem;
+  overflow-wrap: anywhere;
+}

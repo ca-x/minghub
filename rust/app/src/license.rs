@@ -258,6 +258,7 @@ mod tests {
                 os: Set(String::new()),
                 ip: Set(format!("10.77.1.{}", index + 2)),
                 status: Set("approved".into()),
+                deleted_revision: Set(None),
                 seen: Set(0),
                 running: Set(false),
                 failed: Set(false),

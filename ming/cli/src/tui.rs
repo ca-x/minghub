@@ -237,9 +237,9 @@ impl Ui {
         }
         let pages = [t("connect"), t("networks"), t("daemon"), t("logs")];
         let heading = if compact {
-            format!(" ming-cli  {}/4  {}", self.page + 1, pages[self.page])
+            format!(" 鸣  {}/4  {}", self.page + 1, pages[self.page])
         } else {
-            tr(" 鸣  /  ming-cli ", " ming-cli ").into()
+            " 鸣 ".into()
         };
         let modal = matches!(
             self.mode,
@@ -920,7 +920,7 @@ mod tests {
                 .iter()
                 .map(|c| c.symbol())
                 .collect::<String>();
-            for expected in ["[Y]", "[Esc]", "22020", "ming-cli"] {
+            for expected in ["[Y]", "[Esc]", "22020", "鸣"] {
                 assert!(text.contains(expected), "{text}");
             }
             assert!(!text.contains("private"));

@@ -3,13 +3,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Result, ensure};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection,
-    EntityTrait, IntoActiveModel, QueryFilter, Schema, Set, TransactionTrait,
+    EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Schema, Set, TransactionTrait,
 };
 use uuid::Uuid;
 
 use crate::wire::HeartbeatRequest;
 
 pub mod access;
+pub mod retired;
 
 pub mod account {
     use sea_orm::entity::prelude::*;
@@ -311,6 +312,8 @@ pub mod device {
         pub os: String,
         pub ip: String,
         pub status: String,
+        #[serde(skip)]
+        pub deleted_revision: Option<i32>,
         pub seen: i64,
         pub running: bool,
         pub failed: bool,
@@ -477,6 +480,7 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         schema.create_table_from_entity(file_limit::Entity),
         schema.create_table_from_entity(account::Entity),
         schema.create_table_from_entity(device::Entity),
+        schema.create_table_from_entity(retired::Entity),
         schema.create_table_from_entity(audit::Entity),
         schema.create_table_from_entity(policy::Entity),
         schema.create_table_from_entity(service_tunnel::Entity),
@@ -520,6 +524,27 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
     {
         tx.execute_unprepared("ALTER TABLE devices ADD COLUMN note TEXT")
             .await?;
+    }
+    for (query, migration) in [
+        (
+            "SELECT name FROM pragma_table_info('devices') WHERE name='deleted_revision'",
+            "ALTER TABLE devices ADD COLUMN deleted_revision INTEGER",
+        ),
+        (
+            "SELECT name FROM pragma_table_info('access_passes') WHERE name='issued_revision'",
+            "ALTER TABLE access_passes ADD COLUMN issued_revision INTEGER",
+        ),
+    ] {
+        if tx
+            .query_one_raw(sea_orm::Statement::from_string(
+                db.get_database_backend(),
+                query,
+            ))
+            .await?
+            .is_none()
+        {
+            tx.execute_unprepared(migration).await?;
+        }
     }
     if tx
         .query_one_raw(sea_orm::Statement::from_string(
@@ -569,8 +594,18 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         "CREATE INDEX IF NOT EXISTS access_due ON device_access(expired,expires)",
     )
     .await?;
+    tx.execute_unprepared("DROP INDEX IF EXISTS device_machine")
+        .await?;
     tx.execute_unprepared(
-        "CREATE UNIQUE INDEX IF NOT EXISTS device_machine ON devices(network,machine)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS active_device_machine ON devices(network,machine) WHERE status != 'deleted'",
+    )
+    .await?;
+    tx.execute_unprepared(
+        "CREATE INDEX IF NOT EXISTS deleted_device_machine ON devices(network,machine,deleted_revision) WHERE status = 'deleted'",
+    )
+    .await?;
+    tx.execute_unprepared(
+        "CREATE INDEX IF NOT EXISTS retired_machine ON retired_instances(machine_digest,network,revision)",
     )
     .await?;
     tx.execute_unprepared("CREATE UNIQUE INDEX IF NOT EXISTS device_ip ON devices(network,ip)")
@@ -637,7 +672,7 @@ pub async fn pro_heartbeat(
             .as_ref()
             .map_or_else(|| Uuid::new_v4().to_string(), |row| row.id.clone())),
         key: Set(key.id),
-        machine: Set(machine),
+        machine: Set(machine.clone()),
         hostname: Set(request.hostname.clone()),
         version: Set(request.easytier_version.clone()),
         seen: Set(now()),
@@ -672,6 +707,22 @@ pub async fn pro_heartbeat(
             update_node(&tx, node.into_active_model(), false, request).await?,
         ));
     }
+    let reported = reported_instances(request);
+    if !reported.is_empty() {
+        let retired = retired::for_machine(&machine)
+            .filter(retired::Column::Id.is_in(reported))
+            .all(&tx)
+            .await?;
+        for instance in retired {
+            if let Some(network) = network::Entity::find_by_id(instance.network)
+                .filter(network::Column::Workspace.eq(&key.workspace))
+                .one(&tx)
+                .await?
+            {
+                pairs.push((network, instance.withdraw(request)?));
+            }
+        }
+    }
     tx.commit().await?;
     Ok(pairs)
 }
@@ -684,11 +735,62 @@ pub async fn heartbeat(
     let tx = db.begin().await?;
     let (network, grant) = access::resolve(&tx, &request.user_token).await?;
     let devices = device::Entity::find().filter(device::Column::Network.eq(network.id));
-    let existing = devices
+    let machine_devices = devices.clone().filter(device::Column::Machine.eq(&machine));
+    let deleted = machine_devices
         .clone()
-        .filter(device::Column::Machine.eq(&machine))
+        .filter(device::Column::Status.eq("deleted"));
+    let retired = retired::for_machine(&machine).filter(retired::Column::Network.eq(network.id));
+    let reported = reported_instances(request);
+    if !reported.is_empty() {
+        if let Some(old) = retired
+            .clone()
+            .filter(retired::Column::Id.is_in(&reported))
+            .one(&tx)
+            .await?
+        {
+            let stopped = old.withdraw(request)?;
+            tx.commit().await?;
+            return Ok((network, stopped));
+        }
+        if let Some(old) = deleted
+            .clone()
+            .filter(device::Column::Id.is_in(reported))
+            .one(&tx)
+            .await?
+        {
+            let stopped = update_node(&tx, old.into_active_model(), false, request).await?;
+            tx.commit().await?;
+            return Ok((network, stopped));
+        }
+    }
+    let existing = machine_devices
+        .filter(device::Column::Status.ne("deleted"))
         .one(&tx)
         .await?;
+    // Only a key issued after the latest deletion may request another instance.
+    let issued = grant.as_ref().and_then(|g| g.issued_revision);
+    if let Some(old) = retired
+        .order_by_desc(retired::Column::Revision)
+        .one(&tx)
+        .await?
+    {
+        ensure!(
+            issued.is_some_and(|revision| revision >= old.revision),
+            "device requires a newer access key"
+        );
+    }
+    if let Some(old) = deleted
+        .order_by_desc(device::Column::DeletedRevision)
+        .one(&tx)
+        .await?
+        && !issued.is_some_and(|revision| revision >= old.deleted_revision.unwrap_or_default())
+    {
+        ensure!(existing.is_none(), "device requires a newer access key");
+        access::authorize(&tx, grant.as_ref(), Some(&old), now()).await?;
+        let stopped = update_node(&tx, old.into_active_model(), false, request).await?;
+        tx.commit().await?;
+        return Ok((network, stopped));
+    }
     if let Some(row) = &existing {
         ensure!(
             !row.machine.starts_with("unbound:")
@@ -762,6 +864,15 @@ pub async fn heartbeat(
     Ok((network, device))
 }
 
+fn reported_instances(request: &HeartbeatRequest) -> Vec<String> {
+    request
+        .running_network_instances
+        .iter()
+        .chain(&request.failed_network_instances)
+        .map(ToString::to_string)
+        .collect()
+}
+
 async fn update_node(
     tx: &impl ConnectionTrait,
     mut row: device::ActiveModel,
@@ -774,6 +885,7 @@ async fn update_node(
     // Late heartbeats must not repopulate a deleted device.
     if !is_new && row.status.as_ref() == "deleted" {
         use sea_orm::TryIntoModel;
+        row.hostname = Set(String::new());
         return Ok(row.try_into_model()?);
     }
     row.hostname = Set(request.hostname.clone());

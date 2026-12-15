@@ -3,6 +3,7 @@ import { RelayTraffic, type RelayConnection } from './RelayTraffic'
 import { RelaySites,type Site } from "./RelaySites"
 import { t, Preferences, brand } from './locale'
 import { AccessOptions } from './AccessOptions'
+import { DeletedDevices } from './DeletedDevices'
 import { useLoginGuard } from './useLoginGuard'
 import { apiUrl, apiBase } from './endpoint'
 import { About, NetworkOption, type License } from './Settings'
@@ -1193,15 +1194,17 @@ function App() {
                   <div className="network-sections" role="group" aria-label={t('网络分区')}>
                     {([
                       ['devices',t('设备列表'),UsersIcon], ['topology',t('网络拓扑'),ActivityIcon],
-                      ['settings',t('网络设置'),RouterIcon], ['wireguard','WireGuard',KeyIcon],
+                      ['settings',t('网络设置'),RouterIcon], ['wireguard','WireGuard',KeyIcon], ['deleted',t('已删除设备'),TrashIcon],
                     ] as const).map(([value,label,Icon]) => {
                       if ((value === 'settings' && !editable) || (value === 'wireguard' && !(canInvite && net.embedded))) return null
+                      if (value === 'deleted' && !canInvite) return null
                       return <Button key={value} icon={<Icon />} aria-pressed={section === value} type={section === value ? 'primary' : 'default'}
                         onClick={() => { hideAccess(); setSection(value) }}>{label}</Button>
                     })}
                   </div>
                 </div>
               </Card>
+              {section === 'deleted' && canInvite && <DeletedDevices network={net.id} request={request} />}
               {section === 'wireguard' && canInvite && net.embedded && <WireGuard key={`${net.id}-${data.host}`} network={net.id} host={data.host ?? ''} request={request} />}
               {editable && <div hidden={section !== 'settings'}><Card><div className="stack">
                       {section === 'settings' && canInvite && net.embedded && (
@@ -1427,9 +1430,9 @@ function App() {
                             {node.status === 'revoked' && (
                               <Button icon={<TrashIcon />} danger disabled={busy}
                                 onClick={async () => {
-                                  if (await ask(t('删除设备'), t('将删除设备信息和设备覆盖，释放虚拟地址。保留审计记录和撤销标记，旧设备不能自动加入。'), node.hostname + ' · ' + node.ip))
+                                  if (await ask(t('移至已删除设备'), t('设备会移到「已删除设备」，虚拟地址会释放。重新接入需要新的限时链接和审批。'), node.hostname + ' · ' + node.ip))
                                     change({ action: 'delete_device', id: node.id, revision: net.revision })
-                                }}>{t('删除设备')}</Button>
+                                }}>{t('移除设备')}</Button>
                             )}
                             {node.status !== 'revoked' && (
                               <Button

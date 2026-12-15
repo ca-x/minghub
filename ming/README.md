@@ -2,7 +2,7 @@
 
 鸣是 MingHub 的图形客户端，使用 NSH、ELY 和 EasyTier。终端客户端 `ming-cli` 与图形版共享 Rust 连接核心和中英文词典。
 
-[下载鸣 0.1.4](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.4) · [平台验证范围](REVIEW.md)
+[下载鸣 0.1.5](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.5) · [平台验证范围](REVIEW.md)
 
 推荐配合 MingHub 0.3.12 或更新版本使用。Android 包使用调试签名，iOS 包未签名，两者仅供测试。
 
@@ -69,7 +69,7 @@ ming-cli daemon run --config /path/to/private-link
 
 需要开机启动时，用管理员权限执行 `daemon install`。Linux 使用 systemd，排在 network-online.target 之后。macOS 使用 launchd，Windows 服务依赖 TCP/IP 和 DNS 客户端，延迟自动启动。三者都等待服务器 TCP 可达再接入。已安装时用 `daemon start`、`stop`、`status` 和 `uninstall` 管理系统服务。未安装时 `daemon start` 启动临时进程，`daemon run` 在前台运行。
 
-设备名可包含中文和空格，最多 100 个 UTF-8 字节。优先使用 `--name`，其次使用 `MING_DEVICE_NAME`，再读取 TUI 保存的名称。更改前请先断开连接。系统服务沿用安装时的名称。
+设备名可包含中文和空格，最多 100 个 UTF-8 字节。优先使用 `--name`，其次使用 `MING_DEVICE_NAME`，再读取 TUI 保存的名称。未设置时使用系统主机名。更改前请先断开连接。系统服务沿用安装时的名称。
 
 `MING_LANG` 设置语言，`MING_DEVICE_NAME` 设置设备名，`MING_CLI_HOME` 指定应用的私有数据目录。状态文件包含配置服务器地址、网络地址和路由，请限制目录访问权限。
 

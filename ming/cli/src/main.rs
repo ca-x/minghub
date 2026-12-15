@@ -67,7 +67,13 @@ fn device_name() -> Result<String> {
             .cloned()
             .or_else(|| env::var("MING_DEVICE_NAME").ok())
             .or(stored)
-            .unwrap_or_else(|| format!("ming-cli-{}", env::consts::OS))
+            .or_else(|| {
+                gethostname::gethostname()
+                    .into_string()
+                    .ok()
+                    .filter(|hostname| validate_name(hostname).is_ok())
+            })
+            .unwrap_or_else(|| env::consts::OS.into())
     };
     Ok(validate_name(&name)?.to_owned())
 }

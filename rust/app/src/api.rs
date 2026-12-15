@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -423,6 +423,64 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
     ))
 }
 
+#[derive(Default, Deserialize)]
+struct DeletedDevicesQuery {
+    before: Option<Uuid>,
+    q: Option<String>,
+}
+
+async fn deleted_devices(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<i32>,
+    Query(query): Query<DeletedDevicesQuery>,
+) -> Reply {
+    use sea_orm::Condition;
+
+    const PAGE_SIZE: u64 = 25;
+    let actor = hub.user(&headers).await?;
+    if !matches!(actor.role.as_str(), "admin" | "owner") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    network::Entity::find_by_id(id)
+        .filter(network::Column::Workspace.eq(&actor.workspace))
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let mut rows = device::Entity::find()
+        .filter(device::Column::Network.eq(id))
+        .filter(device::Column::Status.eq("deleted"))
+        .order_by_desc(device::Column::Id)
+        .limit(PAGE_SIZE + 1);
+    if let Some(before) = query.before {
+        rows = rows.filter(device::Column::Id.lt(before.to_string()));
+    }
+    if let Some(q) = query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+        if q.len() > 255 {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        rows = rows.filter(
+            Condition::any()
+                .add(device::Column::Hostname.contains(q))
+                .add(device::Column::Machine.contains(q))
+                .add(device::Column::Id.contains(q)),
+        );
+    }
+    let mut rows = rows.all(&hub.db).await.map_err(internal)?;
+    let next = if rows.len() > PAGE_SIZE as usize {
+        rows.pop();
+        rows.last().map(|node| node.id.clone())
+    } else {
+        None
+    };
+    let devices: Vec<_> = rows
+        .into_iter()
+        .map(|node| json!({"id": node.id, "machine": node.machine, "hostname": node.hostname}))
+        .collect();
+    Ok(Json(json!({"devices": devices, "next": next})))
+}
+
 async fn versions(
     State(hub): State<Shared>,
     headers: HeaderMap,
@@ -604,7 +662,7 @@ async fn limited_access(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let key = store::access::issue(&tx, id, d.join_until, d.expires)
+    let key = store::access::issue(&tx, &net, d.join_until, d.expires)
         .await
         .map_err(internal)?;
     store::log(&tx, &actor, format!("生成限时接入链接：{}", net.name))
@@ -680,6 +738,9 @@ enum Change {
     DeleteDevice {
         id: String,
         revision: i32,
+    },
+    PurgeDevice {
+        id: String,
     },
     Revoke {
         id: String,
@@ -962,6 +1023,11 @@ async fn apply(
             store::access::invalidate(&tx, id, true)
                 .await
                 .map_err(internal)?;
+            store::retired::Entity::delete_many()
+                .filter(store::retired::Column::Network.eq(id))
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
             device::Entity::delete_many()
                 .filter(device::Column::Network.eq(id))
                 .exec(&tx)
@@ -1195,7 +1261,7 @@ async fn apply(
             let mut row = node.into_active_model();
             row.ip = Set(format!("deleted:{id}"));
             row.status = Set("deleted".into());
-            row.hostname = Set(String::new());
+            row.deleted_revision = Set(Some(revision + 1));
             row.note = Set(None);
             row.version = Set(String::new());
             row.os = Set(String::new());
@@ -1204,6 +1270,25 @@ async fn apply(
             row.failed = Set(false);
             row.update(&tx).await.map_err(internal)?;
             event
+        }
+        Change::PurgeDevice { id } => {
+            if !matches!(actor.role.as_str(), "admin" | "owner") {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            let node = device::Entity::find_by_id(&id)
+                .filter(device::Column::Status.eq("deleted"))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            network::Entity::find_by_id(node.network)
+                .filter(network::Column::Workspace.eq(workspace))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            store::retired::purge(&tx, node).await.map_err(internal)?;
+            format!("永久删除设备：{id}")
         }
         Change::Approve { ref id } | Change::Revoke { ref id } => {
             let node = device::Entity::find_by_id(id.clone())
@@ -1631,6 +1716,7 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/retry/{id}", post(retry))
         .route("/api/audit", post(logs))
         .route("/api/history/{id}/{target}", get(versions))
+        .route("/api/deleted-devices/{id}", get(deleted_devices))
         .route("/api/ming/invite/{id}", post(ming::invite))
         .route("/api/ming/redeem", post(ming::redeem))
         .route("/api/access/{id}", post(access))

@@ -1300,3 +1300,220 @@ async fn dedicated_relay_is_bound_and_rotatable() -> Result<()> {
     assert!(store::site_heartbeat(&db, &heartbeat).await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn deleted_devices_can_reenroll_with_a_fresh_key_and_be_purged() -> Result<()> {
+    let db = store::open("sqlite::memory:").await?;
+    for (name, role, workspace) in [
+        ("admin", "admin", "home"),
+        ("guest", "viewer", "home"),
+        ("other", "owner", "office"),
+    ] {
+        account::ActiveModel {
+            mask_addresses: Set(None),
+            nickname: Set(None),
+            name: Set(name.into()),
+            role: Set(role.into()),
+            workspace: Set(workspace.into()),
+            password: Set("not-a-real-hash".into()),
+        }
+        .insert(&db)
+        .await?;
+    }
+    let hub = Hub::new(db.clone(), None, 22020, 11010).await?;
+    let state = State(hub.clone());
+    let mut headers = HeaderMap::new();
+    for name in ["admin", "guest", "other"] {
+        hub.sessions.lock().await.insert(
+            name.into(),
+            Session {
+                name: name.into(),
+                hash: "not-a-real-hash".into(),
+                expires: now() + 60,
+            },
+        );
+    }
+    headers.insert("authorization", "Bearer admin".parse()?);
+    let Json(empty) = change(
+        state.clone(),
+        headers.clone(),
+        Json(serde_json::from_value(json!({
+            "action":"create", "name":"offline", "peer":"tcp://127.0.0.1:11010",
+            "no_tun":true, "disable_p2p":false
+        }))?),
+    )
+    .await
+    .unwrap();
+    let empty_id = empty["created"].as_i64().unwrap() as i32;
+    let net = network::Entity::find_by_id(empty_id)
+        .one(&db)
+        .await?
+        .unwrap();
+    let mut beat = HeartbeatRequest {
+        machine_id: Some(Uuid::new_v4().into()),
+        hostname: "retired".into(),
+        user_token: net.token.clone(),
+        ..Default::default()
+    };
+    let (_, node) = store::heartbeat(&db, &beat).await?;
+    let old_token = beat.user_token.clone();
+    let old_key = store::access::issue(&db, &net, Some(now() + 60), None).await?;
+    let delete = || {
+        Json(Change::DeleteDevice {
+            id: node.id.clone(),
+            revision: net.revision,
+        })
+    };
+    for action in [
+        Change::Approve {
+            id: node.id.clone(),
+        },
+        Change::Revoke {
+            id: node.id.clone(),
+        },
+    ] {
+        let _ = change(state.clone(), headers.clone(), Json(action))
+            .await
+            .unwrap();
+    }
+    let _ = change(state.clone(), headers.clone(), delete())
+        .await
+        .unwrap();
+    assert_eq!(
+        change(state.clone(), headers.clone(), delete())
+            .await
+            .unwrap_err(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        change(
+            state.clone(),
+            headers.clone(),
+            Json(Change::Approve {
+                id: node.id.clone()
+            })
+        )
+        .await
+        .unwrap_err(),
+        StatusCode::NOT_FOUND
+    );
+    beat.running_network_instances = vec![Uuid::parse_str(&node.id)?.into()];
+    let (_, late) = store::heartbeat(&db, &beat).await?;
+    assert!(late.running && late.status == "deleted" && late.hostname.is_empty());
+    assert!(
+        overview(state.clone(), headers.clone()).await.unwrap().0["devices"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    beat.running_network_instances.clear();
+    assert_eq!(store::heartbeat(&db, &beat).await?.1.status, "deleted");
+    beat.user_token = old_key;
+    assert!(store::heartbeat(&db, &beat).await.is_err());
+    let revised = network::Entity::find_by_id(empty_id)
+        .one(&db)
+        .await?
+        .unwrap();
+    let expired = store::access::issue(&db, &revised, Some(now()), None).await?;
+    beat.user_token = expired;
+    assert!(store::heartbeat(&db, &beat).await.is_err());
+    let Json(rejoin) = limited_access(
+        state.clone(),
+        headers.clone(),
+        Path(empty_id),
+        Json(Deadlines {
+            join_until: Some(now() + 60),
+            expires: None,
+        }),
+    )
+    .await
+    .unwrap();
+    beat.user_token = rejoin["key"].as_str().unwrap().to_owned();
+    let (_, pending) = store::heartbeat(&db, &beat).await?;
+    assert_ne!(pending.id, node.id);
+    assert_eq!(pending.status, "pending");
+    assert_eq!(pending.ip, node.ip);
+    assert_eq!(store::heartbeat(&db, &beat).await?.1.id, pending.id);
+    let Json(list) = overview(state.clone(), headers.clone()).await.unwrap();
+    assert_eq!(list["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(list["devices"][0]["id"], pending.id);
+    let published = |headers: HeaderMap| {
+        deleted_devices(
+            state.clone(),
+            headers,
+            Path(empty_id),
+            Query(DeletedDevicesQuery {
+                q: Some("retired".into()),
+                ..Default::default()
+            }),
+        )
+    };
+    let Json(deleted) = published(headers.clone()).await.unwrap();
+    assert_eq!(deleted["devices"][0]["id"], node.id);
+    assert_eq!(deleted["devices"][0]["hostname"], "retired");
+    let purge = |id| Json(Change::PurgeDevice { id });
+    assert_eq!(
+        change(state.clone(), headers.clone(), purge(pending.id.clone()))
+            .await
+            .unwrap_err(),
+        StatusCode::NOT_FOUND
+    );
+    for (user, expected) in [
+        ("guest", StatusCode::FORBIDDEN),
+        ("other", StatusCode::NOT_FOUND),
+    ] {
+        let mut denied = headers.clone();
+        denied.insert("authorization", format!("Bearer {user}").parse()?);
+        assert_eq!(published(denied.clone()).await.unwrap_err(), expected);
+        assert_eq!(
+            change(state.clone(), denied, purge(node.id.clone()))
+                .await
+                .unwrap_err(),
+            expected
+        );
+    }
+    beat.user_token = old_token;
+    assert!(store::heartbeat(&db, &beat).await.is_err());
+    beat.failed_network_instances = vec![Uuid::parse_str(&node.id)?.into()];
+    let (_, retired) = store::heartbeat(&db, &beat).await?;
+    assert!(retired.failed && retired.status == "deleted" && retired.id == node.id);
+    let _ = change(state.clone(), headers.clone(), purge(node.id.clone()))
+        .await
+        .unwrap();
+    assert!(
+        device::Entity::find_by_id(&node.id)
+            .one(&db)
+            .await?
+            .is_none()
+    );
+    assert!(
+        published(headers.clone()).await.unwrap().0["devices"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let (_, retired) = store::heartbeat(&db, &beat).await?;
+    assert!(retired.failed && retired.status == "deleted" && retired.id == node.id);
+    beat.failed_network_instances.clear();
+    assert!(store::heartbeat(&db, &beat).await.is_err());
+    let _ = change(
+        state.clone(),
+        headers.clone(),
+        Json(Change::DeleteNetwork { id: empty_id }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        network::Entity::find_by_id(empty_id)
+            .one(&db)
+            .await?
+            .is_none()
+    );
+    assert!(
+        store::retired::Entity::find_by_id(node.id)
+            .one(&db)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}

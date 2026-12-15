@@ -61,7 +61,8 @@ def quit():
 url = "tcp://127.0.0.1:29902/dek_hidden"
 try:
     print("initial", status(), flush=True)
-    assert "ming-cli" in launch()
+    screen = launch()
+    assert "鸣" in screen and os.uname().nodename in screen
     assert "语言" in send("i")
     assert "Language" in send("i")
     send("\t\t\t")
@@ -114,7 +115,8 @@ try:
     assert file.read_text() == url and file.stat().st_mode & 0o077 == 0
     machine = Path(tmp.name, "machine").read_text()
     quit()
-    launch()
+    screen = launch()
+    assert "鸣" in screen and re.search(r"鸣\s*Lab\s*01", screen), screen
     send("r", 1)
     send("by", 2)
     assert "pid" in status()

@@ -44,11 +44,13 @@ const actions: Record<string, string> = {
   更新设备备注: 'Updated device note',
   更新工作区名称: 'Updated workspace name',
   撤销设备: 'Revoked device',
+  删除设备: 'Moved device to deleted devices',
   更新策略: 'Updated policy',
   更新配置: 'Updated configuration',
   轮换接入密钥: 'Rotated key',
   新建成员: 'Added member',
   移除成员: 'Removed member',
+  永久删除设备: 'Permanently deleted device',
 }
 export function auditEvent(event: string) {
   if (!english) return event

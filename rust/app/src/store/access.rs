@@ -11,6 +11,7 @@ pub mod pass {
         pub network: i32,
         pub join_until: Option<i64>,
         pub expires: Option<i64>,
+        pub issued_revision: Option<i32>,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
@@ -36,7 +37,7 @@ pub mod binding {
 
 pub async fn issue(
     db: &impl ConnectionTrait,
-    network: i32,
+    network: &network::Model,
     join_until: Option<i64>,
     expires: Option<i64>,
 ) -> Result<String> {
@@ -47,9 +48,10 @@ pub async fn issue(
     );
     pass::ActiveModel {
         digest: Set(token_digest(&token)),
-        network: Set(network),
+        network: Set(network.id),
         join_until: Set(join_until),
         expires: Set(expires),
+        issued_revision: Set(Some(network.revision)),
     }
     .insert(db)
     .await?;
@@ -236,9 +238,9 @@ async fn independent_cutoffs_survive_reopen_and_reject_replay() -> Result<()> {
     let permanent = make(net.token.clone());
     heartbeat(&db, &permanent).await?;
     let end = now() + 600;
-    let join = make(issue(&db, net.id, Some(end), None).await?);
-    let timed = make(issue(&db, net.id, None, Some(end)).await?);
-    let both = make(issue(&db, net.id, Some(end), Some(end)).await?);
+    let join = make(issue(&db, &net, Some(end), None).await?);
+    let timed = make(issue(&db, &net, None, Some(end)).await?);
+    let both = make(issue(&db, &net, Some(end), Some(end)).await?);
     for req in [&join, &timed, &both] {
         let (_, row) = heartbeat(&db, req).await?;
         assert_eq!(row.status, "pending");
@@ -271,7 +273,7 @@ async fn independent_cutoffs_survive_reopen_and_reject_replay() -> Result<()> {
     }
     assert_eq!(heartbeat(&db, &join).await?.1.status, "approved");
     let mut renewed = timed.clone();
-    renewed.user_token = issue(&db, net.id, None, Some(end + 600)).await?;
+    renewed.user_token = issue(&db, &net, None, Some(end + 600)).await?;
     assert_eq!(heartbeat(&db, &renewed).await?.1.status, "pending");
     let tx = db.begin().await?;
     invalidate(&tx, net.id, false).await?;
