@@ -4,6 +4,8 @@ for (const [width, height, platform] of [
   [360, 740, "android"],
   [500, 730, "linux"],
   [768, 1024, "ios"],
+  [960, 720, "linux"],
+  [1080, 740, "macos"],
   [1280, 760, "windows"],
 ] as const) {
   test(

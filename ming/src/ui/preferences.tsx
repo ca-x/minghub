@@ -1,5 +1,13 @@
 import { Ming } from "ming-native";
-import { effect, setColorScheme, signal, Storage, Text, View } from "nsh";
+import {
+  windowSize,
+  effect,
+  setColorScheme,
+  signal,
+  Storage,
+  Text,
+  View,
+} from "nsh";
 import { setLocale, t } from "nsh/i18n";
 import { Application, isAvailable, Tray, type WindowRef } from "nsh/desktop";
 import { SegmentedControl, Select, Switch, Themes } from "ely/ui";
@@ -147,7 +155,13 @@ export function Preferences() {
         }}
       />
       {isAvailable && (
-        <View class="gap-4">
+        <View
+          class={
+            windowSize().width >= 1080
+              ? "flex-row justify-between gap-4"
+              : "gap-4"
+          }
+        >
           <Switch
             label={t("startup")}
             on={t("on")}
@@ -185,7 +199,7 @@ export function Preferences() {
       )}
       {failure() && <Text class="text-destructive">{t("failed")}</Text>}
       <Text class="text-muted-foreground text-sm">
-        {t("version")} 0.1.1 · EasyTier 2.7.1
+        {t("version")} 0.1.2 · EasyTier 2.7.1
       </Text>
     </View>
   );

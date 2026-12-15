@@ -19,9 +19,19 @@ pub fn init(args: &mut Vec<String>) -> anyhow::Result<()> {
         anyhow::ensure!(args.len() > 1, "--lang zh-CN | en");
         args.drain(..2).nth(1).unwrap()
     } else {
-        ["MING_LANG", "LC_ALL", "LC_MESSAGES", "LANG"]
-            .iter()
-            .find_map(|k| env::var(k).ok().filter(|v| !v.is_empty()))
+        env::var("MING_LANG")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                std::fs::read_to_string(super::root().ok()?.join("language"))
+                    .ok()
+                    .filter(|v| matches!(v.as_str(), "zh-CN" | "en"))
+            })
+            .or_else(|| {
+                ["LC_ALL", "LC_MESSAGES", "LANG"]
+                    .iter()
+                    .find_map(|k| env::var(k).ok().filter(|v| !v.is_empty()))
+            })
             .or_else(sys_locale::get_locale)
             .unwrap_or_default()
     };
@@ -31,8 +41,11 @@ pub fn init(args: &mut Vec<String>) -> anyhow::Result<()> {
     );
     Ok(())
 }
-pub fn toggle() {
+pub fn toggle() -> anyhow::Result<()> {
+    let next = if chinese() { "en" } else { "zh-CN" };
+    super::service::private_write(&super::root()?.join("language"), next.as_bytes())?;
     ZH.fetch_xor(true, Ordering::Relaxed);
+    Ok(())
 }
 pub fn chinese() -> bool {
     ZH.load(Ordering::Relaxed)

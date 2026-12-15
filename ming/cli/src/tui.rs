@@ -21,14 +21,17 @@ enum Mode {
     Confirm,
     Login,
     Network,
+    Name,
     Delete,
     Stop,
+    Ask(&'static str),
 }
 #[derive(Default)]
 struct Ui {
     page: usize,
     mode: Mode,
     input: String,
+    name: String,
     notice: String,
     account: String,
     rows: Vec<Value>,
@@ -40,6 +43,8 @@ struct Ui {
     poll: Option<Instant>,
     scroll: u16,
     events: Vec<String>,
+    saved: bool,
+    help: bool,
     telemetry: bool,
     connection: Option<File>,
 }
@@ -51,6 +56,9 @@ fn value(v: &Value, k: &str) -> String {
 }
 impl Ui {
     fn body(&self) -> String {
+        if self.help {
+            return tr("1–4  切换页面    ← → / Tab / Shift+Tab  前后切换\n↑ ↓  选择网络    Enter  详情    Home / End  首尾\nE  设备名称    C  导入    R  重连    D  断开    A  网络授权\nS  保存连接    B  转后台    X  退出并清除\nI  切换语言    Esc  返回    Q  退出","1–4  Pages    ← → / Tab / Shift+Tab  Navigate\n↑ ↓  Select network    Enter  Details    Home / End  First / last\nE  Device name    C  Import    R  Reconnect    D  Disconnect    A  Authorize network\nS  Save    B  Background    X  Sign out and clear\nI  Language    Esc  Back    Q  Quit").into();
+        }
         let mut text = String::new();
         match self.page {
             0 => {
@@ -59,13 +67,37 @@ impl Ui {
                     t(&value(&self.status, "state")),
                     value(&self.status, "endpoint")
                 ));
+                text.push_str(&format!("[E] {}    {}\n", t("name"), self.name));
+                if self.status["state"] == "tunRequired" {
+                    if self.status["tunMissing"] == true {
+                        text.push_str(t("tunMissing"));
+                    } else {
+                        text.push_str(t("tunHelp"));
+                        text.push_str("\n[A] ");
+                        text.push_str(t("authorizeTun"));
+                    }
+                    text.push('\n');
+                }
+                if self.connection.is_some() {
+                    text.push_str(&format!(
+                        "\n[S] {}   [B] {}   [F] {}\n",
+                        t("saveLink"),
+                        t("handoff"),
+                        t("installService")
+                    ));
+                } else if self.saved {
+                    text.push_str(t("savedLink"));
+                    text.push('\n');
+                }
                 for row in self.status["rows"].as_array().into_iter().flatten() {
                     text.push_str(&format!(
-                        "IPv4  {}     ↓ {} B   ↑ {} B     {} μs\n",
+                        "IPv4  {}     ↓ {} B   ↑ {} B     {}\n",
                         value(row, "ip"),
                         row["rx"],
                         row["tx"],
                         row["latency"]
+                            .as_u64()
+                            .map_or_else(|| "—".into(), |v| format!("{v} μs"))
                     ));
                     for route in row["routes"].as_array().into_iter().flatten() {
                         text.push_str(&format!(
@@ -121,9 +153,28 @@ impl Ui {
                 text.push_str(&format!(
                     "{}    {}\n\n",
                     t("daemon"),
-                    t(&value(&self.daemon, "state"))
+                    if self.daemon["system"] == true && self.daemon["state"] == "running" {
+                        t("serviceActive")
+                    } else {
+                        t(self.daemon["state"].as_str().unwrap_or("unknown"))
+                    }
                 ));
-                if self.daemon["state"] == "stopped" {
+                if self.daemon["system"] == true {
+                    text.push_str(&format!(
+                        "{}\n{}   [U] {}\n",
+                        t("systemService"),
+                        if self.daemon["state"] == "stopped" {
+                            format!("[S] {}", t("startService"))
+                        } else {
+                            format!("[D] {}", t("stopService"))
+                        },
+                        t("uninstall")
+                    ));
+                } else if self.daemon["state"] == "stopped" {
+                    text.push_str(tr(
+                        "[F] 用已保存的连接安装系统服务\n",
+                        "[F] Install system service using saved connection\n",
+                    ));
                     text.push_str(tr(
                         "[S] 粘贴接入链接并启动服务",
                         "[S] Paste a link and start the daemon",
@@ -155,7 +206,11 @@ impl Ui {
                     t("telemetry"),
                     t(if self.telemetry { "on" } else { "off" }),
                     t("reportHint"),
-                    self.events.join("\n")
+                    self.events
+                        .iter()
+                        .map(|k| t(k))
+                        .collect::<Vec<_>>()
+                        .join("\n")
                 )
             }
         }
@@ -188,7 +243,7 @@ impl Ui {
         };
         let modal = matches!(
             self.mode,
-            Mode::Confirm | Mode::Delete | Mode::Login | Mode::Network
+            Mode::Confirm | Mode::Delete | Mode::Login | Mode::Network | Mode::Name | Mode::Ask(_)
         );
 
         let [top, body, prompt, footer] = Layout::vertical([
@@ -213,6 +268,21 @@ impl Ui {
         );
         let hint = match self.mode {
             Mode::Home => self.notice.clone(),
+            Mode::Ask(action) => format!(
+                "{}\n{}",
+                t(if action == "install" {
+                    "installService"
+                } else {
+                    action
+                }),
+                t(match action {
+                    "saveLink" => "saveLinkHelp",
+                    "handoff" => "handoffHelp",
+                    "install" => "installHelp",
+                    "uninstall" => "uninstallHelp",
+                    _ => "confirm",
+                })
+            ),
             Mode::Stop => tr(
                 "确认停止后台服务？ [Y] 停止   [Esc] 取消",
                 "Stop the daemon? [Y] Stop   [Esc] Cancel",
@@ -232,6 +302,7 @@ impl Ui {
                 t("connect"),
                 link::parse(&self.input).map(|p| p.0).unwrap_or_default()
             ),
+            Mode::Name => format!("{}    {}\n{}▏", t("name"), self.name, self.input),
             Mode::Login => format!("{}   [Enter] {}\n{}", t("hub"), t("login"), self.input),
             Mode::Network => format!("{}   [Enter] {}\n{}", t("network"), t("create"), self.input),
             Mode::Delete => format!(
@@ -241,7 +312,7 @@ impl Ui {
             ),
         };
         let (content, hint) = if modal {
-            let keys = if matches!(self.mode, Mode::Confirm | Mode::Delete) {
+            let keys = if matches!(self.mode, Mode::Confirm | Mode::Delete | Mode::Ask(_)) {
                 tr("[Y] 确认   [Esc] 取消", "[Y] Confirm   [Esc] Cancel")
             } else {
                 tr("[Enter] 提交   [Esc] 取消", "[Enter] Submit   [Esc] Cancel")
@@ -257,7 +328,7 @@ impl Ui {
             .line_count(body.width)
             .saturating_sub(body.height as usize)
             .min(u16::MAX as usize) as u16;
-        self.scroll = if matches!(self.mode, Mode::Login | Mode::Network) {
+        self.scroll = if matches!(self.mode, Mode::Login | Mode::Network | Mode::Name) {
             end
         } else {
             self.scroll.min(end)
@@ -272,13 +343,13 @@ impl Ui {
         f.render_widget(
             Paragraph::new(if compact {
                 tr(
-                    "Tab 切页 I 语言 Pg↑↓ 滚动 Q 退",
-                    "Tab Pages I Lang Pg↑↓ Move Q End",
+                    "1–4 切页 I 语言 ? 帮助 Q 退",
+                    "1-4 Pages I Language ? Help Q",
                 )
             } else {
                 tr(
-                    " Tab 切换   I 语言   PgUp/PgDn 滚动   Esc 取消   Q 退出",
-                    " Tab Pages   I Language   PgUp/PgDn Scroll   Esc Cancel   Q Quit",
+                    " 1–4 切页  I 语言 中文 → EN  ? 帮助  Esc 取消  Q 退出",
+                    " 1–4 Pages  I Language EN → ZH  ? Help  Esc Cancel  Q Quit",
                 )
             })
             .fg(Color::Cyan),
@@ -287,7 +358,10 @@ impl Ui {
     }
     fn log(&mut self, message: String) {
         self.notice = message.clone();
-        self.events.insert(0, message);
+    }
+    fn record(&mut self, key: &str) {
+        self.notice = t(key).into();
+        self.events.insert(0, key.into());
         self.events.truncate(100);
     }
     async fn report(&self, state: &mut State) -> Result<()> {
@@ -306,7 +380,7 @@ impl Ui {
         fs::write(path, [])?;
         Ok(())
     }
-    async fn action(&mut self, state: &mut State, base: &Value, action: &str) -> Result<()> {
+    async fn action(&mut self, state: &mut State, base: &mut Value, action: &str) -> Result<()> {
         match action {
             "updates" => {
                 self.log(
@@ -328,29 +402,126 @@ impl Ui {
                 let _ = self.report(state).await;
                 return Ok(());
             }
-            "status" => self.daemon = daemon::status()?,
-            "start" => {
-                if self.status["state"] != "offline" {
-                    self.log(tr("请先断开前台连接", "Disconnect first").into());
+            "rename" => {
+                let input = std::mem::take(&mut self.input);
+                let name = validate_name(&input)?;
+                service::private_write(&root()?.join("name"), name.as_bytes())?;
+                self.name = name.to_owned();
+                base["name"] = json!(name);
+                self.notice.clear();
+                return Ok(());
+            }
+            "language" => {
+                language::toggle()?;
+                self.notice.clear();
+                return Ok(());
+            }
+            "saveLink" => {
+                service::private_write(
+                    &root()?.join("connection"),
+                    state.connection_link()?.as_bytes(),
+                )?;
+                self.saved = true;
+                self.record("savedLink");
+                return Ok(());
+            }
+            "handoff" | "install" => {
+                ensure!(
+                    !daemon::running()? && !service::installed(),
+                    "serviceFailed"
+                );
+                if action == "handoff"
+                    && (self.status["authorized"] == true || self.status["state"] == "tunRequired")
+                {
+                    self.record("useSystem");
                     return Ok(());
                 }
-                self.daemon = daemon::start(std::mem::take(&mut self.input)).await?;
-                self.log(tr("后台服务已启动", "Daemon started").into());
+                let foreground = self.connection.is_some();
+                let link = if foreground {
+                    state.connection_link()?
+                } else {
+                    saved_link()?
+                };
+                if foreground {
+                    self.status = state.run("disconnect", base).await?;
+                    self.connection = None;
+                }
+                let result = if action == "install" {
+                    elevate(
+                        "install",
+                        Some((
+                            &link,
+                            Uuid::parse_str(base["machine"].as_str().context("machine")?)?,
+                            &self.name,
+                        )),
+                    )
+                    .and_then(|_| service::snapshot())
+                } else {
+                    daemon::start(link, &self.name).await
+                };
+                match result {
+                    Ok(snapshot) => {
+                        self.daemon = snapshot;
+                        self.page = 2;
+                        self.record("daemonStarted");
+                    }
+                    Err(_) => {
+                        if foreground && !daemon::running()? && !service::installed() {
+                            self.connection = Some(daemon::connection_lock()?);
+                            self.status = state.run("resume", base).await?;
+                        }
+                        bail!("serviceFailed");
+                    }
+                }
+                return Ok(());
+            }
+            "startService" | "stopService" | "uninstall" => {
+                let op = match action {
+                    "startService" => "start",
+                    "stopService" => "stop",
+                    _ => "uninstall",
+                };
+                if op == "start" && self.connection.is_some() {
+                    self.record("disconnectFirst");
+                    return Ok(());
+                }
+                elevate(op, None).context("serviceFailed")?;
+                self.daemon = daemon::managed_status()?;
+                self.record(action);
+                return Ok(());
+            }
+            "status" => self.daemon = daemon::managed_status()?,
+            "start" => {
+                if self.status["state"] != "offline" {
+                    self.record("disconnectFirst");
+                    return Ok(());
+                }
+                self.daemon = daemon::start(std::mem::take(&mut self.input), &self.name).await?;
+                self.record("daemonStarted");
                 return Ok(());
             }
             "stop" => {
                 daemon::command("stop", &[]).await?;
                 self.daemon = daemon::status()?;
-                self.log(tr("后台服务已停止", "Daemon stopped").into());
+                self.record("daemonStopped");
                 return Ok(());
             }
-            "connect" | "resume" | "register" if daemon::running()? => {
+            "connect" | "resume" | "register"
+                if daemon::running()?
+                    || (service::installed() && service::snapshot()?["state"] == "running") =>
+            {
                 self.input.clear();
-                self.log(tr("请先停止后台服务", "Stop the daemon first").into());
+                self.record("stopFirst");
                 return Ok(());
             }
             _ => {}
         }
+        let action = if action == "resume" && state.connection_link().is_err() {
+            self.input = saved_link()?;
+            "connect"
+        } else {
+            action
+        };
         let mut args = base.clone();
         match action {
             "connect" => args["input"] = json!(std::mem::take(&mut self.input)),
@@ -385,15 +556,20 @@ impl Ui {
             }
             "detail" => self.detail = result,
             "logout" => {
+                let file = root()?.join("connection");
+                if file.try_exists()? {
+                    fs::remove_file(file)?;
+                }
                 *self = Self {
+                    name: self.name.clone(),
                     telemetry: self.telemetry,
                     ..Self::default()
                 };
                 self.status = result
             }
-            "connect" | "resume" | "register" | "disconnect" | "status" => {
+            "connect" | "resume" | "register" | "disconnect" | "status" | "authorizeTun" => {
                 if action != "status" || result["state"] != self.status["state"] {
-                    self.log(t(&value(&result, "state")).into())
+                    self.record(&value(&result, "state"))
                 }
                 self.status = result;
                 return Ok(());
@@ -410,11 +586,25 @@ impl Ui {
                 .context("invalid")?
                 .clone()
         }
-        self.log(format!("{} ✓", t(action)));
+        self.record(action);
         Ok(())
     }
     fn key(&mut self, key: KeyCode) -> Option<&'static str> {
         use KeyCode::*;
+        let key = if self.mode == Mode::Home {
+            match key {
+                Char(c) => Char(c.to_ascii_lowercase()),
+                k => k,
+            }
+        } else {
+            key
+        };
+        if self.help {
+            if matches!(key, Esc | Char('?') | F(1)) {
+                self.help = false;
+            }
+            return None;
+        }
         if matches!(key, PageUp | PageDown) {
             self.scroll = if key == PageDown {
                 self.scroll.saturating_add(3)
@@ -434,6 +624,12 @@ impl Ui {
             return None;
         }
         match self.mode {
+            Mode::Ask(action) => {
+                if matches!(key, Char('y' | 'Y')) {
+                    self.mode = Mode::Home;
+                    return Some(action);
+                }
+            }
             Mode::Stop => {
                 if matches!(key, Char('y' | 'Y')) {
                     self.mode = Mode::Home;
@@ -451,7 +647,7 @@ impl Ui {
                     return Some(op);
                 }
             }
-            Mode::Link | Mode::Login | Mode::Network => match key {
+            Mode::Link | Mode::Login | Mode::Network | Mode::Name => match key {
                 Char(c) if self.input.len() < 4096 && !c.is_control() => self.input.push(c),
                 Backspace => {
                     self.input.pop();
@@ -468,6 +664,7 @@ impl Ui {
                                 self.notice = tr("无效的接入链接", "Invalid link").into()
                             }
                         }
+                        Mode::Name => return Some("rename"),
                         Mode::Login => return Some("login"),
                         Mode::Network => return Some("create"),
                         _ => {}
@@ -478,12 +675,63 @@ impl Ui {
             Mode::Home => match key {
                 Char('u' | 'U') if self.page == 3 => return Some("updates"),
                 Char('t' | 'T') if self.page == 3 => return Some("telemetry"),
-                Char('i' | 'I') => {
-                    language::toggle();
-                    self.notice.clear();
+                Char('e') if self.page == 0 => {
+                    if self.connection.is_some() {
+                        self.record("disconnectFirst");
+                    } else {
+                        self.input.clear();
+                        self.mode = Mode::Name;
+                    }
+                }
+                Char('i') => return Some("language"),
+                Char('?') | F(1) => {
+                    self.help = true;
+                    self.scroll = 0;
+                }
+                Char(n @ '1'..='4') => {
+                    self.page = (n as u8 - b'1') as usize;
+                    self.scroll = 0;
+                }
+                Home | End if self.page == 1 && !self.rows.is_empty() => {
+                    self.selected = if key == Home { 0 } else { self.rows.len() - 1 };
+                    self.detail = Value::Null;
+                    self.scroll = self.selected.saturating_sub(4) as u16;
+                }
+                Home => self.scroll = 0,
+                End => self.scroll = u16::MAX,
+                BackTab | Left => {
+                    self.page = (self.page + 3) % 4;
+                    self.scroll = 0
+                }
+                Char('b') if self.page == 0 && self.connection.is_some() => {
+                    self.mode = Mode::Ask("handoff")
+                }
+                Char('s') if self.page == 0 && self.connection.is_some() => {
+                    self.mode = Mode::Ask("saveLink")
+                }
+                Char('f')
+                    if self.page == 0 && self.connection.is_some()
+                        || self.page == 2
+                            && self.daemon["state"] == "stopped"
+                            && self.daemon["system"] != true =>
+                {
+                    self.mode = Mode::Ask("install")
+                }
+                Char('u') if self.page == 2 && self.daemon["system"] == true => {
+                    self.mode = Mode::Ask("uninstall")
+                }
+                Char('s')
+                    if self.page == 2
+                        && self.daemon["system"] == true
+                        && self.daemon["state"] == "stopped" =>
+                {
+                    self.mode = Mode::Ask("startService")
+                }
+                Char('d') if self.page == 2 && self.daemon["system"] == true => {
+                    self.mode = Mode::Ask("stopService")
                 }
                 Char('q' | 'Q') => return Some("quit"),
-                Tab => {
+                Tab | Right => {
                     self.page = (self.page + 1) % 4;
                     self.scroll = 0
                 }
@@ -494,6 +742,13 @@ impl Ui {
                 Char('r') if self.page == 2 => return Some("status"),
                 Char('d') if self.page == 2 && self.daemon["state"] != "stopped" => {
                     self.mode = Mode::Stop
+                }
+                Char('a' | 'A')
+                    if self.page == 0
+                        && self.status["state"] == "tunRequired"
+                        && self.status["tunMissing"] != true =>
+                {
+                    return Some("authorizeTun");
                 }
                 Char('c') if self.page == 0 => self.mode = Mode::Link,
                 Char('l') if self.poll.is_none() && self.account.is_empty() => {
@@ -529,11 +784,28 @@ impl Drop for Restore {
         ratatui::restore()
     }
 }
+fn saved_link() -> Result<String> {
+    let file = root()?.join("connection");
+    read_link(Some(file.to_str().context("path")?)).context("notSaved")
+}
+fn elevate(action: &str, setup: Option<(&str, Uuid, &str)>) -> Result<()> {
+    ratatui::restore();
+    let result = service::elevate(action, setup, false);
+    crossterm::terminal::enable_raw_mode()?;
+    execute!(
+        io::stdout(),
+        crossterm::terminal::EnterAlternateScreen,
+        EnableBracketedPaste
+    )?;
+    result
+}
 pub async fn run() -> Result<()> {
-    let args = identity()?;
+    let mut args = identity()?;
     let mut state = State::default();
     let mut ui = Ui {
-        daemon: daemon::status()?,
+        name: value(&args, "name"),
+        daemon: daemon::managed_status()?,
+        saved: root()?.join("connection").is_file(),
         telemetry: fs::read_to_string(root()?.join("telemetry")).is_ok_and(|v| v == "1"),
         ..Default::default()
     };
@@ -560,7 +832,12 @@ pub async fn run() -> Result<()> {
                     }
                     ui.key(k.code)
                 }
-                Event::Paste(s) if matches!(ui.mode, Mode::Link | Mode::Login | Mode::Network) => {
+                Event::Paste(s)
+                    if matches!(
+                        ui.mode,
+                        Mode::Link | Mode::Login | Mode::Network | Mode::Name
+                    ) =>
+                {
                     if s.len() <= 4096 {
                         ui.input = s.trim().chars().filter(|c| !c.is_control()).collect()
                     }
@@ -579,7 +856,14 @@ pub async fn run() -> Result<()> {
                 ui.notice = tr("正在处理…", "Working…").into();
                 terminal.draw(|f| ui.render(f))?;
             }
-            if let Err(e) = ui.action(&mut state, &args, action).await {
+            let result = ui.action(&mut state, &mut args, action).await;
+            if matches!(
+                action,
+                "install" | "uninstall" | "startService" | "stopService"
+            ) {
+                terminal.clear()?;
+            }
+            if let Err(e) = result {
                 if action == "poll" && e.to_string() == "pending" {
                     continue;
                 }
@@ -588,6 +872,10 @@ pub async fn run() -> Result<()> {
                 }
                 ui.log(
                     match e.to_string().as_str() {
+                        "invalidName" => t("invalidName"),
+                        "serviceFailed" => t("serviceFailed"),
+                        "notSaved" => t("notSaved"),
+                        "tunDenied" => t("tunDenied"),
                         "login" => tr("请先登录", "Sign in first"),
                         "expired" => tr("接入码已过期", "Code expired"),
                         "denied" => tr("权限不足", "Access denied"),

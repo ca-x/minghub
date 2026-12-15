@@ -186,3 +186,100 @@ test("desktop menu reads back both changes", async () => {
   await app.waitUntil(() => toggles.length === 2);
   expect(toggles.join(",")).toBe("true,false");
 });
+
+test("Linux TUN permission requires an explicit action and allows retry", async () => {
+  const calls: string[] = [];
+  const app = await open("./App.tsx", {
+    width: 360,
+    height: 760,
+    platform: "linux",
+    locale: "en-US",
+    storage: { remember: "1" },
+    modules: {
+      "ming-native": {
+        "Ming.command": (action: string) => {
+          calls.push(action);
+          if (action === "status")
+            return JSON.stringify({
+              state: "tunRequired",
+              endpoint: "tcp://localhost:22020",
+            });
+          if (action === "authorizeTun")
+            return JSON.stringify({ error: "tunDenied" });
+          return "{}";
+        },
+      },
+    },
+  });
+  await app.waitFor("id:authorizeTun");
+  expect(calls.includes("authorizeTun")).toBe(false);
+  await app.press("id:authorizeTun");
+  await app.waitUntil(() => calls.includes("authorizeTun"));
+  await app.waitFor("id:authorizeTun");
+});
+
+test("desktop service requires consent and prevents duplicate foreground connections", async () => {
+  const changes: string[] = [];
+  let state = "notInstalled";
+  const app = await open("./App.tsx", {
+    width: 1080,
+    height: 740,
+    platform: "linux",
+    locale: "en-US",
+    storage: { remember: "1", resumeStartup: "1" },
+    modules: {
+      "ming-native": {
+        "Ming.command": (action: string, params: string) => {
+          if (action === "daemon") {
+            const { op } = JSON.parse(params);
+            if (op !== "status") {
+              changes.push(op);
+              state =
+                op === "uninstall"
+                  ? "notInstalled"
+                  : op === "stop"
+                    ? "stopped"
+                    : "running";
+            }
+            return JSON.stringify({ state });
+          }
+          if (action === "resume") {
+            changes.push(action);
+            return JSON.stringify({
+              state: "waiting",
+              saved: true,
+              endpoint: "tcp://localhost:22020",
+            });
+          }
+          return JSON.stringify({ state: "offline", saved: true });
+        },
+      },
+    },
+  });
+  await app.waitUntil(() => changes.includes("resume"));
+  await app.press("id:installService");
+  await app.press("CANCEL");
+  expect(changes.join(",")).toBe("resume");
+  for (const label of [
+    "Install system service",
+    "Stop system service",
+    "Start system service",
+    "Uninstall system service",
+  ]) {
+    await app.waitFor("text:" + label.toUpperCase());
+    await app.press(
+      label.startsWith("Install")
+        ? "id:installService"
+        : label.startsWith("Uninstall")
+          ? "id:uninstallService"
+          : "id:powerService",
+    );
+    await app.press("CONFIRM");
+    if (label === "Install system service") {
+      await app.waitFor("text:STOP SYSTEM SERVICE");
+      expect(app.layout("id:connect")).toBe(null);
+    }
+  }
+  await app.waitFor("text:INSTALL SYSTEM SERVICE");
+  expect(changes.join(",")).toBe("resume,install,stop,start,uninstall");
+});

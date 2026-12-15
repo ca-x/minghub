@@ -2,7 +2,7 @@
 
 鸣是 MingHub 的图形客户端，使用 NSH、ELY 和 EasyTier。终端客户端 `ming-cli` 与图形版共享 Rust 连接核心和中英文词典。
 
-[下载鸣 0.1.1](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.1) · [平台验证范围](REVIEW.md)
+[下载鸣 0.1.2](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.2) · [平台验证范围](REVIEW.md)
 
 推荐配合 MingHub 0.3.12 或更新版本使用。Android 包使用调试签名，iOS 包未签名，两者仅供测试。
 
@@ -35,29 +35,41 @@ TCP 链接 `tcp://host:22020/token` 和对应二维码包含长期凭据，请�
 | --- | --- |
 | ![确认接收同账号设备发来的文件](../docs/screenshots/ming-receive.png) | ![设置主题、托盘与右键菜单](../docs/screenshots/ming-settings.png) |
 
+### 后台连接
+
+- 只在登录后连接时，打开「登录时启动」，在安全保存凭据后选「打开鸣时恢复连接」。打开托盘后，最小化或关闭窗口可保留会话，从托盘退出会断开前台连接。
+- 需要重启后自动接入时，连接一次，在「系统服务」选择安装并批准系统授权。服务接管同一设备，应用退出后会继续运行。服务运行状态与网络连通性分开判断。停止服务后可以手动连接。卸载会删除服务的程序副本和独立凭据，退出账号只清除当前用户的登录信息。更新服务程序或更换接入链接时请卸载再安装。
+- Linux 需要 TUN 时可选「授权并重连」，由 systemd 和 Polkit 为本次网络进程授予 CAP_NET_ADMIN。请确认系统存在 /dev/net/tun，桌面会话有授权代理。图形版安装服务需要 pkexec。
+
 ## 终端
 
-直接运行 `ming-cli`。按 Tab 切页，I 切换语言，Esc 取消，Q 退出。PgUp 和 PgDn 滚动。建议终端至少 32 列 11 行。
+直接运行 `ming-cli`。按 1–4 直达页面，Tab、Shift+Tab 或左右键切页，? 或 F1 查看帮助，I 切换并记住语言，Esc 取消，Q 退出。PgUp 和 PgDn 滚动。建议终端至少 32 列 11 行。
 
 ![在 ming-cli 中查看和管理后台服务](../docs/screenshots/ming-daemon.png)
 
 | 页面 | 操作 |
 | --- | --- |
-| 连接 | C 粘贴接入链接，Enter 预览，Y 确认。L 登录，D 断开，R 重连，X 退出账号 |
+| 连接 | E 输入设备名并按 Enter 保存，C 粘贴接入链接，Enter 预览，Y 确认。L 登录，D 断开，R 重连，A 请求网络授权，S 保存，B 转到后台，F 安装系统服务，X 退出账号并删除已保存链接 |
 | 网络 | B 注册本机，N 创建网络，上下选中，Enter 查看详情，J 加入，Delete 确认删除 |
-| 后台服务 | S 输入地址启动，R 刷新，D 后按 Y 停止。退出界面后服务继续运行 |
+| 后台服务 | S 输入地址启动，R 刷新，D 后按 Y 停止。F 用已保存的链接安装服务，U 卸载，退出界面后服务继续运行 |
 | 连接记录 | U 检查更新，T 开关使用统计 |
 
 ```sh
-ming-cli --lang zh-CN
+ming-cli --lang zh-CN --name "办公电脑"
 ming-cli --lang en check-update
 ming-cli daemon start --config /path/to/private-link
+ming-cli daemon install --config /path/to/private-link
 ming-cli daemon status
 ming-cli daemon stop
+ming-cli daemon uninstall
 ming-cli daemon run --config /path/to/private-link
 ```
 
-配置文件只有一行接入链接，Unix 权限设为 0600。省略 `--config` 时通过标准输入传入。服务管理器使用前台运行的 `daemon run`。需要重启后重新连接时，请通过受保护的配置提供可重复使用的凭据。CLI 不保存输入的接入链接。前台与后台共享设备标识，同一数据目录只允许一条活动连接。
+配置文件只有一行可复用的 TCP 接入链接，Unix 权限设为 0600。省略 `--config` 时从标准输入读取。终端仅在按 S 并确认后保存用户连接，私有文件 `connection` 未加密。重开后按 R 即可重连。B 会以同一设备身份短暂重连，终端关闭后继续运行，重启系统后结束。
+
+需要开机启动时，用管理员权限执行 `daemon install`。Linux 使用 systemd，排在 network-online.target 之后。macOS 使用 launchd，Windows 服务依赖 TCP/IP 和 DNS 客户端，延迟自动启动。三者都等待服务器 TCP 可达再接入。已安装时用 `daemon start`、`stop`、`status` 和 `uninstall` 管理系统服务。未安装时 `daemon start` 启动临时进程，`daemon run` 在前台运行。
+
+设备名可包含中文和空格，最多 100 个 UTF-8 字节。优先使用 `--name`，其次使用 `MING_DEVICE_NAME`，再读取 TUI 保存的名称。更改前请先断开连接。系统服务沿用安装时的名称。
 
 `MING_LANG` 设置语言，`MING_DEVICE_NAME` 设置设备名，`MING_CLI_HOME` 指定应用的私有数据目录。状态文件包含配置服务器地址、网络地址和路由，请限制目录访问权限。
 

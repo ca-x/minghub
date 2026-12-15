@@ -26,11 +26,14 @@ import {
   Card,
   DescriptionList,
   List as NetworkList,
+  Panel as ServicePanel,
+  Timeline,
   PasswordField,
   Select,
   Sparkline,
   StatusDot,
   Switch,
+  NavigationRail,
   TabBar,
   TextField,
 } from "ely/ui";
@@ -72,6 +75,8 @@ type Instance = {
   routes: Route[];
 };
 type Status = {
+  tunMissing?: boolean;
+  errorHint?: TranslationKey;
   state: TranslationKey;
   service?: string;
   endpoint?: string;
@@ -140,6 +145,8 @@ const bytes = (n: number) =>
 const mobile = platform.os === "android" || platform.os === "ios";
 
 function App() {
+  const desktop = () => !mobile && windowSize().width >= 760;
+  const split = () => desktop() && windowSize().width >= 960;
   const compact = () => windowSize().width < 380;
   const page = signal(0),
     input = signal(""),
@@ -165,6 +172,13 @@ function App() {
     details = signal<NodeDetails | null>(null);
   const rates = signal<number[]>([]);
   let sample: { time: number; total: number; key: string } | undefined;
+  type ServiceState = "notInstalled" | "running" | "stopped" | "unknown";
+  type ServiceAction = "install" | "start" | "stop" | "uninstall";
+  const serviceState = signal<ServiceState>("unknown");
+  const serviceActive = () => serviceState() === "running";
+  const pendingService = signal<ServiceAction | null>(null);
+  const resumeStartup = signal(false);
+  const recent = () => history().slice(0, 5).reverse();
   const rememberLogin = signal(false);
   const { Panel, release } = services(() => !!username());
   let auth = 0,
@@ -176,12 +190,13 @@ function App() {
     await Storage.setItem("machine", id);
     return id;
   })();
-  Storage.getItem("name").then((v) => {
+  const storedName = Storage.getItem("name").then((v) => {
     if (v) name.set(v);
   });
   Storage.getItem("hub").then((v) => {
     if (v) hub.set(v);
   });
+  const showingPort = signal(false);
   const port = signal(""),
     serveIP = signal(""),
     serveConfirm = signal(false),
@@ -190,6 +205,12 @@ function App() {
     candidate = "",
     checkingWifi = false;
   if (isAvailable) {
+    effect(() => {
+      const timer = setInterval(() => {
+        if (!busy()) void readService();
+      }, 15000);
+      return () => clearInterval(timer);
+    });
     Storage.getItem("wifi").then((v) => wifi.set(v ?? ""));
     effect(() => {
       const timer = setInterval(async () => {
@@ -286,6 +307,17 @@ function App() {
     });
     await inspect(selected()!);
   }
+  const invalidName = () => {
+    const value = name().trim();
+    if (!value || /[\x00-\x1f\x7f]/.test(value)) return true;
+    try {
+      return (
+        encodeURIComponent(value).replace(/%[\da-f]{2}/gi, ".").length > 100
+      );
+    } catch {
+      return true;
+    }
+  };
   const online = () => status().state !== "offline";
   const preview = () => Ming.preview(input());
   const importLink = (url: string) => {
@@ -301,6 +333,7 @@ function App() {
   };
   effect(() => UrlScheme.on("open", (e) => importLink(e.url)));
   function update(s: Status) {
+    if (s.errorHint) error.set(s.errorHint);
     if (s.state !== status().state) {
       const now = new Date();
       history.set(
@@ -336,7 +369,11 @@ function App() {
     const result = JSON.parse(
       await Ming.command(
         action,
-        JSON.stringify({ machine: await machine, name: name(), ...params }),
+        JSON.stringify({
+          machine: await machine,
+          name: name().trim(),
+          ...params,
+        }),
       ),
     );
     if (result?.error) {
@@ -389,13 +426,49 @@ function App() {
       error.set("camera");
     }
   }
+  let serviceRequest = 0;
+  async function readService() {
+    const request = ++serviceRequest;
+    try {
+      const result = await call("daemon", { op: "status" });
+      if (request === serviceRequest)
+        serviceState.set(result?.state ?? "unknown");
+    } catch {
+      if (request === serviceRequest) serviceState.set("unknown");
+    }
+  }
+  async function manageService() {
+    const op = pendingService();
+    pendingService.set(null);
+    if (!op) return;
+    ++serviceRequest;
+    try {
+      const result = await call("daemon", { op });
+      serviceState.set(result.state);
+      update(await call("status"));
+    } finally {
+      await readService();
+    }
+  }
   async function connect(action: string) {
+    if (isAvailable && ["connect", "resume", "register"].includes(action)) {
+      await readService();
+      if (serviceActive()) throw "serviceMode";
+    }
     if (action === "disconnect") lastWifi = wifi();
     update(await call(action, { input: input() }));
     if (action === "connect") input.set("");
+    name.set(name().trim());
     await Storage.setItem("name", name());
   }
   Storage.getItem("remember").then(async (flag) => {
+    await storedName;
+    if (isAvailable) {
+      await readService();
+      resumeStartup.set(
+        flag === "1" && (await Storage.getItem("resumeStartup")) === "1",
+      );
+    }
     if (flag !== "1") {
       if (platform.os === "ios")
         await run(async () => update(await call("status")));
@@ -405,6 +478,14 @@ function App() {
     await run(async () => {
       const restored = await call("restore");
       update(await call("status"));
+      if (
+        resumeStartup() &&
+        status().saved &&
+        !online() &&
+        !serviceActive() &&
+        serviceState() !== "unknown"
+      )
+        await connect("resume");
       if (restored.account) {
         const me = await call("poll");
         username.set(me.user.display_name);
@@ -518,6 +599,8 @@ function App() {
     local.set("");
     update(await call("logout"));
     rememberLogin.set(false);
+    resumeStartup.set(false);
+    await Storage.removeItem("resumeStartup");
     await Storage.removeItem("remember");
     selected.set(null);
     details.set(null);
@@ -541,656 +624,888 @@ function App() {
       <View
         class="flex-1 w-full self-center"
         style={{
-          maxWidth: 720,
+          maxWidth: desktop() ? 1360 : 720,
+          flexDirection: desktop() ? "row" : "column",
           gap: compact() ? 12 : 16,
           paddingTop: compact() ? 10 : 16,
           paddingHorizontal: compact() ? 14 : 20,
         }}
       >
-        <View class="flex-row items-center gap-3">
-          <Image
-            src={mark}
-            style={{ width: compact() ? 42 : 52, height: compact() ? 42 : 52 }}
-          />
-          <Text class="text-2xl font-bold text-foreground flex-1">
-            {t("brand")}
-          </Text>
-          <StatusDot
-            variant={
-              status().state === "running"
-                ? "online"
-                : status().state === "fault"
-                  ? "busy"
-                  : online()
-                    ? "idle"
-                    : "offline"
-            }
-            label={t(status().state)}
-          />
-        </View>
-        {release() && page() !== 2 && (
-          <Button
-            label={t("available") + " " + release()!.version}
-            onPress={() => page.set(2)}
-          />
-        )}
-        {error() && (
-          <Banner
-            variant="warning"
-            message={t(error()!)}
-            dismiss={t("cancel")}
-            onDismiss={() => error.set(null)}
-          />
-        )}
-        <Scroll testID="content" class="flex-1" contentClass="gap-4 pb-6">
-          <View class="flex-row items-center gap-2">
-            <Icon
-              icon={[Activity, Network, Settings][page()]}
-              size={20}
-              class="text-foreground"
-            />
-            <Text class="text-lg font-semibold text-foreground">
-              {[t("device"), t("networks"), t("settings")][page()]}
-            </Text>
-          </View>
-          {page() === 0 && (
-            <View class="gap-4">
-              {!online() && (
-                <View class="gap-4">
-                  <TextField
-                    label={t("name")}
-                    value={name()}
-                    invalid={!name().trim() || name().length > 64}
-                    size="large"
-                    onChange={({ value }) => name.set(value)}
-                  />
-                  <View class="flex-row gap-2 items-center">
-                    {mobile && !compact() && (
-                      <Icon
-                        icon={ScanQrCode}
-                        size={20}
-                        class="text-foreground"
-                      />
-                    )}
-                    {mobile && (
-                      <Button
-                        testID="scan"
-                        class="flex-1"
-                        size="large"
-                        label={t("scan")}
-                        disabled={busy()}
-                        onPress={() => run(scan)}
-                      />
-                    )}
-                    <Button
-                      testID="paste"
-                      class="flex-1"
-                      size="large"
-                      label={t("paste")}
-                      disabled={busy()}
-                      onPress={() =>
-                        run(async () =>
-                          importLink((await Clipboard.readText()).trim()),
-                        )
-                      }
-                    />
-                  </View>
-                  <PasswordField
-                    invalid={!!input() && !preview()}
-                    label={t("address")}
-                    size="large"
-                    reveal={t("show")}
-                    value={input()}
-                    hint={
-                      input() && !preview()
-                        ? t("invalid")
-                        : "ming://join?…   ·   tcp://host:22020/token"
-                    }
-                    onChange={({ value }) => input.set(value.trim())}
-                  />
-                  {!!preview() && (
-                    <View class="gap-2">
-                      <View class="flex-row gap-2 items-center">
-                        <Icon icon={ShieldCheck} class="text-foreground" />
-                        <Text class="text-muted-foreground text-sm">
-                          {t("trust")}
-                        </Text>
-                      </View>
-                      <Text class="text-foreground font-semibold">
-                        {preview()}
-                      </Text>
-                    </View>
-                  )}
-                  <Button
-                    testID="connect"
-                    label={busy() ? t("connecting") : t("connect")}
-                    variant="primary"
-                    size="large"
-                    disabled={
-                      busy() ||
-                      !preview() ||
-                      !name().trim() ||
-                      name().length > 64
-                    }
-                    onPress={() => run(() => connect("connect"))}
-                  />
-                  {status().saved && (
-                    <Button
-                      label={t("resume")}
-                      disabled={busy()}
-                      onPress={() => run(() => connect("resume"))}
-                    />
-                  )}
-                </View>
-              )}
-              {online() && (
-                <View class="gap-3">
-                  {status().state === "waiting" && (
-                    <Banner message={t("waitingHelp")} />
-                  )}
-                  <Card
-                    title={t("server")}
-                    body={status().endpoint}
-                    meta={name()}
-                    variant="rail"
-                  />
-                  <Button
-                    label={t("disconnect")}
-                    size="large"
-                    disabled={busy()}
-                    onPress={() => run(() => connect("disconnect"))}
-                  />
-                  {isAvailable &&
-                    !!endpoints().length &&
-                    (status().service ? (
-                      <Button
-                        label={t("stopPort") + " · " + status().service}
-                        onPress={() =>
-                          run(async () =>
-                            update(await call("serve", { stop: true })),
-                          )
-                        }
-                      />
-                    ) : (
-                      <View class="gap-2">
-                        <Select
-                          label={t("sharePort")}
-                          items={endpoints()}
-                          value={serveIP()}
-                          placeholder="IPv4"
-                          onChange={({ value }) => serveIP.set(value)}
-                        />
-                        <TextField
-                          label="TCP"
-                          placeholder="8080"
-                          value={port()}
-                          onChange={({ value }) => port.set(value)}
-                        />
-                        <Button
-                          label={t("sharePort")}
-                          disabled={!serveIP() || !port()}
-                          onPress={() => serveConfirm.set(true)}
-                        />
-                      </View>
-                    ))}
-                  {rates().length >= 2 && (
-                    <Sparkline
-                      size={compact() ? "small" : "default"}
-                      label={t("traffic")}
-                      unit=" KiB/s"
-                      values={rates()}
-                    />
-                  )}
-                  <List
-                    each={status().rows ?? []}
-                    style={{
-                      height: Math.min(440, (status().rows?.length ?? 0) * 274),
-                    }}
-                    keyExtractor={(row) => row.id}
-                  >
-                    {(row) => (
-                      <View class="gap-2 py-2">
-                        <DescriptionList
-                          variant="cells"
-                          terms={[
-                            "IPv4",
-                            t("latency"),
-                            t("received"),
-                            t("sent"),
-                          ]}
-                          details={[
-                            row().ip || "—",
-                            row().latency
-                              ? (row().latency! / 1000).toFixed(1) + " ms"
-                              : "—",
-                            bytes(row().rx),
-                            bytes(row().tx),
-                          ]}
-                        />
-                        <Text class="text-muted-foreground text-sm">
-                          {row()
-                            .routes.map((r) =>
-                              [
-                                r.host,
-                                r.ip,
-                                r.direct == null
-                                  ? ""
-                                  : t(r.direct ? "pathDirect" : "pathVia"),
-                                r.protocol ?? "",
-                                r.latency
-                                  ? (r.latency / 1000).toFixed(1) + " ms"
-                                  : "",
-                                r.loss != null
-                                  ? t("packetLoss") +
-                                    " " +
-                                    (r.loss * 100).toFixed(1) +
-                                    "%"
-                                  : "",
-                                ...r.subnets,
-                              ]
-                                .filter(Boolean)
-                                .join("  "),
-                            )
-                            .join("\n")}
-                        </Text>
-                      </View>
-                    )}
-                  </List>
-                </View>
-              )}
-              {!!history().length && (
-                <View class="gap-2">
-                  <Text class="text-foreground font-semibold">{t("logs")}</Text>
-                  <List each={history()} style={{ height: 120 }}>
-                    {(entry) => (
-                      <Text class="text-sm text-muted-foreground py-1">
-                        {entry().time} {t(entry().state)}
-                      </Text>
-                    )}
-                  </List>
-                </View>
+        {desktop() && (
+          <View class="gap-4">
+            <View class="flex-row items-center gap-2 px-3">
+              <Image src={mark} style={{ width: 46, height: 46 }} />
+              {split() && (
+                <Text class="text-xl font-bold text-foreground">
+                  {t("brand")}
+                </Text>
               )}
             </View>
+            <NavigationRail
+              label={t("brand")}
+              class="flex-1"
+              variant={split() ? "expanded" : "rail"}
+              items={[t("connect"), t("networks"), t("settings")]}
+              glyphs={["link", "grid", "settings"]}
+              current={page()}
+              onChange={({ index }) => {
+                page.set(index);
+                error.set(null);
+              }}
+            />
+          </View>
+        )}
+        <View class="flex-1 gap-3">
+          <View class="flex-row items-center gap-3">
+            {!desktop() && (
+              <Image
+                src={mark}
+                style={{
+                  width: compact() ? 42 : 52,
+                  height: compact() ? 42 : 52,
+                }}
+              />
+            )}
+            <Text class="text-2xl font-bold text-foreground flex-1">
+              {desktop()
+                ? [t("device"), t("networks"), t("settings")][page()]
+                : t("brand")}
+            </Text>
+            <StatusDot
+              variant={
+                status().state === "running" || serviceActive()
+                  ? "online"
+                  : status().state === "fault"
+                    ? "busy"
+                    : online()
+                      ? "idle"
+                      : "offline"
+              }
+              label={t(
+                serviceActive() && !online() ? "serviceActive" : status().state,
+              )}
+            />
+          </View>
+          {release() && page() !== 2 && (
+            <Button
+              label={t("available") + " " + release()!.version}
+              onPress={() => page.set(2)}
+            />
           )}
-          {page() === 1 && (
-            <View class="gap-4">
-              {files.draft() && !selected() && <FilePreview />}
-              {!username() && !code() && (
-                <View class="gap-3">
-                  <TextField
-                    label={t("hub")}
-                    placeholder="https://hub.example.com"
-                    value={hub()}
-                    variant="url"
-                    size="large"
-                    onChange={({ value }) => hub.set(value.trim())}
-                  />
-                  <Button
-                    testID="login"
-                    variant="primary"
-                    size="large"
-                    label={t("login")}
-                    disabled={busy() || !hub()}
-                    onPress={() => run(login)}
-                  />
-                </View>
-              )}
-              {!!code() && (
-                <View class="gap-3">
-                  <Card
-                    title={code()}
-                    body={t("pending")}
-                    action={t("open")}
-                    onAction={() => openUrl(verification())}
-                  />
-                  <Button label={t("cancel")} onPress={cancel} />
-                </View>
-              )}
-              {!!username() && !selected() && (
-                <View class="gap-3">
-                  <Card
-                    title={username()}
-                    body={hub()}
-                    action={t("refresh")}
-                    onAction={() => run(refresh)}
-                  />
-                  <Button
-                    label={t("register")}
-                    disabled={busy() || online()}
-                    onPress={() => run(() => connect("register"))}
-                  />
-                  <Button label={t("console")} onPress={() => openUrl(hub())} />
-                  <NetworkList
-                    label={t("networks")}
-                    items={networks().map((n) => n.name)}
-                    descriptions={networks().map((n) => n.ipv4_cidr)}
-                    empty={t("empty")}
-                    onSelect={({ value }) =>
-                      run(() => inspect(networks()[value]))
-                    }
-                  />
-                  <TextField
-                    label={t("network")}
-                    value={network()}
-                    onChange={({ value }) => network.set(value)}
-                  />
-                  <TextField
-                    label={t("cidr")}
-                    hint={t("cidrHelp")}
-                    placeholder="10.77.8.0/24"
-                    value={cidr()}
-                    onChange={({ value }) => cidr.set(value.trim())}
-                  />
-                  <Button
-                    label={t("create")}
-                    disabled={busy() || !network().trim()}
-                    onPress={() =>
-                      run(async () => {
-                        await call("create", {
-                          network: network(),
-                          cidr: cidr(),
-                        });
-                        cidr.set("");
-                        network.set("");
-                        await refresh();
-                      })
-                    }
-                  />
-                </View>
-              )}
-              {selected() && details() && (
-                <View class="gap-3">
-                  <Button label={t("back")} onPress={() => details.set(null)} />
-                  <Card
-                    title={details()!.node.hostname}
-                    body={
-                      details()!.node.os + " · " + t(details()!.node.status)
-                    }
-                    meta={t(
-                      details()!.phase === "applied"
-                        ? "applied"
-                        : details()!.phase === "failed"
-                          ? "applyFailed"
-                          : "applying",
-                    )}
-                    action={t("refresh")}
-                    onAction={() => run(() => inspectNode(details()!.node))}
-                  />
-                  <Button
-                    label={t("copyIp") + " · " + details()!.node.ipv4_addr}
-                    onPress={() =>
-                      Clipboard.writeText(details()!.node.ipv4_addr)
-                    }
-                  />
-                  {isAvailable && details()!.node.id !== local() && (
-                    <View class="flex-row gap-2">
-                      {["ssh", "rdp"].map((protocol) => (
+          {error() && (
+            <Banner
+              variant="warning"
+              message={t(error()!)}
+              dismiss={t("cancel")}
+              onDismiss={() => error.set(null)}
+            />
+          )}
+          <Scroll testID="content" class="flex-1" contentClass="gap-4 pb-6">
+            {!desktop() && (
+              <View class="flex-row items-center gap-2">
+                <Icon
+                  icon={[Activity, Network, Settings][page()]}
+                  size={20}
+                  class="text-foreground"
+                />
+                <Text class="text-lg font-semibold text-foreground">
+                  {[t("device"), t("networks"), t("settings")][page()]}
+                </Text>
+              </View>
+            )}
+            {page() === 0 && (
+              <View
+                class="gap-4"
+                style={{ flexDirection: split() ? "row" : "column" }}
+              >
+                <View class="gap-4" style={{ width: split() ? "58%" : "100%" }}>
+                  {serviceActive() && !online() && (
+                    <Card
+                      title={t("serviceActive")}
+                      body={t("serviceMode")}
+                      variant="rail"
+                    />
+                  )}
+                  {!online() && !serviceActive() && (
+                    <View class="gap-4">
+                      <TextField
+                        label={t("name")}
+                        value={name()}
+                        testID="deviceName"
+                        invalid={invalidName()}
+                        hint={invalidName() ? t("invalidName") : ""}
+                        size="large"
+                        onChange={({ value }) => name.set(value)}
+                      />
+                      <View class="flex-row gap-2 items-center">
+                        {mobile && !compact() && (
+                          <Icon
+                            icon={ScanQrCode}
+                            size={20}
+                            class="text-foreground"
+                          />
+                        )}
+                        {mobile && (
+                          <Button
+                            testID="scan"
+                            class="flex-1"
+                            size="large"
+                            label={t("scan")}
+                            disabled={busy()}
+                            onPress={() => run(scan)}
+                          />
+                        )}
                         <Button
+                          testID="paste"
                           class="flex-1"
-                          label={protocol.toUpperCase()}
+                          size="large"
+                          label={t("paste")}
+                          disabled={busy()}
                           onPress={() =>
-                            run(async () => {
-                              await call("remote", {
-                                ip: details()!.node.ipv4_addr,
-                                protocol,
-                              });
-                            })
+                            run(async () =>
+                              importLink((await Clipboard.readText()).trim()),
+                            )
                           }
                         />
-                      ))}
+                      </View>
+                      <PasswordField
+                        invalid={!!input() && !preview()}
+                        label={t("address")}
+                        size="large"
+                        reveal={t("show")}
+                        value={input()}
+                        hint={
+                          input() && !preview()
+                            ? t("invalid")
+                            : "ming://join?…   ·   tcp://host:22020/token"
+                        }
+                        onChange={({ value }) => input.set(value.trim())}
+                      />
+                      {!!preview() && (
+                        <View class="gap-2">
+                          <View class="flex-row gap-2 items-center">
+                            <Icon icon={ShieldCheck} class="text-foreground" />
+                            <Text class="text-muted-foreground text-sm">
+                              {t("trust")}
+                            </Text>
+                          </View>
+                          <Text class="text-foreground font-semibold">
+                            {preview()}
+                          </Text>
+                        </View>
+                      )}
+                      <Button
+                        testID="connect"
+                        label={busy() ? t("connecting") : t("connect")}
+                        variant="primary"
+                        size="large"
+                        disabled={busy() || !preview() || invalidName()}
+                        onPress={() => run(() => connect("connect"))}
+                      />
+                      {status().saved && (
+                        <Button
+                          label={t("resume")}
+                          disabled={busy() || invalidName()}
+                          onPress={() => run(() => connect("resume"))}
+                        />
+                      )}
                     </View>
                   )}
-                  {!!details()!.node.seen && (
-                    <Text class="text-sm text-muted-foreground">
-                      {t("heartbeat") +
-                        " · " +
-                        new Date(details()!.node.seen! * 1000).toLocaleString()}
-                    </Text>
-                  )}
-                  {details()!.node.id === local() &&
-                    details()!.node.mine &&
-                    sharing() && (
-                      <View class="gap-3">
-                        <Button
-                          label={t("gateway")}
-                          onPress={() => editing.set(!editing())}
-                        />
-                        {editing() && (
-                          <View class="gap-3">
-                            <TextField
-                              label={t("publish")}
-                              value={subnets()}
-                              placeholder="192.168.10.0/24"
-                              onChange={({ value }) => subnets.set(value)}
-                            />
-                            <Switch
-                              label={t("provide")}
-                              checked={provide()}
-                              onChange={({ value }) => provide.set(value)}
-                            />
-                            {!provide() && (
-                              <Select
-                                label={t("exit")}
-                                value={exitNode()}
-                                items={[
-                                  { title: t("noneExit"), value: "none" },
-                                  ...(sharing()!.exit_nodes?.length! > 1
-                                    ? [
-                                        {
-                                          title:
-                                            sharing()!.exit_nodes!.join(", "),
-                                          value: "keep",
-                                        },
-                                      ]
-                                    : []),
-                                  ...nodes()
-                                    .filter(
-                                      (n) =>
-                                        n.provides_exit && n.id !== local(),
-                                    )
-                                    .map((n) => ({
-                                      title: n.hostname + " · " + n.ipv4_addr,
-                                      value: n.ipv4_addr,
-                                    })),
-                                ]}
-                                onChange={({ value }) => exitNode.set(value)}
-                              />
+                  {online() && (
+                    <View class="gap-3">
+                      {status().state === "tunRequired" && (
+                        <View class="gap-2">
+                          <Banner
+                            message={t(
+                              status().tunMissing ? "tunMissing" : "tunHelp",
                             )}
-                            {sharing()!.dns_allowed && (
-                              <Switch
-                                label={t("magicDns")}
-                                checked={magic()}
-                                onChange={({ value }) => magic.set(value)}
-                              />
+                          />
+                          {!status().tunMissing && (
+                            <Button
+                              testID="authorizeTun"
+                              label={t("authorizeTun")}
+                              variant="primary"
+                              size="large"
+                              disabled={busy()}
+                              onPress={() => run(() => connect("authorizeTun"))}
+                            />
+                          )}
+                        </View>
+                      )}
+                      {status().state === "waiting" && (
+                        <Banner message={t("waitingHelp")} />
+                      )}
+                      <View
+                        class={
+                          split() ? "flex-row items-center gap-3" : "gap-2"
+                        }
+                      >
+                        <Card
+                          class={split() ? "flex-1" : ""}
+                          title={name()}
+                          body={status().endpoint}
+                          variant="rail"
+                        />
+                        <Button
+                          label={t("disconnect")}
+                          size="large"
+                          disabled={busy()}
+                          onPress={() => run(() => connect("disconnect"))}
+                        />
+                      </View>
+                      {isAvailable &&
+                        !!endpoints().length &&
+                        (status().service ? (
+                          <Button
+                            label={t("stopPort") + " · " + status().service}
+                            onPress={() =>
+                              run(async () =>
+                                update(await call("serve", { stop: true })),
+                              )
+                            }
+                          />
+                        ) : !showingPort() ? (
+                          <Button
+                            label={t("sharePort")}
+                            onPress={() => showingPort.set(true)}
+                          />
+                        ) : (
+                          <View class="gap-2">
+                            <Button
+                              label={t("cancel")}
+                              onPress={() => showingPort.set(false)}
+                            />
+                            <Select
+                              label={t("sharePort")}
+                              items={endpoints()}
+                              value={serveIP()}
+                              placeholder="IPv4"
+                              onChange={({ value }) => serveIP.set(value)}
+                            />
+                            <TextField
+                              label="TCP"
+                              placeholder="8080"
+                              value={port()}
+                              onChange={({ value }) => port.set(value)}
+                            />
+                            <Button
+                              label={t("sharePort")}
+                              disabled={!serveIP() || !port()}
+                              onPress={() => serveConfirm.set(true)}
+                            />
+                          </View>
+                        ))}
+                      {rates().length >= 2 && (
+                        <Sparkline
+                          size={compact() ? "small" : "default"}
+                          label={t("traffic")}
+                          unit=" KiB/s"
+                          values={rates()}
+                        />
+                      )}
+                      <List
+                        each={status().rows ?? []}
+                        style={{
+                          height: Math.min(
+                            440,
+                            (status().rows ?? []).reduce(
+                              (n, row) => n + 126 + row.routes.length * 54,
+                              0,
+                            ),
+                          ),
+                        }}
+                        keyExtractor={(row) => row.id}
+                      >
+                        {(row) => (
+                          <View class="gap-2 py-2">
+                            <DescriptionList
+                              variant="cells"
+                              terms={[
+                                "IPv4",
+                                t("latency"),
+                                t("received"),
+                                t("sent"),
+                              ]}
+                              details={[
+                                row().ip || "—",
+                                row().latency
+                                  ? (row().latency! / 1000).toFixed(1) + " ms"
+                                  : "—",
+                                bytes(row().rx),
+                                bytes(row().tx),
+                              ]}
+                            />
+                            <Text class="text-muted-foreground text-sm">
+                              {row()
+                                .routes.map((r) =>
+                                  [
+                                    r.host,
+                                    r.ip,
+                                    r.direct == null
+                                      ? ""
+                                      : t(r.direct ? "pathDirect" : "pathVia"),
+                                    r.protocol ?? "",
+                                    r.latency
+                                      ? (r.latency / 1000).toFixed(1) + " ms"
+                                      : "",
+                                    r.loss != null
+                                      ? t("packetLoss") +
+                                        " " +
+                                        (r.loss * 100).toFixed(1) +
+                                        "%"
+                                      : "",
+                                    ...r.subnets,
+                                  ]
+                                    .filter(Boolean)
+                                    .join("  "),
+                                )
+                                .join("\n")}
+                            </Text>
+                          </View>
+                        )}
+                      </List>
+                    </View>
+                  )}
+                </View>
+                <View class={split() ? "flex-1 gap-4" : "gap-3"}>
+                  {isAvailable && (
+                    <ServicePanel title={t("systemService")} variant="ruled">
+                      <View class="gap-3">
+                        <StatusDot
+                          variant={serviceActive() ? "online" : "offline"}
+                          label={t(
+                            serviceActive() ? "serviceActive" : serviceState(),
+                          )}
+                        />
+                        {serviceState() === "unknown" ? (
+                          <Button
+                            label={t("serviceCheck")}
+                            disabled={busy()}
+                            onPress={() => run(readService)}
+                          />
+                        ) : serviceState() === "notInstalled" ? (
+                          <View class="gap-2">
+                            {!status().saved && (
+                              <Text class="text-sm text-muted-foreground">
+                                {t("serviceHint")}
+                              </Text>
                             )}
                             <Button
-                              label={t("applyGateway")}
-                              onPress={() => confirmGateway.set(true)}
+                              testID="installService"
+                              label={t("installService")}
+                              disabled={busy() || !status().saved}
+                              onPress={() => pendingService.set("install")}
+                            />
+                          </View>
+                        ) : (
+                          <View class="gap-2">
+                            {!serviceActive() && (
+                              <Text class="text-sm text-muted-foreground">
+                                {t(
+                                  online() ? "disconnectFirst" : "serviceIdle",
+                                )}
+                              </Text>
+                            )}
+                            <Button
+                              testID="powerService"
+                              label={t(
+                                serviceActive()
+                                  ? "stopService"
+                                  : "startService",
+                              )}
+                              disabled={
+                                busy() || (!serviceActive() && online())
+                              }
+                              onPress={() =>
+                                pendingService.set(
+                                  serviceActive() ? "stop" : "start",
+                                )
+                              }
+                            />
+                            <Button
+                              testID="uninstallService"
+                              label={t("uninstall")}
+                              disabled={busy()}
+                              onPress={() => pendingService.set("uninstall")}
                             />
                           </View>
                         )}
                       </View>
-                    )}
-                  <DescriptionList
-                    title={t("effective")}
-                    terms={Object.keys(details()!.config).map((k) =>
-                      fields[k] ? t(fields[k]) : k,
-                    )}
-                    details={Object.entries(details()!.config).map(([k, v]) =>
-                      k === "p2p_mode"
-                        ? configValue(v)
-                        : typeof v === "boolean"
-                          ? t(v ? "on" : "off")
-                          : String(v ?? "—"),
-                    )}
-                  />
-                  <Card
-                    title={t("routes")}
-                    body={details()!.routes.join("\n") || "—"}
-                  />
-                  <Button
-                    label={t("remove")}
-                    onPress={() =>
-                      confirm.set({
-                        action: "remove",
-                        label: details()!.node.hostname,
-                        node: details()!.node.id,
-                      })
-                    }
-                  />
+                    </ServicePanel>
+                  )}
+                  {split() && !history().length && !serviceActive() && (
+                    <ServicePanel title={t("address")} variant="inset">
+                      <View class="gap-2">
+                        <Text class="text-foreground">{t("tcpGuide")}</Text>
+                        <Text class="text-sm text-muted-foreground">
+                          {t("inviteGuide")}
+                        </Text>
+                      </View>
+                    </ServicePanel>
+                  )}
+                  {!!history().length &&
+                    (split() ? (
+                      <ServicePanel title={t("logs")} variant="ruled">
+                        <Timeline
+                          label={t("logs")}
+                          variant="ledger"
+                          now=""
+                          events={recent().map(
+                            (e) => e.time + "   " + t(e.state),
+                          )}
+                          current={recent().length - 1}
+                        />
+                      </ServicePanel>
+                    ) : (
+                      <List each={history()} style={{ height: 120 }}>
+                        {(entry) => (
+                          <Text class="text-sm text-muted-foreground py-1">
+                            {entry().time} {t(entry().state)}
+                          </Text>
+                        )}
+                      </List>
+                    ))}
                 </View>
-              )}
-              {selected() && !details() && (
-                <View class="gap-3">
-                  <Button
-                    label={t("back")}
-                    onPress={() => selected.set(null)}
-                  />
-                  <Card
-                    title={selected()!.name}
-                    body={selected()!.ipv4_cidr}
-                    action={t("refresh")}
-                    onAction={() => run(() => inspect(selected()!))}
-                  />
-                  {!local() && (
+              </View>
+            )}
+            {page() === 1 && (
+              <View class="gap-4">
+                {files.draft() && !selected() && <FilePreview />}
+                {!username() && !code() && (
+                  <View class="gap-3">
+                    <TextField
+                      label={t("hub")}
+                      placeholder="https://hub.example.com"
+                      value={hub()}
+                      variant="url"
+                      size="large"
+                      onChange={({ value }) => hub.set(value.trim())}
+                    />
                     <Button
-                      label={t("join")}
+                      testID="login"
                       variant="primary"
-                      disabled={busy()}
+                      size="large"
+                      label={t("login")}
+                      disabled={busy() || !hub()}
+                      onPress={() => run(login)}
+                    />
+                  </View>
+                )}
+                {!!code() && (
+                  <View class="gap-3">
+                    <Card
+                      title={code()}
+                      body={t("pending")}
+                      action={t("open")}
+                      onAction={() => openUrl(verification())}
+                    />
+                    <Button label={t("cancel")} onPress={cancel} />
+                  </View>
+                )}
+                {!!username() && !selected() && (
+                  <View class="gap-3">
+                    <Card
+                      title={username()}
+                      body={hub()}
+                      action={t("refresh")}
+                      onAction={() => run(refresh)}
+                    />
+                    <Button
+                      label={t("register")}
+                      disabled={
+                        busy() || online() || serviceActive() || invalidName()
+                      }
+                      onPress={() => run(() => connect("register"))}
+                    />
+                    <Button
+                      label={t("console")}
+                      onPress={() => openUrl(hub())}
+                    />
+                    <NetworkList
+                      label={t("networks")}
+                      items={networks().map((n) => n.name)}
+                      descriptions={networks().map((n) => n.ipv4_cidr)}
+                      empty={t("empty")}
+                      onSelect={({ value }) =>
+                        run(() => inspect(networks()[value]))
+                      }
+                    />
+                    <TextField
+                      label={t("network")}
+                      value={network()}
+                      onChange={({ value }) => network.set(value)}
+                    />
+                    <TextField
+                      label={t("cidr")}
+                      hint={t("cidrHelp")}
+                      placeholder="10.77.8.0/24"
+                      value={cidr()}
+                      onChange={({ value }) => cidr.set(value.trim())}
+                    />
+                    <Button
+                      label={t("create")}
+                      disabled={busy() || !network().trim()}
                       onPress={() =>
                         run(async () => {
-                          const net = selected()!;
-                          await call("join", { id: net.id });
-                          await inspect(net);
+                          await call("create", {
+                            network: network(),
+                            cidr: cidr(),
+                          });
+                          cidr.set("");
+                          network.set("");
+                          await refresh();
                         })
                       }
                     />
-                  )}
-                  {!managed() ? (
+                  </View>
+                )}
+                {selected() && details() && (
+                  <View class="gap-3">
                     <Button
-                      label={t("addDevice")}
-                      disabled={busy()}
-                      onPress={() => run(loadDevices)}
+                      label={t("back")}
+                      onPress={() => details.set(null)}
                     />
-                  ) : managed()!.length ? (
-                    <View class="gap-2">
-                      <Select
-                        label={t("addDevice")}
-                        size="large"
-                        items={managed()!}
-                        value={device()}
-                        placeholder={t("chooseDevice")}
-                        onChange={({ value }) => device.set(value)}
-                      />
+                    <Card
+                      title={details()!.node.hostname}
+                      body={
+                        details()!.node.os + " · " + t(details()!.node.status)
+                      }
+                      meta={t(
+                        details()!.phase === "applied"
+                          ? "applied"
+                          : details()!.phase === "failed"
+                            ? "applyFailed"
+                            : "applying",
+                      )}
+                      action={t("refresh")}
+                      onAction={() => run(() => inspectNode(details()!.node))}
+                    />
+                    <Button
+                      label={t("copyIp") + " · " + details()!.node.ipv4_addr}
+                      onPress={() =>
+                        Clipboard.writeText(details()!.node.ipv4_addr)
+                      }
+                    />
+                    {isAvailable && details()!.node.id !== local() && (
+                      <View class="flex-row gap-2">
+                        {["ssh", "rdp"].map((protocol) => (
+                          <Button
+                            class="flex-1"
+                            label={protocol.toUpperCase()}
+                            onPress={() =>
+                              run(async () => {
+                                await call("remote", {
+                                  ip: details()!.node.ipv4_addr,
+                                  protocol,
+                                });
+                              })
+                            }
+                          />
+                        ))}
+                      </View>
+                    )}
+                    {!!details()!.node.seen && (
+                      <Text class="text-sm text-muted-foreground">
+                        {t("heartbeat") +
+                          " · " +
+                          new Date(
+                            details()!.node.seen! * 1000,
+                          ).toLocaleString()}
+                      </Text>
+                    )}
+                    {details()!.node.id === local() &&
+                      details()!.node.mine &&
+                      sharing() && (
+                        <View class="gap-3">
+                          <Button
+                            label={t("gateway")}
+                            onPress={() => editing.set(!editing())}
+                          />
+                          {editing() && (
+                            <View class="gap-3">
+                              <TextField
+                                label={t("publish")}
+                                value={subnets()}
+                                placeholder="192.168.10.0/24"
+                                onChange={({ value }) => subnets.set(value)}
+                              />
+                              <Switch
+                                label={t("provide")}
+                                checked={provide()}
+                                onChange={({ value }) => provide.set(value)}
+                              />
+                              {!provide() && (
+                                <Select
+                                  label={t("exit")}
+                                  value={exitNode()}
+                                  items={[
+                                    { title: t("noneExit"), value: "none" },
+                                    ...(sharing()!.exit_nodes?.length! > 1
+                                      ? [
+                                          {
+                                            title:
+                                              sharing()!.exit_nodes!.join(", "),
+                                            value: "keep",
+                                          },
+                                        ]
+                                      : []),
+                                    ...nodes()
+                                      .filter(
+                                        (n) =>
+                                          n.provides_exit && n.id !== local(),
+                                      )
+                                      .map((n) => ({
+                                        title: n.hostname + " · " + n.ipv4_addr,
+                                        value: n.ipv4_addr,
+                                      })),
+                                  ]}
+                                  onChange={({ value }) => exitNode.set(value)}
+                                />
+                              )}
+                              {sharing()!.dns_allowed && (
+                                <Switch
+                                  label={t("magicDns")}
+                                  checked={magic()}
+                                  onChange={({ value }) => magic.set(value)}
+                                />
+                              )}
+                              <Button
+                                label={t("applyGateway")}
+                                onPress={() => confirmGateway.set(true)}
+                              />
+                            </View>
+                          )}
+                        </View>
+                      )}
+                    <DescriptionList
+                      title={t("effective")}
+                      terms={Object.keys(details()!.config).map((k) =>
+                        fields[k] ? t(fields[k]) : k,
+                      )}
+                      details={Object.entries(details()!.config).map(
+                        ([k, v]) =>
+                          k === "p2p_mode"
+                            ? configValue(v)
+                            : typeof v === "boolean"
+                              ? t(v ? "on" : "off")
+                              : String(v ?? "—"),
+                      )}
+                    />
+                    <Card
+                      title={t("routes")}
+                      body={details()!.routes.join("\n") || "—"}
+                    />
+                    <Button
+                      label={t("remove")}
+                      onPress={() =>
+                        confirm.set({
+                          action: "remove",
+                          label: details()!.node.hostname,
+                          node: details()!.node.id,
+                        })
+                      }
+                    />
+                  </View>
+                )}
+                {selected() && !details() && (
+                  <View class="gap-3">
+                    <Button
+                      label={t("back")}
+                      onPress={() => selected.set(null)}
+                    />
+                    <Card
+                      title={selected()!.name}
+                      body={selected()!.ipv4_cidr}
+                      action={t("refresh")}
+                      onAction={() => run(() => inspect(selected()!))}
+                    />
+                    {!local() && (
                       <Button
-                        label={t("addDevice")}
-                        disabled={busy() || !device()}
+                        label={t("join")}
+                        variant="primary"
+                        disabled={busy()}
                         onPress={() =>
                           run(async () => {
                             const net = selected()!;
-                            await call("join", {
-                              id: net.id,
-                              device: device(),
-                            });
+                            await call("join", { id: net.id });
                             await inspect(net);
                           })
                         }
                       />
-                    </View>
-                  ) : (
-                    <Text class="text-sm text-muted-foreground">
-                      {t("noDevices")}
-                    </Text>
-                  )}
-                  {nodes().some((n) => n.id === local() && n.mine) && (
-                    <FilePanel />
-                  )}
-                  <TextField
-                    label={t("findPeer")}
-                    value={query()}
-                    onChange={({ value }) => query.set(value)}
-                  />
-                  <NetworkList
-                    label={t("nodes")}
-                    items={filtered().map((n) => n.hostname)}
-                    descriptions={filtered().map((n) =>
-                      [
-                        n.id === local() ? t("device") : "",
-                        n.ipv4_addr,
-                        t(n.status),
-                      ]
-                        .filter(Boolean)
-                        .join(" · "),
                     )}
-                    empty={t("noNodes")}
-                    onSelect={({ value }) =>
-                      run(() => inspectNode(filtered()[value]))
-                    }
-                  />
-                  <Card title={t("routes")} body={routes().join("\n") || "—"} />
-                  <Button
-                    label={t("delete")}
-                    onPress={() =>
-                      confirm.set({
-                        action: "delete",
-                        label: selected()!.name,
-                        id: selected()!.id,
-                      })
-                    }
-                  />
-                </View>
-              )}
-            </View>
-          )}
-          {page() === 2 && (
-            <View class="gap-4">
-              <Preferences />
-              <Switch
-                label={t("remember")}
-                checked={rememberLogin()}
-                disabled={busy()}
-                on={t("on")}
-                off={t("off")}
-                onChange={({ value }) =>
-                  run(async () => {
-                    await call("remember", { enabled: value });
-                    rememberLogin.set(value);
-                    await Storage.setItem("remember", value ? "1" : "0");
-                  })
-                }
-              />
-              {isAvailable && (
-                <TextField
-                  label={t("wifiRule")}
-                  value={wifi()}
-                  hint={t("wifiHint")}
-                  onChange={({ value }) => {
-                    wifi.set(value);
-                    lastWifi = "";
-                    void Storage.setItem("wifi", value);
-                  }}
+                    {!managed() ? (
+                      <Button
+                        label={t("addDevice")}
+                        disabled={busy()}
+                        onPress={() => run(loadDevices)}
+                      />
+                    ) : managed()!.length ? (
+                      <View class="gap-2">
+                        <Select
+                          label={t("addDevice")}
+                          size="large"
+                          items={managed()!}
+                          value={device()}
+                          placeholder={t("chooseDevice")}
+                          onChange={({ value }) => device.set(value)}
+                        />
+                        <Button
+                          label={t("addDevice")}
+                          disabled={busy() || !device()}
+                          onPress={() =>
+                            run(async () => {
+                              const net = selected()!;
+                              await call("join", {
+                                id: net.id,
+                                device: device(),
+                              });
+                              await inspect(net);
+                            })
+                          }
+                        />
+                      </View>
+                    ) : (
+                      <Text class="text-sm text-muted-foreground">
+                        {t("noDevices")}
+                      </Text>
+                    )}
+                    {nodes().some((n) => n.id === local() && n.mine) && (
+                      <FilePanel />
+                    )}
+                    <TextField
+                      label={t("findPeer")}
+                      value={query()}
+                      onChange={({ value }) => query.set(value)}
+                    />
+                    <NetworkList
+                      label={t("nodes")}
+                      items={filtered().map((n) => n.hostname)}
+                      descriptions={filtered().map((n) =>
+                        [
+                          n.id === local() ? t("device") : "",
+                          n.ipv4_addr,
+                          t(n.status),
+                        ]
+                          .filter(Boolean)
+                          .join(" · "),
+                      )}
+                      empty={t("noNodes")}
+                      onSelect={({ value }) =>
+                        run(() => inspectNode(filtered()[value]))
+                      }
+                    />
+                    <Card
+                      title={t("routes")}
+                      body={routes().join("\n") || "—"}
+                    />
+                    <Button
+                      label={t("delete")}
+                      onPress={() =>
+                        confirm.set({
+                          action: "delete",
+                          label: selected()!.name,
+                          id: selected()!.id,
+                        })
+                      }
+                    />
+                  </View>
+                )}
+              </View>
+            )}
+            {page() === 2 && (
+              <View class="gap-4" style={{ maxWidth: 760 }}>
+                <Preferences />
+                <Switch
+                  label={t("remember")}
+                  checked={rememberLogin()}
+                  disabled={busy()}
+                  on={t("on")}
+                  off={t("off")}
+                  onChange={({ value }) =>
+                    run(async () => {
+                      await call("remember", { enabled: value });
+                      rememberLogin.set(value);
+                      if (!value) {
+                        resumeStartup.set(false);
+                        await Storage.removeItem("resumeStartup");
+                      }
+                      await Storage.setItem("remember", value ? "1" : "0");
+                    })
+                  }
                 />
-              )}
-              <Panel />
-              <Button
-                label={t("logout")}
-                disabled={busy()}
-                onPress={() => run(logout)}
-              />
-            </View>
+                {isAvailable && rememberLogin() && (
+                  <Switch
+                    label={t("resumeStartup")}
+                    checked={resumeStartup()}
+                    disabled={busy() || serviceActive()}
+                    on={t("on")}
+                    off={t("off")}
+                    onChange={({ value }) => {
+                      resumeStartup.set(value);
+                      void Storage.setItem("resumeStartup", value ? "1" : "0");
+                    }}
+                  />
+                )}
+                {isAvailable && (
+                  <TextField
+                    label={t("wifiRule")}
+                    value={wifi()}
+                    hint={t("wifiHint")}
+                    onChange={({ value }) => {
+                      wifi.set(value);
+                      lastWifi = "";
+                      void Storage.setItem("wifi", value);
+                    }}
+                  />
+                )}
+                <Panel />
+                <Button
+                  label={t("logout")}
+                  disabled={busy()}
+                  onPress={() => run(logout)}
+                />
+              </View>
+            )}
+          </Scroll>
+          {!desktop() && (
+            <TabBar
+              label={t("brand")}
+              items={[t("connect"), t("networks"), t("settings")]}
+              glyphs={["link", "grid", "settings"]}
+              current={page()}
+              onChange={({ index }) => {
+                page.set(index);
+                error.set(null);
+              }}
+            />
           )}
-        </Scroll>
-        <TabBar
-          label={t("brand")}
-          items={[t("connect"), t("networks"), t("settings")]}
-          glyphs={["link", "grid", "settings"]}
-          current={page()}
-          onChange={({ index }) => {
-            page.set(index);
-            error.set(null);
-          }}
-        />
+        </View>
       </View>
+      <AlertDialog
+        open={!!pendingService()}
+        title={t(
+          pendingService() === "install"
+            ? "installService"
+            : pendingService() === "uninstall"
+              ? "uninstall"
+              : pendingService() === "start"
+                ? "startService"
+                : "stopService",
+        )}
+        body={t(
+          pendingService() === "install"
+            ? "installHelp"
+            : pendingService() === "uninstall"
+              ? "uninstallHelp"
+              : pendingService() === "start"
+                ? "serviceIdle"
+                : "disconnect",
+        )}
+        confirm={t("confirm")}
+        cancel={t("cancel")}
+        onCancel={() => pendingService.set(null)}
+        onConfirm={() => run(manageService)}
+      />
       <AlertDialog
         open={serveConfirm()}
         title={serveIP() + ":" + port()}
@@ -1238,8 +1553,12 @@ mount(() => {
       id="main"
       ref={remember}
       title={t("brand")}
-      defaultSize={{ width: 500, height: 730 }}
+      defaultSize={{ width: 1080, height: 740 }}
       minSize={{ width: 320, height: 420 }}
+      closeOnPress={!tray()}
+      onClosePress={() => {
+        if (tray()) main?.hide();
+      }}
       restoreBounds
       onModeChange={({ minimized }) => {
         if (minimized && tray()) main?.hide();

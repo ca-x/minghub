@@ -1,6 +1,6 @@
 [package]
 name = "ming-cli"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 publish = false
 
@@ -9,6 +9,12 @@ publish = false
 [dependencies]
 ming-native = {path="../ext/ming-native",default-features=false}
 anyhow="1"
+hex="0.4"
+tempfile="3"
+url="2"
+atomic-write-file="0.3"
+service-manager={path="../../.upstream/service-manager-rs"}
+runas="1.2"
 crossterm="0.29"
 ratatui={version="0.30",default-features=false,features=["crossterm","unstable-rendered-line-info"]}
 tokio={version="1",features=["rt-multi-thread","macros","sync","time"]}
@@ -22,3 +28,6 @@ debug=0
 
 [target.'cfg(unix)'.dependencies]
 libc="0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-service="0.8.1"

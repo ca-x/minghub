@@ -34,6 +34,12 @@ pub fn running() -> Result<bool> {
         Err(e) => Err(e.into()),
     }
 }
+pub fn managed_status() -> Result<Value> {
+    if !running()? && service::installed() {
+        return service::snapshot();
+    }
+    status()
+}
 pub fn status() -> Result<Value> {
     if !running()? {
         return Ok(json!({"state":"stopped"}));
@@ -48,7 +54,8 @@ pub fn status() -> Result<Value> {
     }
 }
 
-pub async fn start(link: String) -> Result<Value> {
+pub async fn start(link: String, name: &str) -> Result<Value> {
+    ensure!(!service::installed(), "serviceFailed");
     ensure!(!running()?, tr("后台服务已在运行", "already running"));
     let mut cmd = Command::new(env::current_exe()?);
     #[cfg(unix)]
@@ -71,6 +78,7 @@ pub async fn start(link: String) -> Result<Value> {
         cmd.creation_flags(0x08000000);
     }
     let mut child = cmd
+        .env("MING_DEVICE_NAME", validate_name(name)?)
         .args(["daemon", "run"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -105,7 +113,7 @@ pub async fn start(link: String) -> Result<Value> {
         "startup not confirmed. Check daemon status before retrying"
     ))
 }
-async fn shutdown() {
+pub async fn shutdown() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
@@ -114,9 +122,16 @@ async fn shutdown() {
             return;
         }
     }
+    #[cfg(windows)]
+    if service::HOME.get().is_some() {
+        while !service::STOP.load(std::sync::atomic::Ordering::Acquire) {
+            sleep(Duration::from_millis(150)).await;
+        }
+        return;
+    }
     let _ = tokio::signal::ctrl_c().await;
 }
-async fn serve(link: String) -> Result<()> {
+pub async fn serve(link: String) -> Result<()> {
     let _connection = connection_lock()?;
     let guard = lock()?;
     guard
@@ -151,6 +166,7 @@ async fn serve(link: String) -> Result<()> {
                 break;
             }
             let mut info = state.run("status", &args).await?;
+            info["name"] = args["name"].clone();
             info["pid"] = json!(std::process::id());
             let tmp = root.join("next.json");
             fs::write(&tmp, serde_json::to_vec(&info)?)?;
@@ -166,6 +182,29 @@ async fn serve(link: String) -> Result<()> {
 }
 pub async fn command(action: &str, rest: &[&str]) -> Result<()> {
     match (action, rest) {
+        ("install", _) => {
+            ensure!(!running()?, "stop daemon first");
+            let (config, machine, name) = match rest {
+                ["--config", path, "--machine", id, "--device-hex", encoded] => {
+                    ensure!(encoded.len() <= 200, "invalidName");
+                    let raw = hex::decode(encoded)?;
+                    (Some(*path), Uuid::parse_str(id)?, String::from_utf8(raw)?)
+                }
+                [] | ["--config", _] => (
+                    rest.get(1).copied(),
+                    Uuid::parse_str(identity()?["machine"].as_str().context("machine")?)?,
+                    device_name()?,
+                ),
+                _ => bail!("--config FILE"),
+            };
+            service::install(&read_link(config)?, machine, &name)?;
+        }
+        ("uninstall", []) => service::control(action)?,
+        ("start" | "stop", []) if service::installed() && !running()? => service::control(action)?,
+        ("status", []) if service::installed() && !running()? => {
+            println!("{}", service::snapshot()?)
+        }
+
         ("status", []) => println!("{}", status()?),
         ("stop", []) => {
             if running()? {
@@ -180,6 +219,7 @@ pub async fn command(action: &str, rest: &[&str]) -> Result<()> {
             }
         }
         ("start" | "run", _) => {
+            ensure!(!service::installed(), "serviceFailed");
             let link = read_link(match rest {
                 [] => None,
                 ["--config", file] => Some(file),
@@ -188,7 +228,7 @@ pub async fn command(action: &str, rest: &[&str]) -> Result<()> {
             if action == "run" {
                 serve(link).await?
             } else {
-                println!("{}", start(link).await?)
+                println!("{}", start(link, &device_name()?).await?)
             }
         }
         _ => bail!(tr("请查看 ming-cli --help", "see ming-cli --help")),

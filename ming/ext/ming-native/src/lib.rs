@@ -1,5 +1,7 @@
 #[cfg(feature = "gui")]
 mod files;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(feature = "gui")]
 mod menu;
 #[cfg(feature = "gui")]
@@ -79,6 +81,8 @@ mod gui {
                         let key = match e.to_string().as_str() {
                             "vault" => "vault",
                             "vpn" => "vpn",
+                            "tunDenied" => "tunDenied",
+                            "serviceFailed" => "serviceFailed",
                             "fileSize" => "fileSize",
                             "badCidr" => "badCidr",
                             "conflict" => "conflict",

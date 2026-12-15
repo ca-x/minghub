@@ -125,3 +125,43 @@ pub fn remote(args: &Value) -> Result<Value> {
     });
     Ok(json!({}))
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub async fn daemon(action: &str, setup: Option<Value>) -> Result<Value> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    ensure!(
+        matches!(
+            action,
+            "status" | "install" | "uninstall" | "start" | "stop"
+        ),
+        "invalid"
+    );
+    let path = std::env::current_exe()?.with_file_name(if cfg!(windows) {
+        "ming-cli.exe"
+    } else {
+        "ming-cli"
+    });
+    let mut cmd = tokio::process::Command::new(path);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let mut child = cmd
+        .args(["--desktop-service", action])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    if let Some(mut pipe) = child.stdin.take()
+        && let Some(data) = setup
+    {
+        pipe.write_all(data.to_string().as_bytes()).await?;
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(if action == "status" { 5 } else { 120 }),
+        child.wait_with_output(),
+    )
+    .await??;
+    ensure!(output.status.success(), "serviceFailed");
+    Ok(serde_json::from_slice(&output.stdout)?)
+}

@@ -102,6 +102,26 @@ jobs:
           else
             nsh package --target "$TARGET"
           fi
+      - name: Include the matching daemon in desktop distributions
+        if: matrix.target == 'linux' || matrix.target == 'macos' || matrix.target == 'windows'
+        working-directory: ming
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --manifest-path cli/Cargo.toml
+          case "$RUNNER_OS" in
+            Linux)
+              install -m 755 cli/target/release/ming-cli .nsh/out/ming/ming-cli
+              tar -czf .nsh/out/ming.tar.gz -C .nsh/out ming
+              ;;
+            Windows)
+              cp cli/target/release/ming-cli.exe .nsh/out/ming/
+              python windows/resources.py .nsh/out/ming/ming-cli.exe
+              ;;
+            macOS)
+              install -m 755 cli/target/release/ming-cli .nsh/out/ming.app/Contents/MacOS/ming-cli
+              codesign --force --deep --sign - .nsh/out/ming.app
+              ;;
+          esac
       - if: matrix.target == 'windows'
         shell: pwsh
         run: ./ming/windows/package.ps1
@@ -190,6 +210,19 @@ jobs:
               if readelf -l "$bin" | grep -q INTERP; then exit 1; fi
             fi
             MING_CLI_BIN="$bin" python ming/cli/test-tui.py
+            if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
+              # Disposable hosted runner. The offline endpoint exercises the network wait loop.
+              echo 'tcp://127.0.0.1:29902/dek_example' | sudo "$bin" --name "CI Linux" daemon install
+              trap 'sudo "$bin" daemon uninstall' EXIT
+              systemctl is-active ming-cli
+              sudo "$bin" daemon stop
+              "$bin" daemon status | grep -q '"state":"stopped"'
+              sudo "$bin" daemon start
+              "$bin" daemon status | grep -q '"state":"running"'
+              sudo "$bin" daemon uninstall
+              trap - EXIT
+              test ! -e /var/lib/ming-cli-service
+            fi
             tar -czf "ming-cli-$TARGET.tar.gz" -C release .
           fi
       - uses: actions/upload-artifact@v4

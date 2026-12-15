@@ -10,13 +10,17 @@ Manage EasyTier devices at home, at work and on the road from one server. Approv
 
 ## ming and ming-cli
 
-[Download ming 0.1.1](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.1) · [Client guide (Chinese)](ming/README.md)
+[Download ming 0.1.2](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.2) · [Client guide (Chinese)](ming/README.md)
 
 Use ming to check latency, see which peers connect directly and find devices on your network. On a headless server, use `ming-cli` to start or stop the daemon. It keeps running when you quit the terminal interface.
 
-| Connection and traffic | Devices and routes | Desktop settings |
-| --- | --- | --- |
-| ![Connection and traffic](docs/screenshots/ming-overview-en.png) | ![Devices and routes](docs/screenshots/ming-list-en.png) | ![Desktop settings](docs/screenshots/ming-settings-en.png) |
+Desktop connection and service controls with sample data
+
+![ming](docs/screenshots/ming-overview-en.png)
+
+| Desktop settings | Devices and routes |
+| --- | --- |
+| ![Settings](docs/screenshots/ming-settings-en.png) | ![Devices](docs/screenshots/ming-list-en.png) |
 
 <details><summary>Manage the daemon with ming-cli</summary>
 

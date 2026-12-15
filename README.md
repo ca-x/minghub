@@ -10,13 +10,17 @@
 
 ## 鸣客户端与 ming-cli
 
-[下载鸣 0.1.1](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.1) · [客户端使用指南](ming/README.md)
+[下载鸣 0.1.2](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.2) · [客户端使用指南](ming/README.md)
 
 在「连接」里查看延迟和直连、中继状态，在「网络」里查找设备。没有桌面的服务器可以用 `ming-cli` 启停后台服务，退出终端界面后连接仍可保持。
 
-| 连接与流量 | 设备与路由 | 桌面设置 |
-| --- | --- | --- |
-| ![连接与流量](docs/screenshots/ming-overview.png) | ![设备与路由](docs/screenshots/ming-list.png) | ![桌面设置](docs/screenshots/ming-settings.png) |
+桌面端连接与服务管理，使用示例数据
+
+![ming](docs/screenshots/ming-overview.png)
+
+| 桌面设置 | 设备与路由 |
+| --- | --- |
+| ![Settings](docs/screenshots/ming-settings.png) | ![Devices](docs/screenshots/ming-list.png) |
 
 <details><summary>用 ming-cli 管理后台服务</summary>
 

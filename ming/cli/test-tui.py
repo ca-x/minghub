@@ -88,7 +88,46 @@ try:
     print("TUI daemon start / duplicate / detach / stop / restore ok")
     assert cmd("daemon", "start", data=url).returncode == 0
     assert cmd("daemon", "stop").returncode == 0
-    print("stdin daemon commands ok")
+    assert cmd("--name", "  ", "daemon", "start", data=url).returncode != 0
+    assert cmd("--name", "Studio 桌面", "daemon", "start", data=url).returncode == 0
+    assert status()["name"] == "Studio 桌面"
+    assert cmd("daemon", "stop").returncode == 0
+    print("stdin daemon commands and custom names ok")
+    del os.environ["MING_LANG"]
+    launch()
+    send("I")
+    quit()
+    assert "语言" in launch()
+    send("i")
+    send("1e")
+    send("鸣 Lab 01\r")
+    assert Path(tmp.name, "name").read_text() == "鸣 Lab 01"
+    send("1c")
+    assert "dek_hidden" not in send(url)
+    send("\r")
+    send("y", 1)
+    file = Path(tmp.name, "connection")
+    send("s")
+    send("\x1b")
+    assert not file.exists()
+    send("sy")
+    assert file.read_text() == url and file.stat().st_mode & 0o077 == 0
+    machine = Path(tmp.name, "machine").read_text()
+    quit()
+    launch()
+    send("r", 1)
+    send("by", 2)
+    assert "pid" in status()
+    assert status()["name"] == "鸣 Lab 01"
+    assert Path(tmp.name, "machine").read_text() == machine
+    quit()
+    assert "pid" in status()
+    assert cmd("daemon", "stop").returncode == 0
+    launch()
+    send("1x")
+    assert not file.exists()
+    quit()
+    print("language / consent / reconnect / handoff / clear ok")
 finally:
     cmd("daemon", "stop")
     if p.poll() is None:

@@ -35,6 +35,8 @@ fn client_version() -> String {
 }
 
 struct Active {
+    #[cfg(target_os = "linux")]
+    needs_tun: bool,
     client: WebClient<NativeInstanceFactory>,
     manager: Arc<NativeInstanceManager>,
     endpoint: String,
@@ -45,6 +47,9 @@ struct Active {
 pub struct State {
     #[serde(skip)]
     active: Option<Active>,
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    worker: Option<crate::linux::Worker>,
     #[serde(skip)]
     #[cfg(feature = "gui")]
     remember: bool,
@@ -59,9 +64,34 @@ pub fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
 }
 
 impl State {
+    /// Export only the resolved TCP setup for an explicit local handoff.
+    #[cfg(not(feature = "gui"))]
+    pub fn connection_link(&self) -> Result<String> {
+        let (address, token) = self.saved.as_ref().context("invalid")?;
+        Ok(format!("{address}/{token}"))
+    }
+
     #[cfg(feature = "gui")]
     pub async fn dispatch(&mut self, action: &str, args: &Value) -> Result<Value> {
         match action {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            "daemon" => {
+                let op = field(args, "op")?;
+                if op == "install" {
+                    let (endpoint, token) = self.saved.as_ref().context("invalid")?;
+                    let setup = json!({"machine":field(args,"machine")?,"name":field(args,"name")?,"input":format!("{endpoint}/{token}")});
+                    let result = crate::desktop::daemon(op, Some(setup))
+                        .await
+                        .context("serviceFailed")?;
+                    if result["system"] == true {
+                        self.stop().await?;
+                    }
+                    return Ok(result);
+                }
+                return crate::desktop::daemon(op, None)
+                    .await
+                    .context("serviceFailed");
+            }
             "wifi" => return crate::desktop::wifi().await,
             "remote" => return crate::desktop::remote(args),
             "serve" => {
@@ -141,6 +171,10 @@ impl State {
         }
         #[cfg(all(target_os = "ios", feature = "gui"))]
         crate::ios::command(json!({"stop":true})).await?;
+        #[cfg(target_os = "linux")]
+        if let Some(worker) = self.worker.take() {
+            worker.stop().await;
+        }
         if let Some(active) = self.active.take() {
             drop(active.client);
             #[cfg(target_os = "android")]
@@ -186,6 +220,8 @@ impl State {
             );
             self.saved = Some((endpoint.clone(), token));
             self.active = Some(Active {
+                #[cfg(target_os = "linux")]
+                needs_tun: false,
                 client,
                 manager,
                 endpoint,
@@ -203,6 +239,23 @@ impl State {
     }
     #[cfg(not(all(target_os = "ios", feature = "gui")))]
     async fn status(&mut self) -> Result<Value> {
+        #[cfg(target_os = "linux")]
+        if let Some(worker) = &mut self.worker {
+            match worker.request(&Value::Null).await {
+                Ok(mut result) => {
+                    #[cfg(feature = "gui")]
+                    if let Some(service) = &self.service {
+                        result["service"] = json!(format!("{}:{}", service.ip, service.port));
+                    }
+                    result["authorized"] = json!(true);
+                    return Ok(result);
+                }
+                Err(_) => {
+                    self.stop().await?;
+                    return Ok(json!({"state":"offline","saved":true,"errorHint":"tunDenied"}));
+                }
+            }
+        }
         let Some(active) = &mut self.active else {
             return Ok(json!({"state":"offline","saved":self.saved.is_some()}));
         };
@@ -264,6 +317,28 @@ impl State {
                 json!({"protocol":direct.and_then(|c|c.tunnel.as_ref()).map(|t|t.tunnel_type.to_uppercase()),"direct":direct.is_some(),"loss":direct.map(|c|c.loss_rate),"latency":direct.and_then(|c|c.stats.as_ref()).map(|s|s.latency_us),"host":r.hostname,"ip":r.ipv4_addr.map(|ip|ip.to_string()),"subnets":r.proxy_cidrs})}).collect::<Vec<_>>();
             rows.push(json!({"id":id.to_string(),"ip":ip,"running":info.running && info.error_msg.is_none(),"rx":rx,"tx":tx,"latency":latency,"routes":routes}));
         }
+        #[cfg(target_os = "linux")]
+        {
+            use easytier::common::config::ConfigLoader;
+            let mut configs = active
+                .manager
+                .instance_ids()
+                .into_iter()
+                .filter_map(|id| active.manager.config(id))
+                .peekable();
+            if configs.peek().is_some() {
+                active.needs_tun =
+                    crate::linux::needs_permission() && configs.any(|c| !c.get_flags().no_tun);
+            }
+            if active.needs_tun
+                && active.client.is_connected()
+                && !rows.iter().any(|r| r["running"] == true)
+            {
+                return Ok(
+                    json!({"state":"tunRequired","saved":true,"endpoint":active.endpoint,"rows":rows,"tunMissing":!std::path::Path::new("/dev/net/tun").exists()}),
+                );
+            }
+        }
         let state = if !active.client.is_connected() {
             "connecting"
         } else if rows.is_empty() {
@@ -273,7 +348,7 @@ impl State {
         } else {
             "fault"
         };
-        let result = json!({"state":state,"endpoint":active.endpoint,"rows":rows});
+        let result = json!({"state":state,"saved":true,"endpoint":active.endpoint,"rows":rows});
         #[cfg(feature = "gui")]
         let result = {
             let mut r = result;
@@ -323,6 +398,26 @@ impl State {
                     return crate::files::receive(args, &result);
                 }
                 Ok(result)
+            }
+            #[cfg(target_os = "linux")]
+            "authorizeTun" => {
+                ensure!(self.active.as_ref().is_some_and(|a| a.needs_tun), "invalid");
+                let (endpoint, token) = self.saved.as_ref().context("invalid")?;
+                let setup = json!({"machine":field(args,"machine")?,"name":field(args,"name")?,"input":format!("{endpoint}/{token}")});
+                let mut worker = crate::linux::Worker::launch().await.context("tunDenied")?;
+                self.stop().await?;
+                match worker.request(&setup).await {
+                    Ok(status) => {
+                        self.worker = Some(worker);
+                        Ok(status)
+                    }
+                    Err(_) => {
+                        worker.stop().await;
+                        self.start(self.saved.clone().context("invalid")?, args)
+                            .await?;
+                        anyhow::bail!("tunDenied")
+                    }
+                }
             }
             "connect" => {
                 let mut addr = link::parse(field(args, "input")?)?;
