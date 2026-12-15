@@ -193,7 +193,9 @@ Choose an online device and select **View traffic**. Samples arrive every four s
 |---|---|---|
 | ![](docs/screenshots/diagnostics.png) | ![](docs/screenshots/relay.png) | ![](docs/screenshots/overview.png) |
 
-Active connections match approved devices by virtual IP within the same network. Each connection retains its Peer ID, protocol and latency. Blue and green bars show cumulative bytes received and sent, scaled to the largest one-way total in the current network.
+Active connections match approved devices by virtual IP within the same network. Each connection retains its Peer ID, protocol and latency. Blue and green bars show cumulative bytes received and sent, scaled to the largest one-way total in the current network. Select **Rates** on a built-in relay to see bytes per second between samples. Missing samples, counter resets and long gaps show a dash.
+
+![Sample relay traffic](docs/screenshots/relay-traffic-en.png)
 
 Open **Relays** and choose **Check** next to a relay. Expand each transport to compare listeners, public addresses, handshake results and timing. Retrying UDP retains the TCP result. Results expire when the network revision changes or the server restarts. Test again from a mobile hotspot to confirm the actual client path. Routers without NAT loopback may fail the console check even when external access works.
 

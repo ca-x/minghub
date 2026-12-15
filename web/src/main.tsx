@@ -1543,7 +1543,7 @@ function App() {
               <h3>{item.name}</h3>
               {item.embedded ? (
                 <RelayTraffic network={item.id} devices={data.devices}
-                  count={data.peers[item.id]?.count} links={data.peers[item.id]?.connections} />
+                  time={data.now} count={data.peers[item.id]?.count} links={data.peers[item.id]?.connections} />
               ) : (
                 <div>
                   {t('外部节点 · 无本地运行数据')} · <Address>{item.peer}</Address>

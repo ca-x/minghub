@@ -1,3 +1,4 @@
+import { rate } from './traffic'
 import { t } from './locale'
 import { Button, Card, Select, Tag } from 'animal-island-ui'
 import { useEffect, useEffectEvent, useState } from 'react'
@@ -5,12 +6,6 @@ import type { Snapshot } from './main'
 
 type Device = { id: string; hostname: string; ip: string }
 type Link = Snapshot['links'][number]
-
-function rate(current: number | null, previous: number | null | undefined, seconds: number) {
-  if (previous == null || current == null || current < previous || seconds <= 0 || seconds > 12)
-    return null
-  return (current - previous) / seconds
-}
 
 function speed(value: number | null) {
   if (value === null) return '—'
