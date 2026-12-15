@@ -27,7 +27,7 @@ static NEIPv4Route *route(NSString *cidr) {
     if (parts.count > 2 || inet_pton(AF_INET, [parts.firstObject UTF8String], &ip) != 1) return nil;
     int bits = parts.count == 2 ? [parts.lastObject intValue] : 32;
     if (bits < 0 || bits > 32 || (parts.count == 2 && ![parts.lastObject isEqual:@(bits).stringValue])) return nil;
-    mask.s_addr = bits ? hton(UINT32_MAX << (32 - bits)) : 0;
+    mask.s_addr = bits ? htonl(UINT32_MAX << (32 - bits)) : 0;
     ip.s_addr &= mask.s_addr;
     char base[INET_ADDRSTRLEN], netmask[INET_ADDRSTRLEN];
     return [[NEIPv4Route alloc] initWithDestinationAddress:@(inet_ntop(AF_INET,&ip,base,sizeof base))
@@ -154,7 +154,10 @@ static NEIPv4Route *route(NSString *cidr) {
     }
     settings.MTU = @1380;
     _changing = YES;
+    __weak MingProvider *weakSelf = self;
     [self setTunnelNetworkSettings:settings completionHandler:^(NSError *error) {
+        MingProvider *self = weakSelf;
+        if (!self) return;
         dispatch_async(self->_queue, ^{
             self->_changing = NO;
             if (!self->_timer) return;
