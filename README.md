@@ -8,9 +8,25 @@
 
 ![从 Studio-Mini 查看经过中继到达 Office-NAS 的路径和实时收发速率](docs/screenshots/overview.png)
 
+## 鸣客户端与 ming-cli
+
+[下载鸣 0.1.0](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.0) · [客户端使用指南](ming/README.md)
+
+在「连接」里查看延迟和直连、中继状态，在「网络」里查找设备。没有桌面的服务器可以用 `ming-cli` 启停后台服务，退出终端界面后连接仍可保持。
+
+| 连接与流量 | 设备与路由 | 桌面设置 |
+| --- | --- | --- |
+| ![连接与流量](docs/screenshots/ming-overview.png) | ![设备与路由](docs/screenshots/ming-list.png) | ![桌面设置](docs/screenshots/ming-settings.png) |
+
+<details><summary>用 ming-cli 管理后台服务</summary>
+
+![ming-cli 显示后台服务运行状态、虚拟地址和收发流量](docs/screenshots/ming-daemon.png)
+
+</details>
+
 ## 启动控制台
 
-服务器运行 Linux amd64 或 arm64。电脑和手机使用支持加密配置服务的 EasyTier 官方客户端，建议从 2.7.1 开始。管理页、配置服务和中继都在同一个程序里。
+服务器运行 Linux amd64 或 arm64。设备端可使用鸣，或支持加密配置服务的 EasyTier 官方客户端（建议 2.7.1 或更新版本）。管理页、配置服务和中继都在同一个程序里。
 
 ### Docker Compose
 
@@ -48,7 +64,7 @@ export MINGHUB_HOST=et.example.org
 ## 接入两台设备
 
 1. 选择「新建网络」，输入名称。使用外部共享节点时填写它的地址，例如 `tcp://relay.example.org:11010`。接入已有网络时，另填对方提供的 EasyTier 网络名和网络密码，顶部名称仅用于本地显示。新建网络时可留空自动生成凭据，也可手填密码。普通客户端保留默认设置。无 TUN 模式不创建系统虚拟网卡。
-2. 点「接入设备」。EasyTier Pro 用户切换到「EasyTier Pro」，分别复制配置服务器地址和 Token。Core 或官方 GUI 用户复制配置服务器地址，或点「显示二维码」用手机扫码获取同一地址。把它粘贴到官方 GUI 的「配置服务器」栏，或复制控制台给出的完整命令。二维码含接入密钥，请勿分享截图。通过 SSH 管理时，检查地址中的主机名是否能从客户端访问。
+2. 点「接入设备」。使用鸣时，点「生成一次性接入码」，在桌面点「打开鸣」或用手机上的鸣扫码。EasyTier Pro 用户切换到「EasyTier Pro」，分别复制配置服务器地址和 Token。Core 或官方 GUI 用户复制配置服务器地址，或点「显示二维码」用手机扫码获取同一地址。把它粘贴到官方 GUI 的「配置服务器」栏，或复制控制台给出的完整命令。二维码含接入密钥，请勿分享截图。通过 SSH 管理时，检查地址中的主机名是否能从客户端访问。
 
    ```sh
    easytier-core --config-server 'tcp://et.example.org:22020/dek_替换成实际密钥'

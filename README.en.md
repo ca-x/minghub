@@ -8,9 +8,25 @@ Manage EasyTier devices at home, at work and on the road from one server. Approv
 
 ![Traffic from Studio-Mini to a relay with a route to Office-NAS](docs/screenshots/english.png)
 
+## ming and ming-cli
+
+[Download ming 0.1.0](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.0) · [Client guide (Chinese)](ming/README.md)
+
+Use ming to check latency, see which peers connect directly and find devices on your network. On a headless server, use `ming-cli` to start or stop the daemon. It keeps running when you quit the terminal interface.
+
+| Connection and traffic | Devices and routes | Desktop settings |
+| --- | --- | --- |
+| ![Connection and traffic](docs/screenshots/ming-overview-en.png) | ![Devices and routes](docs/screenshots/ming-list-en.png) | ![Desktop settings](docs/screenshots/ming-settings-en.png) |
+
+<details><summary>Manage the daemon with ming-cli</summary>
+
+![ming-cli showing the running daemon and traffic counters](docs/screenshots/ming-daemon-en.png)
+
+</details>
+
 ## Start the console
 
-Use a Linux amd64 or arm64 server. Install the official EasyTier client with encrypted configuration server support on each device. We tested EasyTier 2.7.1. One executable contains the web console, configuration server and relay.
+Use a Linux amd64 or arm64 server. Install ming or an official EasyTier client that supports encrypted configuration servers on each device. We tested EasyTier 2.7.1. One executable contains the web console, configuration server and relay.
 
 ### Docker Compose
 
@@ -48,7 +64,7 @@ Open <http://127.0.0.1:8080> and sign in as `admin`. For a remote server, run `s
 ## Connect two devices
 
 1. Select **New network**. Name the network. If using an external shared peer, enter its URL, for example `tcp://relay.example.org:11010`. To join an existing network, enter the supplied EasyTier network name and password separately from the local display name. For a new network, leave credentials blank to generate them or supply your own password. Keep the defaults for regular devices. No TUN skips the system virtual adapter.
-2. Select **Connect device**. For EasyTier Pro, select **EasyTier Pro** and copy the server address and token separately. For Core or the official GUI, copy the URL or select **Show QR code** and scan it on your phone. Paste the URL into the configuration server field of the official GUI, or copy the CLI command. The QR code contains your access key. Do not share screenshots. Verify the hostname is reachable from the device, especially when using an SSH tunnel.
+2. Select **Connect device**. For ming, select **Generate one-time code** and then **Open ming** on desktop, or scan the code with ming on your phone. For EasyTier Pro, select **EasyTier Pro** and copy the server address and token separately. For Core or the official GUI, copy the URL or select **Show QR code** and scan it on your phone. Paste the URL into the configuration server field of the official GUI, or copy the CLI command. The QR code contains your access key. Do not share screenshots. Verify the hostname is reachable from the device, especially when using an SSH tunnel.
 
    ```sh
    easytier-core --config-server 'tcp://et.example.org:22020/dek_REPLACE_WITH_YOUR_KEY'

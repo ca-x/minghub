@@ -1,6 +1,14 @@
 # 鸣 · ming
 
-鸣是 MingHub 的图形客户端，使用 NSH、ELY 和 EasyTier。终端客户端 `ming-cli` 与图形版共享 Rust 连接核心和中英文词典。当前为开发版。平台验证范围见 [体验审查](REVIEW.md)。
+鸣是 MingHub 的图形客户端，使用 NSH、ELY 和 EasyTier。终端客户端 `ming-cli` 与图形版共享 Rust 连接核心和中英文词典。
+
+[下载鸣 0.1.0](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.0) · [平台验证范围](REVIEW.md)
+
+推荐配合 MingHub 0.3.11 或更新版本使用。Android 包使用调试签名，iOS 包未签名，两者仅供测试。
+
+| 查看实时速率、延迟和连接路径 | 查找在线设备与子网路由 |
+| --- | --- |
+| ![查看实时速率、延迟和连接路径](../docs/screenshots/ming-overview.png) | ![查找在线设备与子网路由](../docs/screenshots/ming-list.png) |
 
 ## 接入一台设备
 
@@ -19,9 +27,15 @@
 
 「设置」提供 ELY 主题、明暗模式、语言和系统密钥库。凭据保存默认关闭。开启后使用平台密钥库，Android 通过 Keystore 加密。桌面支持登录时启动和最小化到托盘。Linux 桌面需要 Secret Service 才能保存凭据。使用系统 TUN 需要相应网络权限，Windows 还需要同架构 Wintun。
 
+| 确认接收同账号设备发来的文件 | 设置主题、托盘与右键菜单 |
+| --- | --- |
+| ![确认接收同账号设备发来的文件](../docs/screenshots/ming-receive.png) | ![设置主题、托盘与右键菜单](../docs/screenshots/ming-settings.png) |
+
 ## 终端
 
 直接运行 `ming-cli`。按 Tab 切页，I 切换语言，Esc 取消，Q 退出。PgUp 和 PgDn 滚动。建议终端至少 32 列 11 行。
+
+![在 ming-cli 中查看和管理后台服务](../docs/screenshots/ming-daemon.png)
 
 | 页面 | 操作 |
 | --- | --- |
