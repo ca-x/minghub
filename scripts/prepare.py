@@ -79,3 +79,13 @@ if not destination.exists():
         tmp.rename(destination)
 elif (destination / 'revision').read_text() != revision:
     raise SystemExit('Move .upstream aside and rerun to update EasyTier')
+
+# rustls 0.23.49 deprecated the pinned WebSocket crate's TLS builder.
+# Keep its provider selection and scope the exception to that one call.
+tls = destination / 'tokio-websockets/src/tls.rs'
+if tls.is_file():
+    text = tls.read_text()
+    call = 'let config_builder = ClientConfig::builder();'
+    replacement = '#[allow(deprecated)]\n            ' + call
+    if call in text and replacement not in text:
+        tls.write_text(text.replace(call, replacement))

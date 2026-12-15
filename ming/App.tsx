@@ -56,6 +56,7 @@ import {
 
 type Route = {
   direct?: boolean;
+  protocol?: string;
   loss?: number;
   latency?: number;
   host: string;
@@ -775,6 +776,7 @@ function App() {
                                 r.direct == null
                                   ? ""
                                   : t(r.direct ? "pathDirect" : "pathVia"),
+                                r.protocol ?? "",
                                 r.latency
                                   ? (r.latency / 1000).toFixed(1) + " ms"
                                   : "",

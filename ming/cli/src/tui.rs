@@ -69,9 +69,10 @@ impl Ui {
                     ));
                     for route in row["routes"].as_array().into_iter().flatten() {
                         text.push_str(&format!(
-                            "  {}   {}   {}\n",
+                            "  {}   {}   {}   {}\n",
                             value(route, "host"),
                             value(route, "ip"),
+                            route["protocol"].as_str().unwrap_or(""),
                             route["subnets"]
                         ));
                     }
