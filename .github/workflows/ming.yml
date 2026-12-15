@@ -1,6 +1,12 @@
 name: ming client
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Build one GUI target or the full release matrix
+        type: choice
+        default: all
+        options: [all, linux, windows, macos, android, ios]
   pull_request:
     paths: ['ming/**', '.github/workflows/ming.yml', 'upstream.rev', 'scripts/prepare.py']
   push:
@@ -17,13 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: ubuntu-24.04, target: linux}
-          - {os: windows-2025, target: windows}
-          - {os: macos-15, target: macos}
-          - {os: ubuntu-24.04, target: android}
-          - {os: macos-15, target: ios}
-    runs-on: ${{ matrix.os }}
+        target: ${{ fromJSON((inputs.platform && inputs.platform != 'all') && format('["{0}"]', inputs.platform) || '["linux","windows","macos","android","ios"]') }}
+    runs-on: ${{ matrix.target == 'windows' && 'windows-2025' || (matrix.target == 'macos' || matrix.target == 'ios') && 'macos-15' || 'ubuntu-24.04' }}
     defaults:
       run:
         shell: bash
@@ -59,10 +60,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libdbus-1-dev libwebkitgtk-6.0-dev libxdo-dev libasound2-dev
       - if: matrix.target == 'android'
-        uses: android-actions/setup-android@v3
-      - if: matrix.target == 'android'
         run: |
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
           rustup target add aarch64-linux-android
           ming/android/build.sh
@@ -134,6 +133,7 @@ jobs:
           path: ming/.nsh/out/release/
           if-no-files-found: error
   cli:
+    if: "!inputs.platform || inputs.platform == 'all'"
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
