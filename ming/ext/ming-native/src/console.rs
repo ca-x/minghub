@@ -16,6 +16,8 @@ pub struct Console {
     deadline: Option<Instant>,
     tenant: String,
     key: String,
+    #[serde(default)]
+    binding: String,
 }
 
 fn http() -> Result<Client> {
@@ -31,6 +33,10 @@ fn segment(s: &str) -> Result<String> {
         .replace('+', "%20"))
 }
 impl Console {
+    pub fn registered(&self, token: &str) -> bool {
+        use sha2::{Digest, Sha256};
+        !self.key.is_empty() && self.binding == format!("{:x}", Sha256::digest(token.as_bytes()))
+    }
     pub async fn redeem(&self, hub: &str, code: &str) -> Result<Value> {
         let r = http()?
             .post(format!("{hub}/api/ming/redeem"))
@@ -110,7 +116,10 @@ impl Console {
             )
             .await?;
         self.key = field(&key["enrollment_key"], "id")?.into();
-        Ok((endpoint.into(), field(&key, "bootstrap_token")?.into()))
+        use sha2::{Digest, Sha256};
+        let token = field(&key, "bootstrap_token")?;
+        self.binding = format!("{:x}", Sha256::digest(token.as_bytes()));
+        Ok((endpoint.into(), token.into()))
     }
     pub async fn call(&mut self, action: &str, args: &Value) -> Result<Value> {
         let tenant = format!("tenants/{}", self.tenant);
@@ -164,6 +173,7 @@ impl Console {
                     .error_for_status()?;
                 Ok(json!({}))
             }
+            "files"|"sharing" => self.api(Method::POST,&format!("{tenant}/{action}"),args.clone()).await,
             "devices" => self.get(&format!("{tenant}/devices")).await,
             "networks" => self.get(&networks).await,
             "create" => {

@@ -161,3 +161,28 @@ test("manual update check never installs an unsigned build", async () => {
   expect(app.texts().join(" ").includes("2.0.0")).toBe(true);
   expect(app.layout("DOWNLOAD AND INSTALL ON QUIT")).toBe(null);
 });
+test("desktop menu reads back both changes", async () => {
+  const toggles: boolean[] = [];
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    width: 500,
+    height: 730,
+    locale: "en-US",
+    modules: {
+      "ming-native": {
+        "Ming.command": (action: string, input: string) => {
+          const data = JSON.parse(input);
+          if (action === "menu" && typeof data.enabled === "boolean")
+            toggles.push(data.enabled);
+          return JSON.stringify({ enabled: data.enabled ?? false });
+        },
+      },
+    },
+  });
+  await app.press("Settings");
+  await app.press("Send with ming in file manager");
+  await app.waitUntil(() => toggles.length === 1);
+  await app.press("Send with ming in file manager");
+  await app.waitUntil(() => toggles.length === 2);
+  expect(toggles.join(",")).toBe("true,false");
+});

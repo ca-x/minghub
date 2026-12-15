@@ -1,8 +1,14 @@
 #[cfg(feature = "gui")]
+mod files;
+#[cfg(feature = "gui")]
+mod menu;
+#[cfg(feature = "gui")]
 use {ely_nsh_ui as _, nsh_extra as _, nsh_icon as _, nsh_icon_lucide as _};
 #[cfg(target_os = "android")]
 mod android;
 mod console;
+#[cfg(feature = "gui")]
+mod desktop;
 pub mod engine;
 #[cfg(any(target_os = "ios", all(test, not(feature = "gui"))))]
 mod ios;
@@ -47,6 +53,16 @@ mod gui {
                 .await
                 .unwrap_or_default()
         }
+        /// Prepare the selected file for review before upload.
+        pub async fn stage(name: String, bytes: Vec<u8>) -> String {
+            blocking(move || {
+                super::files::stage(name, bytes)
+                    .unwrap_or(Value::Null)
+                    .to_string()
+            })
+            .await
+            .unwrap_or_default()
+        }
         /// Execute one serialized client operation and return JSON.
         pub async fn command(action: String, params: String) -> String {
             background(async move {
@@ -63,6 +79,7 @@ mod gui {
                         let key = match e.to_string().as_str() {
                             "vault" => "vault",
                             "vpn" => "vpn",
+                            "fileSize" => "fileSize",
                             "badCidr" => "badCidr",
                             "conflict" => "conflict",
                             "expired" => "expired",

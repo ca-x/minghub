@@ -61,6 +61,65 @@ async fn live_hub() -> Result<()> {
         }
     })
     .await?;
+
+    // A second, dedicated relay joins an existing network and advertises both
+    // protocols. The original relay stays in the list throughout the changes.
+    let network = created["created"].clone();
+    let overview = async || -> Result<Value> {
+        Ok(http
+            .get(format!("{hub}/api/overview"))
+            .bearer_auth(admin["token"].as_str().unwrap())
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    };
+    let revision = overview().await?["networks"][0]["revision"]
+        .as_i64()
+        .unwrap();
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0")?.local_addr()?;
+    let relay=post("sites",json!({"network":network,"revision":revision,"op":"add","tcp":format!("tcp://{tcp}"),"udp":format!("udp://{udp}"),"public_tcp":format!("tcp://{tcp}"),"public_udp":format!("udp://{udp}"),"priority":1})).await?;
+    let token = relay["credential"].as_str().unwrap();
+    assert!(!overview().await?.to_string().contains(token));
+    let mut site = engine::State::default();
+    let setup = json!({"machine":uuid::Uuid::new_v4().to_string(),"name":"site","input":format!("tcp://{}/{token}",std::env::var("MINGHUB_CONTROL")?)});
+    site.run("connect", &setup).await?;
+    let check = async |rev: i64, count: usize| -> Result<()> {
+        timeout(Duration::from_secs(40), async {
+            loop {
+                if let Ok(sample) = post(&format!("inspect/{device}"), json!({})).await
+                    && sample["revision"] == rev
+                    && sample["addresses"]
+                        .as_array()
+                        .is_some_and(|a| a.len() == count)
+                {
+                    if count == 3 {
+                        assert_eq!(sample["addresses"][0], format!("tcp://{tcp}"));
+                    }
+                    break;
+                }
+                sleep(Duration::from_millis(500)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    };
+    check(revision + 1, 3).await?;
+    for (index, (op, count)) in [("pause", 1), ("resume", 3), ("revoke", 1)]
+        .into_iter()
+        .enumerate()
+    {
+        let rev = revision + 1 + index as i64;
+        post(
+            "sites",
+            json!({"network":network,"revision":rev,"node":relay["node"],"op":op}),
+        )
+        .await?;
+        check(rev + 1, count).await?;
+    }
+    site.run("disconnect", &setup).await?;
     session.run("disconnect", &args).await?;
     let grant = session.run("login", &args).await?;
     assert_eq!(
@@ -151,6 +210,64 @@ async fn live_hub() -> Result<()> {
     let config = session.run("config", &args).await?;
     assert_eq!(config["config_scope"], "node");
     assert!(config["effective"].is_object());
+
+    assert_eq!(config["sharing"]["file_mib"], 8);
+    let limit = json!({"action":"file_limit","mib":1,"revision":0});
+    post("change", limit.clone()).await?;
+    assert!(post("change", limit).await.is_err());
+    let patch = json!({"node":args["node"],"network":config["sharing"]["network"],"revision":config["sharing"]["revision"],"fields":{"proxy_cidrs":["192.168.77.0/24"]}});
+    session.run("sharing", &patch).await?;
+    assert!(session.run("sharing", &patch).await.is_err());
+    let configured = session.run("config", &args).await?;
+    assert_eq!(configured["sharing"]["file_mib"], 1);
+    assert_eq!(configured["sharing"]["proxy_cidrs"][0], "192.168.77.0/24");
+
+    let mut receiver = engine::State::default();
+    let mut other = json!({"machine":uuid::Uuid::new_v4().to_string(),"name":"receiver","hub":hub,"id":args["id"]});
+    let grant = receiver.run("login", &other).await?;
+    post(
+        "v1/auth/device/confirm",
+        json!({"code":grant["code"],"approve":true}),
+    )
+    .await?;
+    receiver.run("poll", &other).await?;
+    receiver.run("register", &other).await?;
+    timeout(Duration::from_secs(20), async {
+        while receiver.run("join", &other).await.is_err() {
+            sleep(Duration::from_millis(350)).await
+        }
+    })
+    .await?;
+    other["node"] = receiver.run("detail", &other).await?["local"].clone();
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    let content = vec![17; 262144];
+    let digest = format!("{:x}", Sha256::digest(&content));
+    let mut offer = json!({"node":args["node"],"peer":other["node"],"op":"offer","name":"demo.txt","size":1048577,"digest":digest});
+    assert!(session.run("files", &offer).await.is_err());
+    offer["size"] = json!(content.len());
+    let item = session.run("files", &offer).await?;
+    let upload =
+        json!({"node":args["node"],"id":item["id"],"op":"put","chunk":STANDARD.encode(&content)});
+    assert!(session.run("files", &upload).await.is_err());
+    let mut recv = json!({"node":other["node"],"id":item["id"],"op":"accept"});
+    assert!(session.run("files", &recv).await.is_err());
+    receiver.run("files", &recv).await?;
+    session.run("files", &upload).await?;
+    recv["op"] = json!("take");
+    assert_eq!(
+        receiver.run("files", &recv).await?["chunk"],
+        upload["chunk"]
+    );
+    assert!(receiver.run("files", &recv).await.is_err());
+    post(
+        "change",
+        json!({"action":"file_limit","mib":0,"revision":1}),
+    )
+    .await?;
+    assert!(session.run("files", &offer).await.is_err());
+    receiver.run("remove", &other).await?;
+    receiver.run("logout", &other).await?;
     session.run("remove", &args).await?;
     session.run("delete", &args).await?;
     assert_eq!(

@@ -1,3 +1,4 @@
+import { transfers } from "./src/ui/transfer";
 import { services } from "./src/ui/services";
 import {
   Clipboard,
@@ -45,6 +46,7 @@ import { Ming } from "ming-native";
 import mark from "./assets/mark.png";
 import {
   main,
+  findPeer,
   preferences,
   Preferences,
   remember,
@@ -52,7 +54,14 @@ import {
   tray,
 } from "./src/ui/preferences";
 
-type Route = { host: string; ip: string; subnets: string[] };
+type Route = {
+  direct?: boolean;
+  loss?: number;
+  latency?: number;
+  host: string;
+  ip: string;
+  subnets: string[];
+};
 type Instance = {
   id: string;
   ip: string;
@@ -63,12 +72,16 @@ type Instance = {
 };
 type Status = {
   state: TranslationKey;
+  service?: string;
   endpoint?: string;
   rows?: Instance[];
   saved?: boolean;
 };
 type NetworkRow = { id: string; name: string; ipv4_cidr: string };
 type Node = {
+  mine?: boolean;
+  seen?: number;
+  provides_exit?: boolean;
   device_id: string;
   id: string;
   hostname: string;
@@ -168,6 +181,110 @@ function App() {
   Storage.getItem("hub").then((v) => {
     if (v) hub.set(v);
   });
+  const port = signal(""),
+    serveIP = signal(""),
+    serveConfirm = signal(false),
+    wifi = signal("");
+  let lastWifi = "",
+    candidate = "",
+    checkingWifi = false;
+  if (isAvailable) {
+    Storage.getItem("wifi").then((v) => wifi.set(v ?? ""));
+    effect(() => {
+      const timer = setInterval(async () => {
+        if (checkingWifi || busy() || !wifi() || !status().saved) return;
+        checkingWifi = true;
+        try {
+          const current = (await call("wifi"))?.ssid;
+          if (!current) return;
+          if (candidate !== current) {
+            candidate = current;
+            return;
+          }
+          if (lastWifi === current) return;
+          lastWifi = current;
+          if (!online() && wifi() === current)
+            await run(() => connect("resume"));
+        } catch {
+        } finally {
+          checkingWifi = false;
+        }
+      }, 8000);
+      return () => clearInterval(timer);
+    });
+  }
+  const endpoints = () =>
+    (status().rows ?? [])
+      .filter((r) => !!r.ip)
+      .map((r) => ({ value: r.ip.split("/")[0], title: r.ip }));
+  const query = signal(""),
+    editing = signal(false),
+    confirmGateway = signal(false),
+    subnets = signal(""),
+    provide = signal(false),
+    exitNode = signal(""),
+    magic = signal(false);
+  const sharing = signal<{
+    network: number;
+    revision: number;
+    dns_allowed: boolean;
+    exit_nodes?: string[];
+    enable_exit_node?: boolean;
+    proxy_cidrs?: string[];
+  } | null>(null);
+  const filtered = () =>
+    nodes().filter((n) =>
+      [n.hostname, n.ipv4_addr]
+        .join(" ")
+        .toLowerCase()
+        .includes(query().toLowerCase()),
+    );
+  const files = transfers(
+    call,
+    run,
+    local,
+    nodes,
+    () => {
+      page.set(1);
+      details.set(null);
+    },
+    bytes,
+  );
+  const FilePanel = files.Panel,
+    FilePreview = files.Preview;
+  effect(() => {
+    if (findPeer()) {
+      page.set(1);
+      details.set(null);
+      query.set("");
+      findPeer.set(false);
+    }
+  });
+  async function applyGateway() {
+    confirmGateway.set(false);
+    const conf = sharing()!;
+    const exits =
+      exitNode() === "none"
+        ? []
+        : exitNode() === "keep"
+          ? conf.exit_nodes
+          : [exitNode()];
+    await call("sharing", {
+      node: local(),
+      network: conf.network,
+      revision: conf.revision,
+      fields: {
+        proxy_cidrs: subnets()
+          .split(/[,，]/)
+          .map((v) => v.trim())
+          .filter(Boolean),
+        enable_exit_node: provide(),
+        exit_nodes: provide() ? [] : exits,
+        ...(conf.dns_allowed ? { enable_magic_dns: magic() } : {}),
+      },
+    });
+    await inspect(selected()!);
+  }
   const online = () => status().state !== "offline";
   const preview = () => Ming.preview(input());
   const importLink = (url: string) => {
@@ -221,7 +338,7 @@ function App() {
         JSON.stringify({ machine: await machine, name: name(), ...params }),
       ),
     );
-    if (result.error) {
+    if (result?.error) {
       if (result.error === "loginRequired") {
         details.set(null);
         username.set("");
@@ -272,6 +389,7 @@ function App() {
     }
   }
   async function connect(action: string) {
+    if (action === "disconnect") lastWifi = wifi();
     update(await call(action, { input: input() }));
     if (action === "connect") input.set("");
     await Storage.setItem("name", name());
@@ -300,7 +418,14 @@ function App() {
     const result = await call("detail", { id: net.id });
     managed.set(null);
     device.set("");
+    files.reset();
+    query.set("");
+    editing.set(false);
     local.set(result.local ?? "");
+    if (local() && result.nodes.some((n: Node) => n.id === local() && n.mine)) {
+      const data = await call("config", { node: local() });
+      files.load(data.sharing?.file_mib ?? 0);
+    }
     details.set(null);
     nodes.set(result.nodes);
     routes.set(result.routes.map((r: { cidr: string }) => r.cidr));
@@ -320,6 +445,16 @@ function App() {
   }
   async function inspectNode(node: Node) {
     const data = await call("config", { node: node.id });
+    editing.set(false);
+    sharing.set(data.sharing ?? null);
+    subnets.set((data.sharing?.proxy_cidrs ?? []).join(", "));
+    provide.set(!!data.sharing?.enable_exit_node);
+    exitNode.set(
+      data.sharing?.exit_nodes?.length > 1
+        ? "keep"
+        : (data.sharing?.exit_nodes?.[0] ?? "none"),
+    );
+    magic.set(!!data.effective.magic_dns_enabled);
     details.set({
       node,
       config: data.effective,
@@ -377,6 +512,9 @@ function App() {
   }
   async function logout() {
     cancel();
+    files.reset();
+    files.clear();
+    local.set("");
     update(await call("logout"));
     rememberLogin.set(false);
     await Storage.removeItem("remember");
@@ -561,6 +699,39 @@ function App() {
                     disabled={busy()}
                     onPress={() => run(() => connect("disconnect"))}
                   />
+                  {isAvailable &&
+                    !!endpoints().length &&
+                    (status().service ? (
+                      <Button
+                        label={t("stopPort") + " · " + status().service}
+                        onPress={() =>
+                          run(async () =>
+                            update(await call("serve", { stop: true })),
+                          )
+                        }
+                      />
+                    ) : (
+                      <View class="gap-2">
+                        <Select
+                          label={t("sharePort")}
+                          items={endpoints()}
+                          value={serveIP()}
+                          placeholder="IPv4"
+                          onChange={({ value }) => serveIP.set(value)}
+                        />
+                        <TextField
+                          label="TCP"
+                          placeholder="8080"
+                          value={port()}
+                          onChange={({ value }) => port.set(value)}
+                        />
+                        <Button
+                          label={t("sharePort")}
+                          disabled={!serveIP() || !port()}
+                          onPress={() => serveConfirm.set(true)}
+                        />
+                      </View>
+                    ))}
                   {rates().length >= 2 && (
                     <Sparkline
                       size={compact() ? "small" : "default"}
@@ -598,7 +769,25 @@ function App() {
                         <Text class="text-muted-foreground text-sm">
                           {row()
                             .routes.map((r) =>
-                              [r.host, r.ip, ...r.subnets].join("  "),
+                              [
+                                r.host,
+                                r.ip,
+                                r.direct == null
+                                  ? ""
+                                  : t(r.direct ? "pathDirect" : "pathVia"),
+                                r.latency
+                                  ? (r.latency / 1000).toFixed(1) + " ms"
+                                  : "",
+                                r.loss != null
+                                  ? t("packetLoss") +
+                                    " " +
+                                    (r.loss * 100).toFixed(1) +
+                                    "%"
+                                  : "",
+                                ...r.subnets,
+                              ]
+                                .filter(Boolean)
+                                .join("  "),
                             )
                             .join("\n")}
                         </Text>
@@ -623,6 +812,7 @@ function App() {
           )}
           {page() === 1 && (
             <View class="gap-4">
+              {files.draft() && !selected() && <FilePreview />}
               {!username() && !code() && (
                 <View class="gap-3">
                   <TextField
@@ -724,6 +914,101 @@ function App() {
                     action={t("refresh")}
                     onAction={() => run(() => inspectNode(details()!.node))}
                   />
+                  <Button
+                    label={t("copyIp") + " · " + details()!.node.ipv4_addr}
+                    onPress={() =>
+                      Clipboard.writeText(details()!.node.ipv4_addr)
+                    }
+                  />
+                  {isAvailable && details()!.node.id !== local() && (
+                    <View class="flex-row gap-2">
+                      {["ssh", "rdp"].map((protocol) => (
+                        <Button
+                          class="flex-1"
+                          label={protocol.toUpperCase()}
+                          onPress={() =>
+                            run(async () => {
+                              await call("remote", {
+                                ip: details()!.node.ipv4_addr,
+                                protocol,
+                              });
+                            })
+                          }
+                        />
+                      ))}
+                    </View>
+                  )}
+                  {!!details()!.node.seen && (
+                    <Text class="text-sm text-muted-foreground">
+                      {t("heartbeat") +
+                        " · " +
+                        new Date(details()!.node.seen! * 1000).toLocaleString()}
+                    </Text>
+                  )}
+                  {details()!.node.id === local() &&
+                    details()!.node.mine &&
+                    sharing() && (
+                      <View class="gap-3">
+                        <Button
+                          label={t("gateway")}
+                          onPress={() => editing.set(!editing())}
+                        />
+                        {editing() && (
+                          <View class="gap-3">
+                            <TextField
+                              label={t("publish")}
+                              value={subnets()}
+                              placeholder="192.168.10.0/24"
+                              onChange={({ value }) => subnets.set(value)}
+                            />
+                            <Switch
+                              label={t("provide")}
+                              checked={provide()}
+                              onChange={({ value }) => provide.set(value)}
+                            />
+                            {!provide() && (
+                              <Select
+                                label={t("exit")}
+                                value={exitNode()}
+                                items={[
+                                  { title: t("noneExit"), value: "none" },
+                                  ...(sharing()!.exit_nodes?.length! > 1
+                                    ? [
+                                        {
+                                          title:
+                                            sharing()!.exit_nodes!.join(", "),
+                                          value: "keep",
+                                        },
+                                      ]
+                                    : []),
+                                  ...nodes()
+                                    .filter(
+                                      (n) =>
+                                        n.provides_exit && n.id !== local(),
+                                    )
+                                    .map((n) => ({
+                                      title: n.hostname + " · " + n.ipv4_addr,
+                                      value: n.ipv4_addr,
+                                    })),
+                                ]}
+                                onChange={({ value }) => exitNode.set(value)}
+                              />
+                            )}
+                            {sharing()!.dns_allowed && (
+                              <Switch
+                                label={t("magicDns")}
+                                checked={magic()}
+                                onChange={({ value }) => magic.set(value)}
+                              />
+                            )}
+                            <Button
+                              label={t("applyGateway")}
+                              onPress={() => confirmGateway.set(true)}
+                            />
+                          </View>
+                        )}
+                      </View>
+                    )}
                   <DescriptionList
                     title={t("effective")}
                     terms={Object.keys(details()!.config).map((k) =>
@@ -815,10 +1100,18 @@ function App() {
                       {t("noDevices")}
                     </Text>
                   )}
+                  {nodes().some((n) => n.id === local() && n.mine) && (
+                    <FilePanel />
+                  )}
+                  <TextField
+                    label={t("findPeer")}
+                    value={query()}
+                    onChange={({ value }) => query.set(value)}
+                  />
                   <NetworkList
                     label={t("nodes")}
-                    items={nodes().map((n) => n.hostname)}
-                    descriptions={nodes().map((n) =>
+                    items={filtered().map((n) => n.hostname)}
+                    descriptions={filtered().map((n) =>
                       [
                         n.id === local() ? t("device") : "",
                         n.ipv4_addr,
@@ -829,7 +1122,7 @@ function App() {
                     )}
                     empty={t("noNodes")}
                     onSelect={({ value }) =>
-                      run(() => inspectNode(nodes()[value]))
+                      run(() => inspectNode(filtered()[value]))
                     }
                   />
                   <Card title={t("routes")} body={routes().join("\n") || "—"} />
@@ -864,6 +1157,18 @@ function App() {
                   })
                 }
               />
+              {isAvailable && (
+                <TextField
+                  label={t("wifiRule")}
+                  value={wifi()}
+                  hint={t("wifiHint")}
+                  onChange={({ value }) => {
+                    wifi.set(value);
+                    lastWifi = "";
+                    void Storage.setItem("wifi", value);
+                  }}
+                />
+              )}
               <Panel />
               <Button
                 label={t("logout")}
@@ -885,6 +1190,29 @@ function App() {
         />
       </View>
       <AlertDialog
+        open={serveConfirm()}
+        title={serveIP() + ":" + port()}
+        body={t("portHint")}
+        confirm={t("sharePort")}
+        cancel={t("cancel")}
+        onCancel={() => serveConfirm.set(false)}
+        onConfirm={() => {
+          serveConfirm.set(false);
+          void run(async () =>
+            update(await call("serve", { ip: serveIP(), port: port() })),
+          );
+        }}
+      />
+      <AlertDialog
+        open={confirmGateway()}
+        title={t("applyGateway")}
+        body={t("gatewayHelp")}
+        confirm={t("confirm")}
+        cancel={t("cancel")}
+        onConfirm={() => run(applyGateway)}
+        onCancel={() => confirmGateway.set(false)}
+      />
+      <AlertDialog
         open={!!confirm()}
         title={t(confirm()?.action ?? "confirm")}
         body={confirm()?.label ?? ""}
@@ -901,7 +1229,6 @@ function App() {
 mount(() => {
   preferences();
   if (isAvailable) {
-    Application.on("secondInstance", restore);
     Application.on("reopen", restore);
   }
   return (

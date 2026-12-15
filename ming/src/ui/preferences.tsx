@@ -1,9 +1,31 @@
+import { Ming } from "ming-native";
 import { effect, setColorScheme, signal, Storage, Text, View } from "nsh";
 import { setLocale, t } from "nsh/i18n";
 import { Application, isAvailable, Tray, type WindowRef } from "nsh/desktop";
 import { SegmentedControl, Select, Switch, Themes } from "ely/ui";
 import mark from "../../assets/mark.png";
 
+export const findPeer = signal(false);
+const menuSend = signal(false),
+  changing = signal(false);
+async function menu(enabled?: boolean) {
+  changing.set(true);
+  try {
+    const state = JSON.parse(
+      await Ming.command(
+        "menu",
+        JSON.stringify({ enabled, zh: t("brand") === "鸣" }),
+      ),
+    );
+    if (state.error) throw new Error();
+    menuSend.set(!!state.enabled);
+    if (enabled !== undefined) failure.set(enabled !== state.enabled);
+  } catch {
+    failure.set(true);
+  } finally {
+    changing.set(false);
+  }
+}
 export const tray = signal(false);
 export let main: WindowRef | undefined;
 export function remember(win: WindowRef) {
@@ -61,6 +83,7 @@ export function preferences() {
     });
   }
   if (!isAvailable) return;
+  void menu();
   Storage.getItem("tray").then((value) => tray.set(value === "1"));
   Application.launchAtLogin()
     .then(startup.set)
@@ -76,6 +99,13 @@ export function preferences() {
       onClick: restore,
       menu: [
         { label: t("restore"), onSelect: restore },
+        {
+          label: t("findPeer"),
+          onSelect: () => {
+            restore();
+            findPeer.set(true);
+          },
+        },
         { label: t("quit"), onSelect: () => Application.quit() },
       ],
     });
@@ -142,6 +172,14 @@ export function Preferences() {
               tray.set(value);
               store("tray", Number(value));
             }}
+          />
+          <Switch
+            label={t("menuSend")}
+            checked={menuSend()}
+            disabled={changing()}
+            on={t("on")}
+            off={t("off")}
+            onChange={({ value }) => menu(value)}
           />
         </View>
       )}

@@ -2,31 +2,6 @@ use anyhow::{Context, Result, ensure};
 use url::Url;
 use uuid::Uuid;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn subpath_and_secret() {
-        let code = Uuid::new_v4();
-        let link = format!("ming://join?v=1&hub=https%3A%2F%2Fexample.org%2Fbase&code={code}");
-        assert_eq!(parse(&link).unwrap().0, "https://example.org/base");
-        assert_eq!(
-            parse("tcp://localhost:22020/dek_key").unwrap().0,
-            "tcp://localhost:22020"
-        );
-        for bad in [
-            link.replace("https", "http"),
-            link.replace("v=1", "v=2"),
-            format!("{link}&code={code}"),
-            link.replace("join", "login"),
-            link.replace("example", "admin@example"),
-            "tcp://localhost:1/key/path".into(),
-        ] {
-            assert!(parse(&bad).is_err());
-        }
-    }
-}
-
 pub fn hub(raw: &str) -> Result<String> {
     let u = Url::parse(raw.trim())?;
     ensure!(
@@ -95,4 +70,29 @@ pub fn decode(bytes: Vec<u8>) -> Result<String> {
     let raw = grids[0].decode()?.1;
     parse(&raw)?;
     Ok(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn subpath_and_secret() {
+        let code = Uuid::new_v4();
+        let link = format!("ming://join?v=1&hub=https%3A%2F%2Fexample.org%2Fbase&code={code}");
+        assert_eq!(parse(&link).unwrap().0, "https://example.org/base");
+        assert_eq!(
+            parse("tcp://localhost:22020/dek_key").unwrap().0,
+            "tcp://localhost:22020"
+        );
+        for bad in [
+            link.replace("https", "http"),
+            link.replace("v=1", "v=2"),
+            format!("{link}&code={code}"),
+            link.replace("join", "login"),
+            link.replace("example", "admin@example"),
+            "tcp://localhost:1/key/path".into(),
+        ] {
+            assert!(parse(&bad).is_err());
+        }
+    }
 }

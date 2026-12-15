@@ -23,6 +23,9 @@ pub struct State {
     #[serde(skip)]
     #[cfg(feature = "gui")]
     remember: bool,
+    #[serde(skip)]
+    #[cfg(feature = "gui")]
+    service: Option<crate::desktop::Service>,
     console: Console,
     saved: Option<(String, String)>,
 }
@@ -34,6 +37,32 @@ impl State {
     #[cfg(feature = "gui")]
     pub async fn dispatch(&mut self, action: &str, args: &Value) -> Result<Value> {
         match action {
+            "wifi" => return crate::desktop::wifi().await,
+            "remote" => return crate::desktop::remote(args),
+            "serve" => {
+                if args["stop"] == true {
+                    self.service = None;
+                } else {
+                    let snapshot = self.status().await?;
+                    self.service = Some(crate::desktop::Service::start(args, &snapshot).await?);
+                }
+                return self.status().await;
+            }
+            "menu" => {
+                return Ok(
+                    json!({"enabled":crate::menu::set(args["enabled"].as_bool(),args["zh"]==true)?}),
+                );
+            }
+            "stagePath" => return crate::files::open(args),
+            "clearFiles" | "logout" => {
+                crate::files::clear();
+                if action == "clearFiles" {
+                    return Ok(json!({}));
+                }
+                if self.remember {
+                    crate::vault::write(None).context("vault")?;
+                }
+            }
             "restore" => {
                 ensure!(self.active.is_none(), "invalid");
                 if let Some(data) = crate::vault::read().context("vault")? {
@@ -53,9 +82,6 @@ impl State {
                 }
                 self.remember = enabled;
                 return Ok(json!({}));
-            }
-            "logout" if self.remember => {
-                crate::vault::write(None).context("vault")?;
             }
             _ => {}
         }
@@ -84,6 +110,10 @@ impl State {
         Ok(())
     }
     async fn stop(&mut self) -> Result<()> {
+        #[cfg(feature = "gui")]
+        {
+            self.service = None;
+        }
         #[cfg(all(target_os = "ios", feature = "gui"))]
         crate::ios::command(json!({"stop":true})).await?;
         if let Some(active) = self.active.take() {
@@ -195,7 +225,9 @@ impl State {
                 .my_node_info
                 .and_then(|n| n.virtual_ipv4)
                 .map(|ip| ip.to_string());
-            let routes=info.routes.into_iter().map(|r|json!({"host":r.hostname,"ip":r.ipv4_addr.map(|ip|ip.to_string()),"subnets":r.proxy_cidrs})).collect::<Vec<_>>();
+            let routes=info.routes.into_iter().map(|r|{
+                let direct=info.peers.iter().find(|p|p.peer_id==r.peer_id).and_then(|p|p.conns.iter().find(|c|!c.is_closed));
+                json!({"direct":direct.is_some(),"loss":direct.map(|c|c.loss_rate),"latency":direct.and_then(|c|c.stats.as_ref()).map(|s|s.latency_us),"host":r.hostname,"ip":r.ipv4_addr.map(|ip|ip.to_string()),"subnets":r.proxy_cidrs})}).collect::<Vec<_>>();
             rows.push(json!({"id":id.to_string(),"ip":ip,"running":info.running && info.error_msg.is_none(),"rx":rx,"tx":tx,"latency":latency,"routes":routes}));
         }
         let state = if !active.client.is_connected() {
@@ -208,6 +240,19 @@ impl State {
             "fault"
         };
         let result = json!({"state":state,"endpoint":active.endpoint,"rows":rows});
+        #[cfg(feature = "gui")]
+        let result = {
+            let mut r = result;
+            if let Some(service) = &self.service {
+                if crate::desktop::contains(&r, service.ip) {
+                    r["service"] = json!(format!("{}:{}", service.ip, service.port));
+                } else {
+                    self.service = None;
+                }
+            }
+            r
+        };
+
         #[cfg(any(target_os = "ios", target_os = "android"))]
         let result = {
             let mut result = result;
@@ -229,6 +274,22 @@ impl State {
             crate::android::consent().await?
         }
         match action {
+            "sharing" | "files" => {
+                let mut body = args.clone();
+                let token = &self.saved.as_ref().context("missingDevice")?.1;
+                ensure!(self.console.registered(token), "missingDevice");
+                body["secret"] = json!(token);
+                #[cfg(feature = "gui")]
+                if body["op"] == "put" && body["chunk"].is_null() {
+                    body["chunk"] = json!(crate::files::chunk(args)?);
+                }
+                let result = self.console.call(action, &body).await?;
+                #[cfg(feature = "gui")]
+                if body["op"] == "take" && body["save"] == true {
+                    return crate::files::receive(args, &result);
+                }
+                Ok(result)
+            }
             "connect" => {
                 let mut addr = link::parse(field(args, "input")?)?;
                 if !addr.0.starts_with("tcp://") {

@@ -15,8 +15,11 @@ nsh-core = {version="0.9.0",optional=true}
 ely-nsh-ui = {version="=0.2.1",optional=true}
 nsh-icon = {version="=0.2.5",optional=true}
 nsh-icon-lucide = {version="=0.2.5",optional=true}
-nsh-extra={optional=true,version="=0.9.0",features=["camera"]}
+nsh-extra={optional=true,version="=0.9.0",features=["camera","share"]}
 anyhow = "1"
+dirs = "6"
+base64 = "0.22"
+sha2 = "0.10"
 easytier = { path = "../../../.upstream/source/easytier", default-features = false, features = ["management","ring-crypto","zstd","smoltcp","extended-services","wireguard","tun"] }
 tokio = { version="1",features=["full"] }
 uuid = { version="1",features=["v4"] }
@@ -48,3 +51,6 @@ qrcode={version="0.14",default-features=false,features=["image"]}
 
 [build-dependencies]
 cc="1"
+
+[target.'cfg(windows)'.dependencies]
+winreg="0.56"
