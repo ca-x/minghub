@@ -7,7 +7,7 @@ import {
   TrashIcon, UserCircleIcon, UserMinusIcon, UserPlusIcon, UsersIcon, UserXIcon,
 } from 'naive-icons'
 import 'animal-island-ui/style'
-import { Button, Card, Input, Radio, Select, Switch, Tag, Title } from 'animal-island-ui'
+import { Button, Card, Input, Radio, Select, Switch, Tag } from 'animal-island-ui'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import logo from '../../logo.png'
@@ -35,6 +35,7 @@ type Network = {
   disable_p2p: boolean
   revision: number
 }
+type DeviceView = 'info' | 'diagnostics' | 'policy'
 type Device = {
   id: string
   network: number
@@ -164,6 +165,7 @@ function Diagnostics({ load, revision }: { load: () => Promise<Snapshot>; revisi
       setBusy(false)
     }
   }
+  useEffect(() => { void refresh() }, [])
   return (
     <div className="stack">
       <div className="row">
@@ -318,166 +320,168 @@ function Policy({
     return desired && conflict ? t('此网络已有设备使用该主机名，请换一个。') : ''
   }
   const hostError = hostnameError(fields)
-  return (
-    <details>
-      <summary>
-        {node ? t('设备覆盖 · 子网与出口节点') : t('网络策略')} {t('· ACL / 路由 / 端口转发')}
-      </summary>
-      <div className="stack">
-        <small>
-          {node ? t('同名字段优先使用设备值，列表整体替换。') : t('应用到本网络所有已批准设备。')}{' '}
-          {t('修改先存入草稿，点击「保存策略」后才会下发。')}
-        </small>
-        {node && fields && !advanced && (
-          <section className="snapshot stack">
-            <strong>{t('宣告局域网 · Advertise routes')}</strong>
-            <small>
-              {t('仅在能访问目标局域网的设备上设置私有 IPv4 网段。应用前请检查访问权限和网段冲突。')}
-            </small>
-            <Input
-              aria-label={t('局域网 CIDR')}
-              placeholder="192.168.10.0/24"
-              value={lan}
-              onChange={(event) => setLan(event.target.value)}
-            />
-            <div className="row">
-              <Button
-                disabled={!lan.trim()}
-                onClick={() => {
-                  preset({ proxy_cidrs: [...new Set([...advertised, lan.trim()])] })
-                  setLan('')
-                }}
-              >
-                {t('添加网段')}
-              </Button>
-              {advertised.map((cidr: string, index: number) => (
-                <Button
-                  key={index}
-                  onClick={() =>
-                    preset({
-                      proxy_cidrs: advertised.filter(
-                        (_: string, position: number) => position !== index,
-                      ),
-                    })
-                  }
-                >
-                  {cidr} ×
-                </Button>
-              ))}
-            </div>
-            <div className="row spread">
-              <strong>{t('允许作为出口节点')}</strong>
-              <Switch
-                aria-label={t('允许作为出口节点')}
-                checked={fields.enable_exit_node === true}
-                disabled={exits.length > 0}
-                onChange={(enabled) => preset({ enable_exit_node: enabled })}
-              />
-            </div>
-            {!fields.enable_exit_node && (
-              <>
-                <strong>{t('使用出口节点 · Exit node')}</strong>
-                <Select
-                  aria-label={t('使用出口节点')}
-                  value={exits.length ? String(exits[0]) : 'none'}
-                  onChange={(ip) => preset({ exit_nodes: ip === 'none' ? [] : [ip] })}
-                  options={[
-                    { key: 'none', label: t('不使用出口') },
-                    ...gateways.map((candidate) => ({
-                      key: candidate.ip,
-                      label: `${candidate.hostname} · ${candidate.ip}${online(data, candidate) ? '' : ' ' + t('· 离线')}`,
-                    })),
-                    ...(exits.length && !gateways.some((candidate) => candidate.ip === exits[0])
-                      ? [{ key: String(exits[0]), label: `${t('不可用 ·')} ${exits[0]}` }]
-                      : []),
-                  ]}
-                />
-                {exits.length > 1 && <small>{t('已设置多个出口，重新选择将替换整个列表。')}</small>}
-              </>
-            )}
-            <small>
-              {t(
-                '出口能看到经它转发的流量。仅对进入 EasyTier 的流量生效，不会强制更改系统默认路由。修改后需在下方保存策略。',
-              )}
-            </small>
-          </section>
-        )}
-        {advanced ? (
-          <label>{t('策略 JSON')}
-            <textarea rows={12} value={text} spellCheck={false} onChange={event => set(event.target.value)} />
-          </label>
-        ) : fields && (
-          <PolicyEditor fields={fields} subnet={net.subnet} tier={data.tier} relayOnly={net.disable_p2p}
-            inherited={inherited} deviceHost={node?.hostname} hostError={hostError}
-            update={preset} />
-        )}
-        <div className="row spread">
-          <Button type="text" size="small" onClick={() => {
-            if (!fields) return warn(t('请先修正 JSON 格式'))
-            warn('')
-            showAdvanced(!advanced)
-          }}>{advanced ? t('图形编辑') : t('高级 JSON')}</Button>
-          {draft && <small>{t('草稿未保存')}</small>}
-        </div>
-        {warning && <strong role="alert">{warning}</strong>}
-        {hostError && (advanced || !(fields?.enable_magic_dns ?? inherited?.enable_magic_dns)) && <strong role="alert">{hostError}</strong>}
-        {draft && draft.revision !== net.revision && (
-          <small>
-            {t('服务器已更新至版本')} {net.revision}
-            {t('，请重新载入后再编辑。')}
-          </small>
-        )}
-        <div className="row">
+  const gatewaySettings = node && fields && !advanced ? (
+    <section className="snapshot stack">
+      <strong>{t('宣告局域网 · Advertise routes')}</strong>
+      <small>
+        {t('仅在能访问目标局域网的设备上设置私有 IPv4 网段。应用前请检查访问权限和网段冲突。')}
+      </small>
+      <Input
+        aria-label={t('局域网 CIDR')}
+        placeholder="192.168.10.0/24"
+        value={lan}
+        onChange={(event) => setLan(event.target.value)}
+      />
+      <div className="row">
+        <Button
+          disabled={!lan.trim()}
+          onClick={() => {
+            preset({ proxy_cidrs: [...new Set([...advertised, lan.trim()])] })
+            setLan('')
+          }}
+        >
+          {t('添加网段')}
+        </Button>
+        {advertised.map((cidr: string, index: number) => (
           <Button
-            icon={<SaveIcon />}
-            type="primary"
-            disabled={busy || !draft || !!hostError || draft.revision !== net.revision}
-            onClick={submit}
+            key={index}
+            onClick={() =>
+              preset({
+                proxy_cidrs: advertised.filter(
+                  (_: string, position: number) => position !== index,
+                ),
+              })
+            }
           >
-            {t('保存策略')}
+            {cidr} ×
           </Button>
-          <Button
-            icon={<RefreshIcon />}
-            onClick={() => {
-              edit(undefined)
-              warn('')
-            }}
-          >
-            {t('重新载入')}
-          </Button>
-          <Button
-            icon={<FileClockIcon />}
-            onClick={async () => {
-              try {
-                list(await request(`history/${net.id}/${target}`))
-              } catch {
-                warn(t('无法获取历史版本'))
-              }
-            }}
-          >
-            {t('历史版本')}
-          </Button>
-        </div>
-        {versions && !versions.length && <small>{t('暂无历史版本')}</small>}
-        {versions?.map((version) => (
-          <div key={version.revision} className="row spread">
-            <small>
-              {t('版本')} {version.revision} · {date(version.time)} {t('由')} {version.replaced_by}{' '}
-              {t('替换')}
-            </small>
-            <Button
-              size="small"
-              onClick={() => {
-                if (!draft || confirm(t('用此版本替换当前草稿？保存后才会下发。')))
-                  set(JSON.stringify(JSON.parse(version.body), null, 2))
-              }}
-            >
-              {t('载入草稿')}
-            </Button>
-            {fields && <PolicyDiff current={fields} saved={JSON.parse(version.body)} update={preset} />}
-          </div>
         ))}
       </div>
+      <div className="row spread">
+        <strong>{t('允许作为出口节点')}</strong>
+        <Switch
+          aria-label={t('允许作为出口节点')}
+          checked={fields.enable_exit_node === true}
+          disabled={exits.length > 0}
+          onChange={(enabled) => preset({ enable_exit_node: enabled })}
+        />
+      </div>
+      {!fields.enable_exit_node && (
+        <>
+          <strong>{t('使用出口节点 · Exit node')}</strong>
+          <Select
+            aria-label={t('使用出口节点')}
+            value={exits.length ? String(exits[0]) : 'none'}
+            onChange={(ip) => preset({ exit_nodes: ip === 'none' ? [] : [ip] })}
+            options={[
+              { key: 'none', label: t('不使用出口') },
+              ...gateways.map((candidate) => ({
+                key: candidate.ip,
+                label: `${candidate.hostname} · ${candidate.ip}${online(data, candidate) ? '' : ' ' + t('· 离线')}`,
+              })),
+              ...(exits.length && !gateways.some((candidate) => candidate.ip === exits[0])
+                ? [{ key: String(exits[0]), label: `${t('不可用 ·')} ${exits[0]}` }]
+                : []),
+            ]}
+          />
+          {exits.length > 1 && <small>{t('已设置多个出口，重新选择将替换整个列表。')}</small>}
+        </>
+      )}
+      <small>
+        {t(
+          '出口能看到经它转发的流量。仅对进入 EasyTier 的流量生效，不会强制更改系统默认路由。修改后需在下方保存策略。',
+        )}
+      </small>
+    </section>
+  ) : null
+  const editor = (
+    <div className="stack">
+      <small>
+        {node ? t('同名字段优先使用设备值，列表整体替换。') : t('应用到本网络所有已批准设备。')}{' '}
+        {t('修改先存入草稿，点击「保存策略」后才会下发。')}
+      </small>
+      {advanced ? (
+        <label>{t('策略 JSON')}
+          <textarea rows={12} value={text} spellCheck={false} onChange={event => set(event.target.value)} />
+        </label>
+      ) : fields && (
+        <PolicyEditor gatewaySettings={gatewaySettings} fields={fields} subnet={net.subnet} tier={data.tier} relayOnly={net.disable_p2p}
+          inherited={inherited} deviceHost={node?.hostname} hostError={hostError}
+          update={preset} />
+      )}
+      <div className="row spread">
+        <Button type="text" size="small" onClick={() => {
+          if (!fields) return warn(t('请先修正 JSON 格式'))
+          warn('')
+          showAdvanced(!advanced)
+        }}>{advanced ? t('图形编辑') : t('高级 JSON')}</Button>
+        {draft && <small>{t('草稿未保存')}</small>}
+      </div>
+      {warning && <strong role="alert">{warning}</strong>}
+      {hostError && (advanced || !(fields?.enable_magic_dns ?? inherited?.enable_magic_dns)) && <strong role="alert">{hostError}</strong>}
+      {draft && draft.revision !== net.revision && (
+        <small>
+          {t('服务器已更新至版本')} {net.revision}
+          {t('，请重新载入后再编辑。')}
+        </small>
+      )}
+      <div className="row">
+        <Button
+          icon={<SaveIcon />}
+          type="primary"
+          disabled={busy || !draft || !!hostError || draft.revision !== net.revision}
+          onClick={submit}
+        >
+          {t('保存策略')}
+        </Button>
+        <Button
+          icon={<RefreshIcon />}
+          onClick={() => {
+            edit(undefined)
+            warn('')
+          }}
+        >
+          {t('重新载入')}
+        </Button>
+        <Button
+          icon={<FileClockIcon />}
+          onClick={async () => {
+            try {
+              list(await request(`history/${net.id}/${target}`))
+            } catch {
+              warn(t('无法获取历史版本'))
+            }
+          }}
+        >
+          {t('历史版本')}
+        </Button>
+      </div>
+      {versions && !versions.length && <small>{t('暂无历史版本')}</small>}
+      {versions?.map((version) => (
+        <div key={version.revision} className="row spread">
+          <small>
+            {t('版本')} {version.revision} · {date(version.time)} {t('由')} {version.replaced_by}{' '}
+            {t('替换')}
+          </small>
+          <Button
+            size="small"
+            onClick={() => {
+              if (!draft || confirm(t('用此版本替换当前草稿？保存后才会下发。')))
+                set(JSON.stringify(JSON.parse(version.body), null, 2))
+            }}
+          >
+            {t('载入草稿')}
+          </Button>
+          {fields && <PolicyDiff current={fields} saved={JSON.parse(version.body)} update={preset} />}
+        </div>
+      ))}
+    </div>
+  )
+  if (node) return editor
+  return (
+    <details>
+      <summary>{t('网络策略')} {t('· ACL / 路由 / 端口转发')}</summary>
+      {editor}
     </details>
   )
 }
@@ -569,8 +573,10 @@ function App() {
   const [client, setClient] = useState('core')
   const [mode, setMode] = useState('shared')
   const [section, setSection] = useState('devices')
+  const [panel, setPanel] = useState<{ id: string; view: DeviceView }>()
   const [visitedDevices, visit] = useState<Set<string>>(new Set())
   function showDevices() {
+    setPanel(undefined)
     visit(new Set())
     setSection('devices')
     search('')
@@ -579,6 +585,8 @@ function App() {
   }
 
   function clear() {
+    setPanel(undefined)
+    visit(new Set())
     sessionStorage.removeItem('session')
     setData(undefined)
     setToken('')
@@ -705,7 +713,7 @@ function App() {
           >
             <img width="116" height="116" src={logo} alt="" />
             <h1>{brand}</h1>
-            <Title color="app-teal">{t('EasyTier 私有控制台')}</Title>
+            <p className="login-caption">{t('EasyTier 私有控制台')}</p>
             <label>
               {t('账号')}
               <Input name="name" autoComplete="username" defaultValue="admin" required />
@@ -870,7 +878,7 @@ function App() {
           <aside>
             <Card>
               <div className="stack">
-                <Title size="small">{t('我的网络')}</Title>
+                <h2>{t('我的网络')}</h2>
                 {data.networks.map((item) => (
                   <Button
                     key={item.id}
@@ -1146,33 +1154,59 @@ function App() {
                       {t('未找到设备，清除筛选')}
                     </Button>
                   )}
-                  {visible.map((node) => (
-                    <details className="device-item" key={node.id} onToggle={event => {
-                      if (event.currentTarget.open) visit(previous => previous.has(node.id) ? previous : new Set(previous).add(node.id))
-                    }}>
-                      <summary><span className="device-summary">
-                        <span>
-                          <strong>{node.hostname || t('未命名设备')}</strong>{node.note && <span className="device-note">{node.note}</span>}
-                          <small>
-                            {node.ip} · {node.os} · {t('心跳')}{' '}
-                            <time dateTime={new Date(node.seen * 1000).toISOString()} title={date(node.seen)}>
-                              {relativeTime(node.seen, data.now)}
-                            </time>{' '}
-                            · {t('延迟')}{' '}
-                            {(() => {
-                              const latency = data.peers[net.id]?.latencies?.[node.ip]
-                              return typeof latency === 'number' && latency > 0 ? `${(latency / 1000).toFixed(1)} ms` : '—'
-                            })()}
-                          </small>
-                        </span>
-                        <span className="row">
-                        {node.status !== 'approved' || node.failed ? <Tag color="app-orange">{node.status === 'pending' ? t('待审批') : node.status === 'paused' ? t('授权额度不足，已暂停') : node.status === 'revoked' ? t('已撤销') : t('启动失败')}</Tag> : null}
-                        <Tag color={online(data, node) ? 'app-green' : 'default'}>
-                          {online(data, node) ? t('在线') : t('离线')}
-                        </Tag>
-                        </span>
-                      </span></summary>
-                      <div className="snapshot stack">
+                  <div className="device-list">
+                  {visible.map((node) => {
+                    const active = panel?.id === node.id ? panel.view : undefined
+                    const connected = online(data, node)
+                    const diagnose = connected && node.status === 'approved'
+                    const latency = data.peers[net.id]?.latencies?.[node.ip]
+                    const target = `device-${node.id}`
+                    function toggle(view: DeviceView) {
+                      setPanel(active === view ? undefined : { id: node.id, view })
+                      if (view === 'policy' && !visitedDevices.has(node.id)) {
+                        visit(previous => new Set(previous).add(node.id))
+                      }
+                      if (active !== view) {
+                        requestAnimationFrame(() => {
+                          const area = document.getElementById(target)
+                          if (!area || area.hidden) return
+                          area.scrollTop = 0
+                          area.closest('.device-item')?.scrollIntoView({ block: 'nearest' })
+                        })
+                      }
+                    }
+                    return <section className="device-item" key={node.id}>
+                      <div className="device-summary">
+                        <button className="device-name" aria-expanded={active === 'info'} aria-controls={target}
+                          onClick={() => toggle('info')}>
+                          <strong>{node.hostname || t('未命名设备')}</strong>
+                          {node.note && <span className="device-note">{node.note}</span>}
+                          <small>{node.ip} · {node.os} {node.version}</small>
+                        </button>
+                        <div className="device-metrics">
+                          <span>{t('心跳')} <time dateTime={new Date(node.seen * 1000).toISOString()} title={date(node.seen)}>
+                            {relativeTime(node.seen, data.now)}
+                          </time></span>
+                          <span>{t('延迟')} <b>
+                            {connected && latency != null && latency > 0 ? <>
+                              <svg key={node.seen} aria-hidden="true" width="21" height="14" viewBox="0 0 24 16">
+                                <path d="M1 9h5l3-7 4 12 3-8 2 3h5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+                              </svg>{(latency / 1000).toFixed(1)} ms
+                            </> : '—'}
+                          </b></span>
+                        </div>
+                        <div className="row">
+                          {node.status !== 'approved' || node.failed ? <Tag color="app-orange">{node.status === 'pending' ? t('待审批') : node.status === 'paused' ? t('授权额度不足，已暂停') : node.status === 'revoked' ? t('已撤销') : t('启动失败')}</Tag> : null}
+                          <Tag color={connected ? 'app-green' : 'default'}>{connected ? t('在线') : t('离线')}</Tag>
+                        </div>
+                        <div className="device-actions">
+                          <Button size="small" type="text" aria-expanded={active === 'info'} aria-controls={target} onClick={() => toggle('info')}>{t('详情')}</Button>
+                          {diagnose && <Button size="small" type="text" aria-expanded={active === 'diagnostics'} aria-controls={target} onClick={() => toggle('diagnostics')}>{t('连接诊断')}</Button>}
+                          {editable && <Button size="small" type="text" aria-expanded={active === 'policy'} aria-controls={target} onClick={() => toggle('policy')}>{t('设备覆盖')}</Button>}
+                        </div>
+                      </div>
+                      <div id={target} className="device-panel snapshot" hidden={!active || (active === 'diagnostics' && !diagnose)}>
+                      <div className="stack" hidden={active !== 'info'}>
                       {editable && <details>
                         <summary><EditIcon /> {t('更新设备备注')}</summary>
                         <form className="stack" key={node.note} onSubmit={event => {
@@ -1243,12 +1277,6 @@ function App() {
                           </div>
                         )}
                       </div>
-                      {node.status === 'approved' && online(data, node) && (
-                        <Diagnostics
-                          revision={net.revision}
-                          load={() => request(`inspect/${node.id}`, {})}
-                        />
-                      )}
                       {editable && node.status !== 'approved' && !node.running && (
                         <details>
                           <summary>{t('分配固定 IP')}</summary>
@@ -1282,6 +1310,14 @@ function App() {
                           </form>
                         </details>
                       )}
+                      </div>
+                      {diagnose && active === 'diagnostics' && (
+                        <Diagnostics
+                          revision={net.revision}
+                          load={() => request(`inspect/${node.id}`, {})}
+                        />
+                      )}
+                      <div hidden={active !== 'policy'}>
                       {editable && visitedDevices.has(node.id) && (
                         <Policy
                           key={data.tier}
@@ -1294,8 +1330,10 @@ function App() {
                         />
                       )}
                       </div>
-                    </details>
-                  ))}
+                      </div>
+                    </section>
+                  })}
+                  </div>
                 </div>
               </Card></div>
             </div>

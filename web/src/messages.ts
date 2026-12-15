@@ -1,4 +1,10 @@
 export const messages = {
+  详情: 'Details',
+  设备覆盖: 'Overrides',
+  每页条数: 'Rows per page',
+  页码: 'Page',
+  事件: 'Event',
+  时间: 'Time',
   '网络密码（可选）': 'Network password (optional)',
   留空自动生成: 'Leave blank to generate automatically',
   'EasyTier 网络名': 'EasyTier network name',
@@ -226,7 +232,9 @@ export const messages = {
     'Client snapshot, up to 512 entries per section. A route does not guarantee service availability.',
   '请先修正 JSON 格式': 'Fix the JSON syntax first.',
   '需要 JSON 对象，请检查字段、引号和逗号': 'Expected a JSON object. Check fields, quotes and commas.',
-  '设备覆盖 · 子网与出口节点': 'Device overrides · Subnets & exit nodes',
+  子网与出口: 'Subnets & exit',
+  连接设置: 'Connections',
+  路由与转发: 'Routes & ports',
   网络策略: 'Network policy',
   '· ACL / 路由 / 端口转发': '· ACL / Routes / Port forwarding',
   '同名字段优先使用设备值，列表整体替换。':

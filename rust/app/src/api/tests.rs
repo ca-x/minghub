@@ -1064,3 +1064,63 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn audit_cursor_preserves_filtered_pages_during_inserts() -> Result<()> {
+    let db = store::open("sqlite::memory:").await?;
+    let mut actor = account::ActiveModel {
+        name: Set("admin".into()),
+        role: Set("admin".into()),
+        workspace: Set("test".into()),
+        password: Set("fixture".into()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await?;
+    let hub = Hub::new(db.clone(), None, 22020, 11010).await?;
+    hub.sessions.lock().await.insert(
+        "test".into(),
+        Session {
+            name: "admin".into(),
+            hash: "fixture".into(),
+            expires: now() + 120,
+        },
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer test".parse()?);
+    for event in ["match1", "match2", "other", "match3"] {
+        store::log(&db, &actor, event.into()).await?;
+    }
+    actor.workspace = "elsewhere".into();
+    store::log(&db, &actor, "match4".into()).await?;
+    actor.workspace = "test".into();
+    let read = async |before, through| {
+        logs(
+            State(hub.clone()),
+            headers.clone(),
+            Json(AuditQuery {
+                actor: "admin".into(),
+                keyword: "match".into(),
+                before,
+                through,
+                limit: Some(2),
+            }),
+        )
+        .await
+        .unwrap()
+        .0
+    };
+    let first = read(None, None).await;
+    assert_eq!(first["rows"][0]["event"], "match3");
+    assert_eq!(first["rows"][1]["event"], "match2");
+    assert_eq!(first["more"], true);
+    let through = first["rows"][0]["id"].as_i64();
+    store::log(&db, &actor, "match5".into()).await?;
+    let second = read(first["rows"][1]["id"].as_i64(), through).await;
+    assert_eq!(second["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(second["rows"][0]["event"], "match1");
+    assert_eq!(second["more"], false);
+    assert_eq!(read(None, through).await, first);
+    assert_eq!(read(None, None).await["rows"][0]["event"], "match5");
+    Ok(())
+}

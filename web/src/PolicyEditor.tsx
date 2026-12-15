@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { Button, Input, Radio, Select, Switch } from 'animal-island-ui'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Button, Input, Radio, Select, Switch, Tabs } from 'animal-island-ui'
 import { EditIcon, PlusIcon, SaveIcon, TrashIcon } from 'naive-icons'
 import { t } from './locale'
 
@@ -132,11 +132,13 @@ const directions = [t('入站'), t('出站'), t('子网转发')]
 const actions = [t('允许'), t('拒绝')]
 const titles = { route: t('手动路由'), forward: t('端口转发'), rule: t('访问控制') }
 
-export function PolicyEditor({ fields, inherited, subnet, update, tier, relayOnly, deviceHost, hostError }: {
+export function PolicyEditor({ gatewaySettings, fields, inherited, subnet, update, tier, relayOnly, deviceHost, hostError }: {
+  gatewaySettings?: ReactNode
   deviceHost?: string; hostError?: string
   tier: number; relayOnly: boolean
   fields: Policy; inherited?: Policy; subnet: string; update: (value: Policy) => void
 }) {
+  const [groupTab, setGroupTab] = useState('gateway')
   const [selection, select] = useState<Selection>()
   const [direction, setDirection] = useState(1)
   const uid = useId()
@@ -241,7 +243,7 @@ export function PolicyEditor({ fields, inherited, subnet, update, tier, relayOnl
   const dhcpv6Enabled = current.dhcpv6 === true
     || (current.dhcpv6 === undefined && typeof current.dhcp_ipv6_cidr === 'string' && current.dhcp_ipv6_cidr.length > 0)
 
-  return <>
+  const connection = <>
     {tier >= 2 && <section className="snapshot stack">
       {toggle('enable_magic_dns', 'Magic DNS')}
       {current.enable_magic_dns && <>
@@ -395,6 +397,8 @@ export function PolicyEditor({ fields, inherited, subnet, update, tier, relayOnl
           onChange={event => { const next = numberValue(event.target.value); update({ instance_recv_bps_limit: next === undefined || next === 0 ? null : next }) }} />
       </label>
     </div></details>
+  </>
+  const routesAndForwards = <>
     <section className="snapshot stack">
       {heading('route', routes.length)}
       <small>{current.enable_manual_routes ? t('当前使用手动路由，移除最后一条后恢复自动路由。') : t('当前自动选择路由。添加网段会切换到手动模式，通常无需修改。')}</small>
@@ -407,6 +411,8 @@ export function PolicyEditor({ fields, inherited, subnet, update, tier, relayOnl
         `${String(item.proto).toUpperCase()} · ${item.bind_ip}:${item.bind_port} → ${item.dst_ip}:${item.dst_port}${item.comment ? ` · ${item.comment}` : ''}`,
         () => update({ port_forwards: replace(forwards, index) }), protocols.includes(String(item.proto).toUpperCase())))}
     </section>
+  </>
+  const access = <>
     <section className="snapshot stack">
       {heading('rule', rules.length, restricted)}
       <Radio value={direction} options={directions.map((label, index) => ({ label, value: index + 1 }))} onChange={value => setDirection(Number(value))} />
@@ -446,6 +452,15 @@ export function PolicyEditor({ fields, inherited, subnet, update, tier, relayOnl
       </div>)}
       <Button size="small" icon={<PlusIcon />} onClick={() => writeGroup({ ...group, declares: [...declares, { group_name: '', group_secret: '' }] })}>{t('添加分组')}</Button>
     </div></details>
+  </>
+  return <>
+    {gatewaySettings ? <Tabs className="policy-tabs" activeKey={groupTab} onChange={setGroupTab} shadow={false} aria-label={t('设备覆盖')} items={[
+      { key: 'gateway', label: t('子网与出口'), children: gatewaySettings },
+      { key: 'connection', label: t('连接设置'), children: <div className="stack">{connection}</div> },
+      { key: 'routes', label: t('路由与转发'), children: <div className="stack">{routesAndForwards}</div> },
+      { key: 'access', label: t('访问控制'), children: <div className="stack">{access}</div> },
+    ]} /> : <>{connection}{routesAndForwards}{access}</>}
+    {hostError && groupTab !== 'connection' && current.enable_magic_dns && <strong role="alert">{t('连接设置')} · {hostError}</strong>}
     {selection && <RuleDialog selection={selection} subnet={subnet} routes={routes} forwards={forwards} rules={rules}
       direction={direction} close={() => select(undefined)} update={update} writeRules={writeRules} />}
   </>

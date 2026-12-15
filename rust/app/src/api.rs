@@ -437,6 +437,8 @@ struct AuditQuery {
     actor: String,
     keyword: String,
     before: Option<i64>,
+    through: Option<i64>,
+    limit: Option<usize>,
 }
 
 async fn logs(
@@ -455,14 +457,19 @@ async fn logs(
     if let Some(before) = input.before {
         query = query.filter(audit::Column::Id.lt(before));
     }
+    // Keep the first page stable when newer events arrive between requests.
+    if let Some(through) = input.through {
+        query = query.filter(audit::Column::Id.lte(through));
+    }
+    let limit = input.limit.unwrap_or(50).clamp(1, 100);
     let mut rows = query
         .order_by_desc(audit::Column::Id)
-        .limit(51)
+        .limit((limit + 1) as u64)
         .all(&hub.db)
         .await
         .map_err(internal)?;
-    let more = rows.len() > 50;
-    rows.truncate(50);
+    let more = rows.len() > limit;
+    rows.truncate(limit);
     Ok(Json(json!({"rows":rows,"more":more})))
 }
 

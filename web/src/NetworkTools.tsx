@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Button, Card, Input, Tag, Title } from 'animal-island-ui'
+import { useEffect, useRef, useState } from 'react'
+import { Button, Card, Input, Select, Table, Tag, Title } from 'animal-island-ui'
 import { DownloadIcon, PlusIcon, QrCodeIcon, RefreshIcon, SearchIcon, TrashIcon } from 'naive-icons'
 import { QRCodeCanvas } from 'qrcode.react'
 import { auditEvent, t } from './locale'
@@ -94,36 +94,65 @@ export function PolicyDiff({ current, saved, update }: { current: Fields; saved:
 
 export function AuditLog({ request }: { request: Request }) {
   const [page, setPage] = useState<{ rows: Overview['audit']; more: boolean }>({ rows: [], more: false })
-  const [filter, setFilter] = useState({ actor: '', keyword: '' })
+  const [filter, setFilter] = useState({ actor: '', keyword: '', limit: 20 })
+  const [through, setThrough] = useState<number>()
   const [cursors, setCursors] = useState<number[]>([])
   const [busy, setBusy] = useState(false)
   const [error, report] = useState('')
-  async function load(next: number[], query = filter) {
+  const top = useRef<HTMLDivElement>(null)
+  async function load(next: number[], query = filter, reset = false, returnToTop = false) {
+    if (busy) return
     report(''); setBusy(true)
     try {
-      const result = await request('audit', { ...query, before: next.at(-1) })
+      const result = await request('audit', { ...query, before: next.at(-1), through: reset ? undefined : through })
+      if (reset) setThrough(result.rows[0]?.id)
       setPage(result); setCursors(next); setFilter(query)
+      if (returnToTop) top.current?.focus()
     } catch (problem) { report((problem as Error).message) }
     finally { setBusy(false) }
   }
-  useEffect(() => { void load([]) }, [])
-  return <Card><section className="stack">
-    <div className="row spread"><Title size="small">{t('审计日志')}</Title>
+  useEffect(() => { void load([], filter, true) }, [])
+  function pager(bottom = false) {
+    return <div className="audit-pager">
+      <Button size="small" type="text" disabled={!cursors.length || busy} onClick={() => load(cursors.slice(0, -1), filter, false, bottom)}>{t('上一页')}</Button>
+      <span role={bottom ? undefined : 'status'}>{t('页码')} {cursors.length + 1}</span>
+      <Button size="small" type="text" disabled={!page.more || busy} onClick={() => load([...cursors, page.rows[page.rows.length - 1].id], filter, false, bottom)}>{t('下一页')}</Button>
+    </div>
+  }
+  return <Card><section className="stack audit-log" aria-busy={busy}>
+    <div className="row spread"><h2>{t('审计日志')}</h2>
       <Button icon={<DownloadIcon />} disabled={busy || !page.rows.length} onClick={() => download('audit.json', JSON.stringify(page.rows, null, 2))}>{t('导出本页')}</Button></div>
     <form className="audit-search" onSubmit={event => {
       event.preventDefault()
       const fields = new FormData(event.currentTarget)
-      void load([], { actor: String(fields.get('actor')), keyword: String(fields.get('keyword')) })
+      void load([], { ...filter, actor: String(fields.get('actor')), keyword: String(fields.get('keyword')) }, true)
     }}>
       <label>{t('账号')}<Input name="actor" /></label><label>{t('事件关键词')}<Input name="keyword" /></label>
       <Button type="primary" loading={busy} htmlType="submit" icon={<SearchIcon />}>{t('查询')}</Button>
     </form>
+    <div className="row spread audit-toolbar" tabIndex={-1} ref={top}>
+      <label>{t('每页条数')}
+        <Select aria-label={t('每页条数')} disabled={busy} value={String(filter.limit)}
+          options={[10, 20, 50, 100].map(size => ({ key: String(size), label: String(size) }))}
+          onChange={value => load([], { ...filter, limit: Number(value) }, true)} />
+      </label>
+      {pager()}
+    </div>
     {error && <strong role="alert">{error}</strong>}
-    {!busy && !page.rows.length && <p>{t('没有匹配的记录')}</p>}
-    {page.rows.map(entry => <article key={entry.id} className="row spread"><strong>{entry.actor} · {entry.event.startsWith('更新中继地址：')
-      ? <>{auditEvent('更新中继地址')} · <Address>{entry.event.slice('更新中继地址：'.length)}</Address></> : auditEvent(entry.event)}</strong>
-      <small>{new Date(entry.time * 1000).toLocaleString(document.documentElement.lang)}</small></article>)}
-    <div className="row spread"><Button disabled={!cursors.length || busy} onClick={() => load(cursors.slice(0, -1))}>{t('上一页')}</Button>
-      {cursors.length + 1}<Button disabled={!page.more || busy} onClick={() => load([...cursors, page.rows[page.rows.length - 1].id])}>{t('下一页')}</Button></div>
+    {!busy && !error && !page.rows.length && <p>{t('没有匹配的记录')}</p>}
+    {!!page.rows.length && <Table rowKey="id" dataSource={page.rows} striped={false} columns={[
+      { title: t('账号'), dataIndex: 'actor' },
+      { title: t('事件'), dataIndex: 'event', render: value => {
+        const event = String(value)
+        return event.startsWith('更新中继地址：')
+          ? <>{auditEvent('更新中继地址')} · <Address>{event.slice('更新中继地址：'.length)}</Address></>
+          : auditEvent(event)
+      } },
+      { title: t('时间'), dataIndex: 'time', render: value => {
+        const date = new Date(Number(value) * 1000)
+        return <time dateTime={date.toISOString()}>{date.toLocaleString(document.documentElement.lang, { hour12: false })}</time>
+      } },
+    ]} />}
+    {(page.more || cursors.length > 0) && pager(true)}
   </section></Card>
 }
