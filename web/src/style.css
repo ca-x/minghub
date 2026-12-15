@@ -1111,6 +1111,14 @@ summary:focus-visible {
   background: var(--mh-trigger-bg);
   color: var(--animal-text-color);
 }
+[role='listbox'][class*='animal-dropdown-'] {
+  box-sizing: border-box;
+  width: 100%;
+}
+[role='listbox'] > [role='option'] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 [class*='animal-dropdown-'] {
   background: var(--mh-dropdown-bg);
   color: var(--animal-text-color);
