@@ -1,0 +1,173 @@
+import { Button, Tag } from 'animal-island-ui'
+import { useState } from 'react'
+import { Address } from './Address'
+import { results } from './NetworkActions'
+import { t } from './locale'
+import type { Snapshot } from './main'
+
+export const protocols = ['tcp', 'udp', 'wg', 'ws', 'wss', 'quic', 'faketcp'] as const
+export type Protocol = (typeof protocols)[number]
+export type Endpoint = {
+  protocol: Protocol
+  listen: string
+  public: string
+  enabled: boolean
+  clients: string[]
+}
+export type Reports = Partial<Record<Protocol, Result>>
+type Result = {
+  status: keyof typeof results
+  checkedAt: number
+  elapsedMs?: number
+  bound?: boolean
+  control?: boolean
+  ip?: string
+  error?: string
+}
+
+export function RelayEndpoints({
+  endpoints,
+  check,
+  inspect,
+  control,
+  listeners,
+  saved,
+}: {
+  saved?: Reports
+  endpoints: Endpoint[]
+  check?: (p: Protocol) => Promise<Result>
+  inspect?: () => Promise<Snapshot>
+  listeners?: string[]
+  control?: number
+}) {
+  const [reports, setReports] = useState<Partial<Record<Protocol, Result>>>({})
+  const [pending, setPending] = useState('')
+  const [snapshot, setSnapshot] = useState<Snapshot>()
+  const [unavailable, fail] = useState(false)
+  async function refresh() {
+    if (!inspect) return
+    fail(false)
+    try {
+      setSnapshot(await inspect())
+    } catch {
+      setSnapshot(undefined)
+      fail(true)
+    }
+  }
+  async function probe(list: Endpoint[]) {
+    if (!check) return
+    setPending('all')
+    try {
+      await refresh()
+      for (const ep of list.filter((ep) => ep.enabled)) {
+        const p = ep.protocol
+        setPending(p)
+        const start = performance.now()
+        const result = await check(p).catch((cause) => ({
+          error: cause.message,
+          status: 'unsupported' as const,
+          elapsedMs: undefined,
+        }))
+        const checkedAt = 'checkedAt' in result && result.checkedAt ? result.checkedAt : Date.now() / 1000
+        const elapsedMs = result.elapsedMs ?? Math.round(performance.now() - start)
+        setReports((old) => ({ ...old, [p]: { ...result, checkedAt, elapsedMs } }))
+      }
+    } finally {
+      setPending('')
+    }
+  }
+  return (
+    <div className="stack relay-endpoints">
+      <div className="row spread">
+        <small>
+          {t('控制台自检')} · {t('心跳与公网可达性分别判断')}
+        </small>
+        {check && (
+          <Button disabled={!!pending} onClick={() => probe(endpoints)}>
+            {pending ? pending.toUpperCase() + '…' : t('自检')}
+          </Button>
+        )}
+      </div>
+      {endpoints.map((ep) => {
+        const p = ep.protocol,
+          previous = saved?.[p],
+          recent = reports[p]
+        const r = previous && (!recent || previous.checkedAt > recent.checkedAt) ? previous : recent
+        const time = r ? new Date(r.checkedAt * 1000).toLocaleString() : ''
+        const outcome =
+          !ep.enabled || !r || r.error || r.status === 'unsupported' || r.status === 'restricted'
+            ? 'unknown'
+            : r.status === 'ok'
+              ? 'ok'
+              : 'failed'
+        const live = (listeners ?? snapshot?.listeners)?.filter((l) => l.startsWith(p + '://'))
+        return (
+          <details key={p} className="endpoint">
+            <summary>
+              <Tag>{p === 'faketcp' ? 'FakeTCP' : p.toUpperCase()}</Tag> <Address>{ep.public}</Address>
+              <small aria-live="polite" data-result={outcome}>
+                {!ep.enabled
+                  ? t('已停用')
+                  : pending === p
+                    ? t('检测中')
+                    : r
+                      ? (r.error || results[r.status] || t('未知')) + ' · ' + time
+                      : t('未知')}
+              </small>
+            </summary>
+            <div className="stack">
+              <div>
+                {t('监听地址')} · <Address>{ep.listen}</Address>
+              </div>
+              <div>
+                {t('实际监听')} ·{' '}
+                {control ? (
+                  listeners ? (
+                    <Address>{live?.join(' · ') || t('未检测到监听')}</Address>
+                  ) : (
+                    t('未知')
+                  )
+                ) : snapshot ? (
+                  <>
+                    <Address>{live?.join(' · ') || t('未检测到监听')}</Address> ·{' '}
+                    {new Date(snapshot.time * 1000).toLocaleString()}
+                  </>
+                ) : (
+                  t('未知')
+                )}
+              </div>
+              <div>
+                {t('公网映射')} · <Address>{ep.public}</Address>
+              </div>
+              {r && (
+                <small>
+                  {t('控制台自检')} · {time} · {r.elapsedMs} ms · {r.error || results[r.status]}{' '}
+                  {r.ip && <Address>{r.ip}</Address>}
+                </small>
+              )}
+              {control && (
+                <small>
+                  {t('配置回连')} · TCP {control} ·{' '}
+                  {r?.control == null ? t('未知') : r.control ? t('通过') : t('未通过')}
+                </small>
+              )}
+              {check && ep.enabled && (
+                <Button disabled={!!pending} onClick={() => probe([ep])}>
+                  {t('重新检查')} · {p.toUpperCase()}
+                </Button>
+              )}
+            </div>
+          </details>
+        )
+      })}
+      {inspect && (
+        <div className="row">
+          <Button disabled={!!pending} onClick={refresh}>
+            {t('刷新实际监听')}
+          </Button>
+          {unavailable && <small>{t('未取得实例快照，请确认客户端已启动并保持连接后重试。')}</small>}
+        </div>
+      )}
+    </div>
+  )
+}

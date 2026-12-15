@@ -1,6 +1,6 @@
 [package]
 name = "minghub"
-version = "0.3.11"
+version = "0.3.12"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -10,13 +10,13 @@ anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 russh = { version = "0.66.1", default-features = false, features = ["ring"] }
-easytier = { path = "../../.upstream/source/easytier", default-features = false, features = ["management", "ring-crypto", "zstd", "smoltcp", "extended-services", "wireguard"] }
+easytier = { path = "../../.upstream/source/easytier", default-features = false, features = ["management", "ring-crypto", "zstd", "smoltcp", "extended-services", "wireguard", "websocket", "quic", "faketcp"] }
 futures-util = "0.3"
 url = "2"
 easytier-core = { path = "../../.upstream/source/easytier-core", default-features = false }
 easytier-proto = { path = "../../.upstream/source/easytier-proto", default-features = false, features = ["json-rpc"] }
 prost = "0.14"
-sea-orm = { version = "2", default-features = false, features = ["macros", "sqlx-sqlite", "runtime-tokio-rustls"] }
+sea-orm = { version = "2", default-features = false, features = ["macros", "with-json", "sqlx-sqlite", "runtime-tokio-rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }

@@ -34,15 +34,23 @@ struct Session {
 
 type Registry = HashMap<String, Weak<Mutex<Remote>>>;
 
+pub type Relays = Arc<Mutex<HashMap<i32, Arc<easytier::instance::factory::NativeCoreInstance>>>>;
 #[derive(Clone, Default)]
-pub struct Clients(
-    Arc<Mutex<Registry>>,
-    Arc<Mutex<Option<crate::license::Plan>>>,
-);
+pub struct Clients {
+    sessions: Arc<Mutex<Registry>>,
+    plan: Arc<Mutex<Option<crate::license::Plan>>>,
+    pub relays: Relays,
+}
 
 impl Clients {
     pub async fn stop_site(&self, id: &str) {
-        let Some(session) = self.0.lock().await.remove(id).and_then(|w| w.upgrade()) else {
+        let Some(session) = self
+            .sessions
+            .lock()
+            .await
+            .remove(id)
+            .and_then(|w| w.upgrade())
+        else {
             return;
         };
         let Ok(inst) = Uuid::parse_str(id) else {
@@ -65,7 +73,7 @@ impl Clients {
     }
     pub async fn retry(&self, id: &str, token: &str) -> Result<()> {
         let session = self
-            .0
+            .sessions
             .lock()
             .await
             .get(id)
@@ -83,11 +91,11 @@ impl Clients {
         Ok(())
     }
     pub async fn set_plan(&self, plan: Option<crate::license::Plan>) {
-        *self.1.lock().await = plan;
+        *self.plan.lock().await = plan;
     }
     pub async fn inspect(&self, id: &str, token: &str) -> Result<Value> {
         let session = self
-            .0
+            .sessions
             .lock()
             .await
             .get(id)
@@ -129,8 +137,12 @@ impl Clients {
                 })
             })
             .collect();
-        let links: Vec<_> = info.peers.iter().flat_map(|peer| &peer.conns)
-            .filter(|conn| !conn.is_closed).take(512).map(|conn| json!({
+        let links: Vec<_> = info.peers.iter().flat_map(|peer| {
+                let primary=peer.default_conn_id.as_ref().map(ToString::to_string);
+                peer.conns.iter().map(move|conn|(conn,primary.as_ref()==Some(&conn.conn_id)))
+            })
+            .filter(|(conn,_)| !conn.is_closed).take(512).map(|(conn,primary)| json!({
+                "primary":primary,
                 "id": conn.conn_id, "peer": conn.peer_id, "protocol": conn.tunnel.as_ref().map(|tunnel| &tunnel.tunnel_type),
                 "latency": conn.stats.as_ref().map(|stats| stats.latency_us),
                 "rx": conn.stats.as_ref().map(|stats| stats.rx_bytes),
@@ -139,7 +151,7 @@ impl Clients {
             })).collect();
         Ok(
             json!({"time":store::now(), "peer":node.peer_id, "running":info.running,
-            "listeners":node.listeners,"udp":stun.udp_nat_type().as_str_name(), "tcp":stun.tcp_nat_type().as_str_name(),
+            "listeners":node.listeners.iter().map(|l|l.url.as_str()).collect::<Vec<_>>(),"udp":stun.udp_nat_type().as_str_name(), "tcp":stun.tcp_nat_type().as_str_name(),
             "routes":routes, "links":links, "revision":remote.applied.get(id),"addresses":remote.addresses.get(id)}),
         )
     }
@@ -162,6 +174,7 @@ impl Remote {
         net: store::network::Model,
         node: store::device::Model,
         tier: u8,
+        relays: &Relays,
     ) -> Result<()> {
         self.tokens.insert(node.id.clone(), net.token.clone());
         let id = Uuid::parse_str(&node.id)?.into();
@@ -198,8 +211,40 @@ impl Remote {
                 .all(db)
                 .await?;
             for site in &sites {
-                if site.node != node.id && ready.iter().any(|d| d.id == site.node) {
-                    addresses.extend([site.public_tcp.clone(), site.public_udp.clone()]);
+                if site.node != node.id
+                    && let Some(source) = ready.iter().find(|d| d.id == site.node)
+                {
+                    addresses.extend(
+                        site.endpoints()?
+                            .into_iter()
+                            .filter(|ep| {
+                                ep.advertised_to(&node.id, &node.version)
+                                    && (store::ming_transports(&source.version).is_none()
+                                        || ep.advertised_to(&source.id, &source.version))
+                            })
+                            .map(|ep| ep.public),
+                    );
+                }
+            }
+        }
+        if net.transports.is_some() {
+            let live = relays
+                .lock()
+                .await
+                .get(&net.id)
+                .map(|r| r.running_listeners())
+                .unwrap_or_default();
+            for ep in net
+                .extra()?
+                .into_iter()
+                .filter(|ep| ep.advertised_to(&node.id, &node.version))
+            {
+                let requested = url::Url::parse(&ep.listen)?;
+                if live.iter().any(|u| {
+                    u.scheme() == requested.scheme()
+                        && u.port_or_known_default() == requested.port_or_known_default()
+                }) {
+                    addresses.push(ep.public);
                 }
             }
         }
@@ -233,14 +278,16 @@ impl Remote {
             if site.dedicated {
                 config.no_tun = Some(true);
             }
-            for url in [&site.tcp, &site.udp] {
-                if !config.listener_urls.contains(url) {
-                    config.listener_urls.push(url.clone())
+            for ep in site.endpoints()?.into_iter().filter(|ep| {
+                ep.enabled
+                    && (store::ming_transports(&node.version).is_none()
+                        || ep.advertised_to(&node.id, &node.version))
+            }) {
+                if !config.listener_urls.contains(&ep.listen) {
+                    config.listener_urls.push(ep.listen);
                 }
-            }
-            for url in [&site.public_tcp, &site.public_udp] {
-                if !config.mapped_listeners.contains(url) {
-                    config.mapped_listeners.push(url.clone())
+                if !config.mapped_listeners.contains(&ep.public) {
+                    config.mapped_listeners.push(ep.public);
                 }
             }
         }
@@ -316,7 +363,7 @@ impl WebServerService for Session {
         let mut ids = Vec::new();
         let tier = self
             .clients
-            .1
+            .plan
             .lock()
             .await
             .as_ref()
@@ -324,11 +371,11 @@ impl WebServerService for Session {
         for (network, device) in pairs {
             ids.push(device.id.clone());
             remote
-                .reconcile(&self.db, network, device, tier)
+                .reconcile(&self.db, network, device, tier, &self.clients.relays)
                 .await
                 .map_err(|_| error::Error::Shutdown)?;
         }
-        let mut clients = self.clients.0.lock().await;
+        let mut clients = self.clients.sessions.lock().await;
         clients.retain(|_, client| client.strong_count() > 0);
         for id in ids {
             clients.insert(id, Arc::downgrade(&self.remote));

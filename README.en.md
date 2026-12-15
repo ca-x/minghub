@@ -10,7 +10,7 @@ Manage EasyTier devices at home, at work and on the road from one server. Approv
 
 ## ming and ming-cli
 
-[Download ming 0.1.0](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.0) · [Client guide (Chinese)](ming/README.md)
+[Download ming 0.1.1](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.1) · [Client guide (Chinese)](ming/README.md)
 
 Use ming to check latency, see which peers connect directly and find devices on your network. On a headless server, use `ming-cli` to start or stop the daemon. It keeps running when you quit the terminal interface.
 
@@ -90,7 +90,7 @@ Suppose `et.example.org` points to your router's public IPv4 address and your se
 | UDP on the same relay | UDP 11010 | `192.168.1.20:11010` | `11010:11010/udp` |
 | Console | Do not forward | Loopback only | `127.0.0.1:8080:8080/tcp` |
 
-**LazyCat:** In the LAN port forwarding tool (局域网端口转发工具), select the physical network interface as the source and MingHub as the target. Enable **TCP 22020, TCP 11010 and UDP 11010**, keeping each port unchanged. Run the generated forwarding app. TCP 22020 carries configuration and heartbeats only. Do not use client policy rules or switch to host networking. If the router owns the public IPv4, forward all three entries to the LazyCat LAN IP there too. Use DNS only on Cloudflare. Relay checks test TCP connections and a UDP handshake separately. Verify from a mobile hotspot even if all five checks pass.
+**LazyCat:** In the LAN port forwarding tool (局域网端口转发工具), select the physical network interface as the source and MingHub as the target. Enable **TCP 22020, TCP 11010 and UDP 11010**, keeping each port unchanged. Run the generated forwarding app. TCP 22020 carries configuration and heartbeats only. Do not use client policy rules or switch to host networking. If the router owns the public IPv4, forward all three entries to the LazyCat LAN IP there too. Use DNS only on Cloudflare. Run **Check** under **Relays** for TCP and UDP separately. Verify from a mobile hotspot even if both checks pass.
 
 Choose **Shared relay** to reuse a single TCP/UDP port pair across networks. Each network keeps its own secret and subnet. If your relay base is `10010`, another shared network still uses `10010`. Configuration traffic uses its own port. Upgrading shares the base listener and preserves existing dedicated ports.
 
@@ -189,9 +189,13 @@ Choose an online device and select **View traffic**. Samples arrive every four s
 |---|---|---|
 | ![](docs/screenshots/diagnostics.png) | ![](docs/screenshots/relay.png) | ![](docs/screenshots/overview.png) |
 
-Open **Relay checks** and select **Run checks** for a built-in relay. Check the resolved IPv4 address, local TCP and UDP listeners, TCP connections to the configuration service and relay, and the EasyTier UDP handshake. The tests run on the server. A router without NAT loopback may fail the tests even if port forwarding works. Verify a device heartbeat and relay connection from another network, such as a mobile hotspot.
+Open **Relays** and choose **Check** next to a relay. Expand each transport to compare listeners, public addresses, handshake results and timing. Retrying UDP retains the TCP result. Results expire when the network revision changes or the server restarts. Test again from a mobile hotspot to confirm the actual client path. Routers without NAT loopback may fail the console check even when external access works.
 
-Administrators can set a domain or IPv4 address in **Relay checks**. It defaults to `MINGHUB_HOST`. Saving updates built-in relays across all workspaces and newly copied configuration URLs without changing ports. Manually update clients using the old URL. Select **Restore installation default** to follow the deployment setting again. External relays and license bindings are unaffected.
+Built-in relays keep TCP and UDP. Under **Configure built-in transports**, administrators can add WS and WSS on separate TCP ports and WG and QUIC on separate UDP ports. Saving restarts that network’s relay. WG is a peer transport distinct from WireGuard client access. FakeTCP requires a dedicated TCP port, Linux with `CAP_NET_RAW` for ming and MingHub, and compatible networking.
+
+Use **Add relay** to enroll an approved gateway or deploy a dedicated Linux host. Each self-hosted transport has its own listener and public mapping. Forward TCP and UDP separately. For example, forward public TCP port 43111 to TCP port 11010 on 192.168.1.10. Publish corresponding ports in Docker. Both ming clients report transport capabilities from 0.1.1. Confirm optional transports manually for other builds. The original peer remains available as a fallback.
+
+Administrators can set a domain or IPv4 address in **Relays**. It defaults to `MINGHUB_HOST`. Saving updates built-in relays across all workspaces and newly copied configuration URLs without changing ports. Manually update clients using the old URL. Select **Restore installation default** to follow the deployment setting again. External relays and license bindings are unaffected.
 
 ![Relay checks](docs/screenshots/check-en.png)
 

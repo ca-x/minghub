@@ -1,7 +1,7 @@
 import { RelaySites,type Site } from "./RelaySites"
 import { t, Preferences, brand } from './locale'
 import { apiUrl } from './endpoint'
-import { About, NetworkOption, RelayCheck, type License } from './Settings'
+import { About, NetworkOption, type License } from './Settings'
 import {
   ActivityIcon, AuditIcon, CheckIcon, CopyIcon, EditIcon, FileClockIcon, InfoIcon, KeyIcon,
   LoginIcon, LogoutIcon, PlusIcon, RadioTowerIcon, RefreshIcon, RouterIcon, SaveIcon,
@@ -30,6 +30,7 @@ type Network = {
   name: string
   subnet: string
   peer: string
+  transports?: import('./RelayEndpoints').Endpoint[] | null
   embedded: boolean
   shared: boolean | null
   no_tun: boolean
@@ -53,6 +54,8 @@ type Device = {
 }
 type User = { name: string; nickname: string | null; role: string; workspace: string }
 export type Overview = {
+  checks?: Record<number,Record<string,import('./RelayEndpoints').Reports>>
+  fakeTcp?:boolean
   sites?: Site[]
   lazycat?: boolean
   maskAddresses: boolean | null
@@ -75,7 +78,8 @@ export type Overview = {
     number,
     {
       count: number
-      connections: { peer: number; rx: number; tx: number; latency: number }[]
+      listeners?: string[]
+      connections: { peer: number; protocol?:string; rx: number; tx: number; latency: number }[]
       latencies?: Record<string, number>
     }
   >
@@ -100,8 +104,8 @@ const relativeTime = (seconds: number, now: number) => {
   if (diff < 86400) return relativeFormat.format(-Math.round(diff / 3600), 'hour')
   return relativeFormat.format(-Math.round(diff / 86400), 'day')
 }
-const pages = [t('网络与设备'), t('中继监控'), t('工作区成员'), t('审计日志'), t('中继自检'), t('关于'), t('个人设置'), t('服务穿透')]
-const navigation = [[0, RouterIcon], [1, RadioTowerIcon], [7, TerminalIcon], [2, UsersIcon], [3, AuditIcon], [4, ActivityIcon], [5, InfoIcon]] as const
+const pages = [t('网络与设备'), t('中继监控'), t('工作区成员'), t('审计日志'), t('关于'), t('个人设置'), t('服务穿透')]
+const navigation = [[0, RouterIcon], [1, RadioTowerIcon], [6, TerminalIcon], [2, UsersIcon], [3, AuditIcon], [4, InfoIcon]] as const
 const online = (data: Overview, node: Device) => data.now - node.seen < 20
 
 function dnsName(data: Overview, net: Network, node: Device) {
@@ -194,6 +198,7 @@ export type Snapshot = {
   links: {
     id: string
     peer: number
+    primary?:boolean
     protocol: string | null
     latency: number | null
     rx: number | null
@@ -601,6 +606,7 @@ function App() {
   const [token, setToken] = useState(sessionStorage.getItem('session') ?? '')
   const [data, setData] = useState<Overview>()
   const [page, setPage] = useState(pages[0])
+  const [relayQuery,filterRelays]=useState('')
   const [selected, select] = useState(0)
   const [query, search] = useState('')
   const [filter, setFilter] = useState('all')
@@ -647,6 +653,7 @@ function App() {
     select(0)
     search('')
     setFilter('all')
+    filterRelays('')
     setPage(pages[0])
     setRole('viewer')
     setInviteError('')
@@ -670,6 +677,7 @@ function App() {
       throw Error(t('当前密码不正确，或新密码与原密码相同'))
     if (path === 'profile' && response.status === 409) throw Error(t('账号已被使用，请换一个'))
     if (path === 'profile' && response.status === 400) throw Error(t('账号限 1 至 48 个英文字母、数字、点、短横线或下划线。'))
+    if (response.status===400 && (path==='sites'||path==='embedded')) throw Error(t('请检查协议、地址、端口冲突和设备能力。'))
     if (response.status === 400 && body && 'action' in body && body.action === 'relay_host')
       throw Error(t('请输入有效的域名或 IPv4 地址，不含协议、端口或路径。'))
     if (response.status === 409 && body && 'action' in body && body.action === 'delete_network')
@@ -858,7 +866,7 @@ function App() {
         <div className="row">
           <Preferences />
           <Button icon={<UserCircleIcon />} title={t('个人设置')} aria-label={`${t('个人设置')} · ${data.user.name}`}
-            type={page === pages[6] ? 'primary' : 'text'} onClick={() => navigate(pages[6])}>
+            type={page === pages[5] ? 'primary' : 'text'} onClick={() => navigate(pages[5])}>
             {data.user.nickname || data.user.name}
           </Button>
           <Tag color="app-green">{roles[data.user.role]}</Tag>
@@ -877,7 +885,7 @@ function App() {
         <div className="nav-glass" aria-hidden="true">
           <span /><span /><span /><span />
         </div>
-        {navigation.map(([index, Icon]) => index === 7 && !editable ? null : (
+        {navigation.map(([index, Icon]) => index === 6 && !editable ? null : (
           <Button
             key={pages[index]}
             icon={<Icon color="currentColor" />}
@@ -1393,7 +1401,7 @@ function App() {
           )}
         </section>
       )}
-      {page === pages[7] && editable && <ServiceTunnels data={data} copy={copy}
+      {page === pages[6] && editable && <ServiceTunnels data={data} copy={copy}
         open={row => run(async () => {
           await request(`ssh/${row.id}/request`, { revision: row.revision })
           setData(await request('overview'))
@@ -1410,7 +1418,7 @@ function App() {
         setData(await request('overview'))
         notify(t('已保存，在线设备将在下次心跳同步'))
       }} />}
-      {page === pages[7] && editable && data.terminal && <Sessions data={data} token={token} manage={async (id, action) => {
+      {page === pages[6] && editable && data.terminal && <Sessions data={data} token={token} manage={async (id, action) => {
         const result = await request(`ssh/session/${id}`, { action })
         setData(await request('overview'))
         return result
@@ -1421,81 +1429,130 @@ function App() {
           <p>
             {t('配置服务 TCP')} {data.port} {t('· 中继连接数不是转发流量。')}
           </p>
+          <details open={!data.host}>
+            <summary>{t('中继域名或 IPv4 地址')}</summary>
+            {data.user.role === 'admin' ? (
+              <AddressEditor key={data.host} host={data.host}>
+                <form
+                  className="relay-address"
+                  onSubmit={(event) => saveRelayHost(String(form(event).host).trim())}
+                >
+                  <label htmlFor="relay-host">{t('中继域名或 IPv4 地址')}</label>
+                  <Input
+                    id="relay-host"
+                    name="host"
+                    required
+                    maxLength={253}
+                    defaultValue={data.host ?? ''}
+                    placeholder="relay.example.org"
+                    aria-describedby="relay-help"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                  />
+                  <small id="relay-help">
+                    {t(
+                      '只填域名或 IPv4，不含协议、端口或路径。所有工作区的内置中继和客户端配置地址共用此设置。',
+                    )}
+                  </small>
+                  <div className="row">
+                    <Button type="primary" htmlType="submit" icon={<SaveIcon />} loading={busy}>
+                      {t('保存地址')}
+                    </Button>
+                    {data.defaultHost && data.defaultHost !== data.host && (
+                      <Button
+                        htmlType="button"
+                        disabled={busy}
+                        icon={<RefreshIcon />}
+                        onClick={() => saveRelayHost(data.defaultHost!)}
+                      >
+                        {t('恢复安装默认值')}
+                      </Button>
+                    )}
+                    {data.defaultHost && (
+                      <small>
+                        {t('安装默认值：')}
+                        <Address>{data.defaultHost}</Address>
+                      </small>
+                    )}
+                  </div>
+                </form>
+              </AddressEditor>
+            ) : data.host ? (
+              <p>
+                {t('中继域名或 IPv4 地址')} · <Address>{data.host}</Address>
+              </p>
+            ) : (
+              <p>{t('请让管理员设置中继地址。')}</p>
+            )}
+          </details>
+          <details>
+            <summary>{t('外网验证')}</summary>
+            <p>{t('检查从服务器发起。回连成功不代表公网可达；路由器不支持 NAT 回环时，回连也可能失败。')}</p>
+            <p>
+              {t(
+                '用手机热点连接电脑，在官方客户端填入配置地址。确认收到心跳后，在连接诊断中核对中继地址与传输协议。',
+              )}
+            </p>
+          </details>
+          {!data.networks.length && <Button onClick={() => navigate(pages[0])}>{t('新建网络')}</Button>}
+          <Input
+            value={relayQuery}
+            onChange={(e) => filterRelays(e.target.value)}
+            aria-label={t('筛选网络或中继设备')}
+            placeholder={t('筛选网络或中继设备')}
+          />
           {data.networks.map((item) => (
-            <article key={item.id}>
-              <strong>
-                {item.name} · <Address>{item.peer}</Address>
-              </strong>
+            <article
+              key={item.id}
+              hidden={
+                ![
+                  item.name,
+                  item.peer,
+                  ...data.devices
+                    .filter((d) => d.network === item.id && data.sites?.some((s) => s.node === d.id))
+                    .map((d) => d.hostname),
+                ].some((s) => s.toLowerCase().includes(relayQuery.trim().toLowerCase()))
+              }
+            >
+              <h3>{item.name}</h3>
               {item.embedded ? (
                 <div>
-                  {t('已绑定 TCP / UDP')} {new URL(item.peer).port} · {t('活动连接')} {data.peers[item.id]?.connections.length ?? '—'} · {data.peers[item.id]?.count ?? '—'}{' '}
-                  {t('个对端。请在防火墙、Docker 和路由器上保持端口一致。')}
+                  {t('活动连接')} {data.peers[item.id]?.connections.length ?? '—'} ·{' '}
+                  {data.peers[item.id]?.count ?? '—'} {t('个对端。请按协议核对防火墙和端口映射。')}
                   {data.peers[item.id]?.connections.map((conn, index) => (
                     <div key={index}>
-                      Peer {conn.peer} {t('· 接收')} {(conn.rx / 1024).toFixed(1)} {t('KiB · 发送')}{' '}
-                      {(conn.tx / 1024).toFixed(1)} {t('KiB · 延迟')} {(conn.latency / 1000).toFixed(1)}{' '}
-                      ms
+                      Peer {conn.peer} · {conn.protocol?.toUpperCase() || t('未知协议')} {t('· 接收')}{' '}
+                      {(conn.rx / 1024).toFixed(1)} {t('KiB · 发送')} {(conn.tx / 1024).toFixed(1)}{' '}
+                      {t('KiB · 延迟')} {(conn.latency / 1000).toFixed(1)} ms
                     </div>
                   ))}
                 </div>
               ) : (
-                <div>{t('外部节点 · 无本地运行数据')}</div>
+                <div>
+                  {t('外部节点 · 无本地运行数据')} · <Address>{item.peer}</Address>
+                </div>
               )}
-              <RelaySites data={data} net={item} request={request} busy={busy} copy={copy} run={run} refresh={async()=>setData(await request('overview'))}/>
+              <RelaySites
+                data={data}
+                net={item}
+                request={request}
+                busy={busy}
+                copy={copy}
+                run={run}
+                refresh={async () => setData(await request('overview'))}
+              />
             </article>
           ))}
         </Card>
       )}
       {page === pages[4] && (
-        <Card>
-          <h2>{t('中继自检')}</h2>
-          {data.user.role === 'admin' ? (
-            <AddressEditor key={data.host} host={data.host}>
-            <form className="relay-address" onSubmit={event => saveRelayHost(String(form(event).host).trim())}>
-              <label htmlFor="relay-host">{t('中继域名或 IPv4 地址')}</label>
-              <Input id="relay-host" name="host" required maxLength={253} defaultValue={data.host ?? ''}
-                placeholder="relay.example.org" aria-describedby="relay-help" autoCapitalize="none" spellCheck={false} />
-              <small id="relay-help">{t('只填域名或 IPv4，不含协议、端口或路径。所有工作区的内置中继和客户端配置地址共用此设置。')}</small>
-              <div className="row">
-                <Button type="primary" htmlType="submit" icon={<SaveIcon />} loading={busy}>{t('保存地址')}</Button>
-                {data.defaultHost && data.defaultHost !== data.host && (
-                  <Button htmlType="button" disabled={busy} icon={<RefreshIcon />} onClick={() => saveRelayHost(data.defaultHost!)}>
-                    {t('恢复安装默认值')}
-                  </Button>
-                )}
-                {data.defaultHost && <small>{t('安装默认值：')}<Address>{data.defaultHost}</Address></small>}
-              </div>
-            </form>
-            </AddressEditor>
-          ) : data.host ? <p>{t('中继域名或 IPv4 地址')} · <Address>{data.host}</Address></p> : <p>{t('请让管理员设置中继地址。')}</p>}
-          {!data.host ? null : !data.networks.some(item => item.embedded) ? (
-            <div className="row">
-              <p>{t('当前工作区还没有内置中继。创建网络后即可检查监听端口和连接。')}</p>
-              {editable && <Button icon={<PlusIcon />} onClick={() => {
-                setCreate(true)
-                setMode('shared')
-                navigate(pages[0])
-              }}>{t('新建网络')}</Button>}
-            </div>
-          ) : !editable ? <p>{t('请让管理员或运维成员运行检查。')}</p> : <>
-            <p>{t('检查从服务器发起。回连成功不代表公网可达；路由器不支持 NAT 回环时，回连也可能失败。')}</p>
-            {data.networks.filter(item => item.embedded).map(item => (
-              <RelayCheck key={`${item.id}:${data.host}`} name={item.name} peer={item.peer} host={data.host!}
-                lazycat={data.lazycat === true} control={data.port} check={() => request(`check/${item.id}`, {})} />
-            ))}
-            <h3>{t('外网验证')}</h3>
-            <p>{t('用手机热点连接电脑，在官方客户端填入配置地址。确认收到心跳后，在连接诊断中核对中继地址与传输协议。')}</p>
-          </>}
-        </Card>
-      )}
-      {page === pages[5] && (
         <About version={data.version} license={data.license} install={async document => {
           await request('change', { action: 'license', document })
           setData(await request('overview'))
           notify(t('授权已更新'))
         }} />
       )}
-      {page === pages[6] && (
+      {page === pages[5] && (
         <Card>
           <form onSubmit={event => {
             const input = form(event)

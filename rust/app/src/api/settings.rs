@@ -128,7 +128,18 @@ pub(super) async fn set_relay_host(
         let peer = format!("tcp://{host}:{}", port(&net.peer).map_err(internal)?);
         if net.peer != peer {
             let revision = net.revision;
+            let mut extra = net.extra().map_err(internal)?;
+            for ep in &mut extra {
+                let port = url::Url::parse(&ep.public)
+                    .map_err(internal)?
+                    .port_or_known_default()
+                    .ok_or(StatusCode::BAD_REQUEST)?;
+                ep.public = format!("{}://{host}:{port}", ep.protocol);
+            }
             let mut row = net.into_active_model();
+            if !extra.is_empty() {
+                row.transports = Set(Some(json!(extra)));
+            }
             row.peer = Set(peer);
             row.revision = Set(revision + 1);
             row.update(tx).await.map_err(internal)?;
@@ -242,9 +253,12 @@ fn public_v4(ip: Ipv4Addr) -> bool {
     )
 }
 
-pub(super) async fn external_check(net: network::Model) -> Reply {
+pub(super) async fn external_check(net: &network::Model) -> Reply {
     let url = url::Url::parse(&net.peer).map_err(internal)?;
-    if !matches!(url.scheme(), "tcp" | "udp") {
+    if !matches!(
+        url.scheme(),
+        "tcp" | "udp" | "ws" | "wss" | "wg" | "quic" | "faketcp"
+    ) {
         return Ok(Json(json!({"status":"unsupported"})));
     }
     let port = port(&net.peer).map_err(internal)?;
@@ -262,10 +276,24 @@ pub(super) async fn external_check(net: network::Model) -> Reply {
     let target = format!("{}://{addr}", url.scheme())
         .parse()
         .map_err(internal)?;
-    let status = relay::check_peer(&net, target).await.map_err(internal)?;
+    let status = relay::check_peer(net, target).await.map_err(internal)?;
     Ok(Json(
         json!({"status":status,"elapsedMs":start.elapsed().as_millis()}),
     ))
+}
+
+pub(super) async fn check_protocol(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path((id, scheme)): Path<(i32, String)>,
+) -> Reply {
+    if !matches!(
+        scheme.as_str(),
+        "tcp" | "udp" | "wg" | "ws" | "wss" | "quic" | "faketcp"
+    ) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    check_inner(hub, headers, id, Some(scheme)).await
 }
 
 pub(super) async fn check(
@@ -273,6 +301,10 @@ pub(super) async fn check(
     headers: HeaderMap,
     Path(id): Path<i32>,
 ) -> Reply {
+    check_inner(hub, headers, id, None).await
+}
+
+async fn check_inner(hub: Shared, headers: HeaderMap, id: i32, scheme: Option<String>) -> Reply {
     static SLOTS: Semaphore = Semaphore::const_new(2);
     let user = hub.user(&headers).await?;
     if user.role == "viewer" {
@@ -288,27 +320,46 @@ pub(super) async fn check(
         .map_err(internal)?
         .ok_or(StatusCode::NOT_FOUND)?;
     if !net.embedded {
+        if scheme.is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
         if !matches!(user.role.as_str(), "admin" | "owner") {
             return Err(StatusCode::FORBIDDEN);
         }
-        return external_check(net).await;
+        return external_check(&net).await;
     }
     let host = hub
         .relay_host(&hub.db)
         .await?
         .ok_or(StatusCode::BAD_REQUEST)?;
-    let port = port(&net.peer).map_err(internal)?;
-    let relays = hub.relays.lock().await;
-    let listeners = relays
+    let mut port = port(&net.peer).map_err(internal)?;
+    let mut listen_port = port;
+    if let Some(p) = scheme.as_deref().filter(|p| !matches!(*p, "tcp" | "udp")) {
+        let ep = net
+            .extra()
+            .map_err(internal)?
+            .into_iter()
+            .find(|e| e.enabled && e.protocol == p)
+            .ok_or(StatusCode::BAD_REQUEST)?;
+        port = super::port(&ep.public).map_err(internal)?;
+        listen_port = super::port(&ep.listen).map_err(internal)?;
+    }
+    let mut listeners = hub
+        .relays
+        .lock()
+        .await
         .get(&id)
-        .map(|relay| relay.running_listeners())
+        .map(|r| r.running_listeners())
         .unwrap_or_default();
-    drop(relays);
+    if net.shared == Some(true) {
+        listeners.extend(hub.ingress.lock().await.running_listeners());
+    }
     let bound = |scheme| {
         listeners
             .iter()
-            .any(|url| url.scheme() == scheme && url.port() == Some(port))
+            .any(|url| url.scheme() == scheme && url.port_or_known_default() == Some(listen_port))
     };
+    let start = std::time::Instant::now();
     let ip = timeout(DEADLINE, tokio::net::lookup_host((host.as_str(), port)))
         .await
         .ok()
@@ -324,6 +375,25 @@ pub(super) async fn check(
             })
         });
     let mut result = json!({"ip":ip,"tcpBound":bound("tcp"),"udpBound":bound("udp"),"port":port});
+    if let Some(protocol) = scheme {
+        result["bound"] = json!(bound(&protocol));
+        result["status"] = json!("dns");
+        if let Some(ip) = ip {
+            let target = format!("{protocol}://{ip}:{port}")
+                .parse()
+                .map_err(internal)?;
+            let (status, control) =
+                tokio::join!(relay::check_peer(&net, target), tcp(ip, hub.config_port));
+            result["status"] = json!(status.map_err(internal)?);
+            result["control"] = json!(control);
+        }
+        result["elapsedMs"] = json!(start.elapsed().as_millis());
+        return Ok(hub
+            .checks
+            .lock()
+            .await
+            .record(&net, "builtin", &protocol, result));
+    }
     if let Some(ip) = ip {
         let dialer =
             runtime_udp_tunnel_dialer(format!("udp://{ip}:{port}").parse().map_err(internal)?);

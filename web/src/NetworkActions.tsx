@@ -3,7 +3,7 @@ import { Button, Modal, Tag } from 'animal-island-ui'
 import { ActivityIcon, TrashIcon } from 'naive-icons'
 import { t } from './locale'
 
-const results = {
+export const results = {
   ok: t('EasyTier 握手成功'),
   dns: t('域名解析失败'),
   restricted: t('未找到可检查的公网 IPv4 地址'),
@@ -11,7 +11,7 @@ const results = {
   unreachable: t('无法连接节点，请检查地址和端口'),
   timeout: t('节点连接超时'),
   handshake: t('EasyTier 握手失败，请核对节点和网络凭据'),
-  unsupported: t('暂只支持 TCP 和 UDP 公网节点检查'),
+  unsupported: t('未知 · 控制台不支持此协议的握手'),
 }
 
 type Check = { status: keyof typeof results; elapsedMs?: number }

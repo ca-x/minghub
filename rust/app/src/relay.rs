@@ -36,9 +36,19 @@ pub struct Ingress {
     routes: Routes,
     listeners: JoinSet<()>,
     port: Option<u16>,
+    sockets: HashMap<&'static str, tokio::task::AbortHandle>,
 }
 
 impl Ingress {
+    pub fn running_listeners(&self) -> Vec<url::Url> {
+        let Some(port) = self.port else { return vec![] };
+        self.sockets
+            .iter()
+            .filter(|(_, task)| !task.is_finished())
+            .filter_map(|(scheme, _)| format!("{scheme}://0.0.0.0:{port}").parse().ok())
+            .collect()
+    }
+
     pub async fn attach(
         &mut self,
         net: &network::Model,
@@ -53,8 +63,14 @@ impl Ingress {
             let mut udp = runtime_udp_tunnel_listener(format!("udp://{addr}").parse()?, addr);
             tcp.listen().await?;
             udp.listen().await?;
-            self.listeners.spawn(accept(tcp, self.routes.clone()));
-            self.listeners.spawn(accept(udp, self.routes.clone()));
+            self.sockets.insert(
+                "tcp",
+                self.listeners.spawn(accept(tcp, self.routes.clone())),
+            );
+            self.sockets.insert(
+                "udp",
+                self.listeners.spawn(accept(udp, self.routes.clone())),
+            );
             self.port = Some(port);
         }
         let digest =
@@ -76,6 +92,7 @@ impl Ingress {
         routes.remove(mesh);
         if routes.is_empty() {
             self.listeners.shutdown().await;
+            self.sockets.clear();
             self.port = None;
         }
     }
@@ -129,6 +146,18 @@ async fn dispatch(tunnel: Box<dyn Tunnel>, routes: Routes) -> Result<()> {
     Ok(())
 }
 
+pub fn fake_tcp_available() -> bool {
+    cfg!(target_os = "linux")
+        && std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find_map(|l| l.strip_prefix("CapEff:"))
+                    .and_then(|v| u64::from_str_radix(v.trim(), 16).ok())
+            })
+            .is_some_and(|v| v & (1 << 13) != 0)
+}
+
 pub async fn start(network: &network::Model, port: u16) -> Result<Arc<NativeCoreInstance>> {
     let config = TomlConfigLoader::default();
     config.set_inst_name(network.mesh.clone());
@@ -139,14 +168,22 @@ pub async fn start(network: &network::Model, port: u16) -> Result<Arc<NativeCore
     ));
     config.set_dhcp(false);
     config.set_ipv4(Some(format!("{}.1/24", network.subnet).parse()?));
-    config.set_listeners(if network.shared == Some(true) {
+    let mut requested = if network.shared == Some(true) {
         vec![]
     } else {
         vec![
             format!("tcp://0.0.0.0:{port}").parse()?,
             format!("udp://0.0.0.0:{port}").parse()?,
         ]
-    });
+    };
+    for ep in network.extra()?.into_iter().filter(|e| e.enabled) {
+        ensure!(
+            ep.protocol != "faketcp" || fake_tcp_available(),
+            "FakeTCP requires Linux CAP_NET_RAW"
+        );
+        requested.push(ep.listen.parse::<url::Url>()?);
+    }
+    config.set_listeners(requested.clone());
     let mut flags = config.get_flags();
     flags.no_tun = true;
     flags.private_mode = true;
@@ -157,15 +194,14 @@ pub async fn start(network: &network::Model, port: u16) -> Result<Arc<NativeCore
     let instance = create_native_instance(config)?;
     instance.start().await?;
     let listeners = instance.running_listeners();
-    if network.shared != Some(true)
-        && !["tcp", "udp"].iter().all(|scheme| {
-            listeners
-                .iter()
-                .any(|url| url.scheme() == *scheme && url.port() == Some(port))
+    if !requested.iter().all(|endpoint| {
+        listeners.iter().any(|url| {
+            url.scheme() == endpoint.scheme()
+                && url.port_or_known_default() == endpoint.port_or_known_default()
         })
-    {
+    }) {
         instance.stop().await;
-        anyhow::bail!("relay failed to bind TCP and UDP on {port}");
+        anyhow::bail!("relay failed to bind requested listeners");
     }
     Ok(instance)
 }
@@ -175,6 +211,52 @@ pub async fn check_peer(net: &network::Model, target: url::Url) -> Result<&'stat
     use easytier::proto::rpc::standalone::{runtime_rpc_dialer, runtime_udp_tunnel_dialer};
     use easytier_core::connectivity::protocol::raw::TunnelDialer;
 
+    let config = TomlConfigLoader::default();
+    config.set_hostname(Some("minghub-check".into()));
+    config.set_network_identity(NetworkIdentity::new(net.mesh.clone(), net.secret.clone()));
+    config.set_dhcp(false);
+    config.set_listeners(vec![]);
+    let mut flags = config.get_flags();
+    flags.no_tun = true;
+    flags.disable_p2p = true;
+    flags.bind_device = false;
+    flags.private_mode = true;
+    flags.relay_network_whitelist.clear();
+    config.set_flags(flags);
+    if !matches!(target.scheme(), "tcp" | "udp") {
+        use easytier_core::connectivity::manual::ManualConnectorStatus;
+        if !matches!(target.scheme(), "wg" | "ws" | "wss" | "quic")
+            && !(target.scheme() == "faketcp" && fake_tcp_available())
+        {
+            return Ok("unsupported");
+        }
+        let client = create_native_instance(config)?;
+        client.start().await?;
+        let status = if client.add_connector(target.clone()).is_err() {
+            "unsupported"
+        } else {
+            let connected = || {
+                client
+                    .list_connectors()
+                    .iter()
+                    .any(|c| c.url == target && c.status == ManualConnectorStatus::Connected)
+            };
+            let probe = async {
+                while !connected() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                connected()
+            };
+            match timeout(Duration::from_secs(8), probe).await {
+                Ok(true) => "ok",
+                Ok(false) => "handshake",
+                Err(_) => "timeout",
+            }
+        };
+        client.stop().await;
+        return Ok(status);
+    }
     let connect = async {
         if target.scheme() == "tcp" {
             runtime_rpc_dialer(target).connect().await
@@ -198,18 +280,6 @@ pub async fn check_peer(net: &network::Model, target: url::Url) -> Result<&'stat
         }
         Err(_) => return Ok("timeout"),
     };
-    let config = TomlConfigLoader::default();
-    config.set_hostname(Some("minghub-check".into()));
-    config.set_network_identity(NetworkIdentity::new(net.mesh.clone(), net.secret.clone()));
-    config.set_dhcp(false);
-    config.set_listeners(vec![]);
-    let mut flags = config.get_flags();
-    flags.no_tun = true;
-    flags.disable_p2p = true;
-    flags.bind_device = false;
-    flags.private_mode = true;
-    flags.relay_network_whitelist.clear();
-    config.set_flags(flags);
     let client = create_native_instance(config)?;
     client.start().await?;
     let result = timeout(
@@ -226,4 +296,57 @@ pub async fn check_peer(net: &network::Model, target: url::Url) -> Result<&'stat
     };
     client.stop().await;
     Ok(if connected { "ok" } else { "handshake" })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn optional_relay_transports() -> Result<()> {
+    let net = network::Model {
+        id: 1,
+        workspace: "test".into(),
+        name: "relay".into(),
+        mesh: uuid::Uuid::new_v4().to_string(),
+        secret: uuid::Uuid::new_v4().to_string(),
+        token: String::new(),
+        subnet: "10.0.0".into(),
+        peer: String::new(),
+        embedded: false,
+        transports: None,
+        shared: None,
+        no_tun: true,
+        disable_p2p: true,
+        revision: 1,
+    };
+    let config = TomlConfigLoader::default();
+    config.set_network_identity(NetworkIdentity::new(net.mesh.clone(), net.secret.clone()));
+    config.set_dhcp(false);
+    let mut flags = config.get_flags();
+    flags.no_tun = true;
+    flags.bind_device = false;
+    flags.private_mode = true;
+    flags.disable_p2p = true;
+    config.set_flags(flags);
+    let protocols = ["wg", "ws", "wss", "quic"];
+    config.set_listeners(
+        protocols
+            .iter()
+            .map(|p| format!("{p}://127.0.0.1:0").parse().unwrap())
+            .collect(),
+    );
+    let server = create_native_instance(config)?;
+    server.start().await?;
+    let listeners = server.running_listeners();
+    let results = futures_util::future::join_all(
+        listeners
+            .iter()
+            .filter(|u| protocols.contains(&u.scheme()))
+            .map(|u| check_peer(&net, u.clone())),
+    )
+    .await;
+    server.stop().await;
+    assert_eq!(results.len(), protocols.len(), "{listeners:?}");
+    assert!(
+        results.iter().all(|r| matches!(r, Ok("ok"))),
+        "{listeners:?} {results:?}"
+    );
+    Ok(())
 }

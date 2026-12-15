@@ -1,11 +1,10 @@
 import { useId, useRef, useState } from 'react'
 import { Button, Card, Switch } from 'animal-island-ui'
 import {
-  ActivityIcon, AlertCircleIcon, ArrowUpCircleIcon, CheckCircleIcon, CrownIcon,
+  ArrowUpCircleIcon, CrownIcon,
   FileLockIcon, InfoIcon, LeafIcon, ShieldCheckIcon, UploadIcon,
 } from 'naive-icons'
 import { brand, t } from './locale'
-import { Address } from './Address'
 import logo from '../../logo.png'
 
 export function NetworkOption({ label, help, value, toggle }: {
@@ -100,50 +99,4 @@ export function About({ version, license, install }: {
       </> : <p>{t('请联系实例管理员查看设备额度或更换授权。')}</p>}
     </Card>
   </section>
-}
-
-type Result = { ip: string | null; port: number; tcpBound: boolean; udpBound: boolean; control?: boolean; tcp?: boolean; udp?: boolean }
-
-export function RelayCheck({ name, peer, host, control, lazycat, check }: {
-  name: string; peer: string; host: string; control: number; lazycat: boolean; check: () => Promise<Result>
-}) {
-  const [result, show] = useState<Result>()
-  const [error, report] = useState('')
-  const [busy, setBusy] = useState(false)
-  const address = new URL(peer)
-  const rows: [string, string, boolean | undefined][] = result ? [
-    [t('本机监听'), `TCP ${result.port}`, result.tcpBound],
-    [t('本机监听'), `UDP ${result.port}`, result.udpBound],
-    [t('配置回连'), `TCP ${control}`, result.control],
-    [t('中继回连'), `TCP ${result.port}`, result.tcp],
-    [t('中继握手'), `UDP ${result.port}`, result.udp],
-  ] : []
-  return <article>
-    <div className="row spread">
-      <div><h3>{name}</h3><small><Address>{`${host}:${address.port}`}</Address></small></div>
-      <Button type="primary" icon={<ActivityIcon />} loading={busy} disabled={busy} onClick={async () => {
-        setBusy(true); report(''); show(undefined)
-        try { show(await check()) }
-        catch (cause) { report(cause instanceof Error ? cause.message : t('操作失败')) }
-        finally { setBusy(false) }
-      }}>{result ? t('重新检查') : t('开始检查')}</Button>
-    </div>
-    {address.hostname !== host.toLowerCase() && <p>{t('中继地址与当前主机不一致，请核对网络配置。')} <Address>{peer}</Address></p>}
-    {lazycat && <details>
-      <summary>{t('懒猫微服如何转发端口？')}</summary>
-      <p>{t('打开「局域网端口转发工具」，入口选微服物理网卡，目标选鸣枢，启用以下三项：')}</p>
-      <strong>TCP {control} · TCP {address.port} · UDP {address.port}</strong>
-      <p>{t('配置端口只传配置和心跳。中继端口请同时开启 TCP 和 UDP，保持端口号不变。保存并运行转发应用。公网 IP 在路由器上时，路由器也要把这三项转到微服的局域网 IP。')}</p>
-    </details>}
-    <div aria-live="polite" aria-busy={busy}>
-      {error || (result && <>
-        <p>{result.ip ? <>IPv4 · <Address>{result.ip}</Address></> : t('域名未解析到 IPv4，请检查 A 记录和服务器 DNS。')}</p>
-        {rows.map(([label, port, passed]) => <div key={label + port} className="probe">
-          <span>{label}</span><strong>{port}</strong>
-          <span>{passed === undefined ? t('未检测') : passed ? <><CheckCircleIcon color="currentColor" /> {t('通过')}</> : <><AlertCircleIcon color="currentColor" /> {t('未通过')}</>}</span>
-        </div>)}
-        {rows.some(row => row[2] === false) && <p>{t('检查容器和路由器的同端口映射，以及防火墙入站规则。')}</p>}
-      </>)}
-    </div>
-  </article>
 }

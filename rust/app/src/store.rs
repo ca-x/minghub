@@ -89,6 +89,7 @@ pub mod site {
         pub udp: String,
         pub public_tcp: String,
         pub public_udp: String,
+        pub endpoints: Option<Json>,
         pub enabled: bool,
         pub dedicated: bool,
         #[serde(skip)]
@@ -98,6 +99,71 @@ pub mod site {
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct Endpoint {
+    pub protocol: String,
+    pub listen: String,
+    pub public: String,
+    pub enabled: bool,
+    // Opt-in per client for upstream builds without a capability suffix.
+    #[serde(default)]
+    pub clients: Vec<String>,
+}
+
+impl Endpoint {
+    pub fn advertised_to(&self, id: &str, version: &str) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        if matches!(self.protocol.as_str(), "tcp" | "udp") {
+            return true;
+        }
+        match ming_transports(version) {
+            Some(protocols) => protocols.split(',').any(|p| p == self.protocol),
+            None => self.clients.iter().any(|c| c == id),
+        }
+    }
+}
+
+pub fn ming_transports(version: &str) -> Option<&str> {
+    let (_, suffix) = version.split_once(" ming/")?;
+    let (_, protocols) = suffix.split_once('+')?;
+    Some(protocols)
+}
+
+impl network::Model {
+    pub fn extra(&self) -> Result<Vec<Endpoint>> {
+        self.transports
+            .as_ref()
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map(|v| v.unwrap_or_default())
+            .map_err(Into::into)
+    }
+}
+
+impl site::Model {
+    pub fn endpoints(&self) -> Result<Vec<Endpoint>> {
+        if let Some(value) = &self.endpoints {
+            return Ok(serde_json::from_value(value.clone())?);
+        }
+        Ok([
+            ("tcp", &self.tcp, &self.public_tcp),
+            ("udp", &self.udp, &self.public_udp),
+        ]
+        .into_iter()
+        .filter(|(_, l, _)| !l.is_empty())
+        .map(|(p, l, u)| Endpoint {
+            protocol: p.into(),
+            listen: l.clone(),
+            public: u.clone(),
+            enabled: true,
+            clients: vec![],
+        })
+        .collect())
+    }
 }
 
 pub fn site_digest(token: &str) -> String {
@@ -168,6 +234,7 @@ pub mod network {
         pub subnet: String,
         pub peer: String,
         pub embedded: bool,
+        pub transports: Option<Json>,
         pub shared: Option<bool>,
         pub no_tun: bool,
         pub disable_p2p: bool,
@@ -416,6 +483,28 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         schema.create_table_from_entity(membership::Entity),
     ] {
         tx.execute(table.if_not_exists()).await?;
+    }
+    if tx
+        .query_one_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            "SELECT name FROM pragma_table_info('networks') WHERE name='transports'",
+        ))
+        .await?
+        .is_none()
+    {
+        tx.execute_unprepared("ALTER TABLE networks ADD COLUMN transports TEXT")
+            .await?;
+    }
+    if tx
+        .query_one_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            "SELECT name FROM pragma_table_info('relay_sites') WHERE name='endpoints'",
+        ))
+        .await?
+        .is_none()
+    {
+        tx.execute_unprepared("ALTER TABLE relay_sites ADD COLUMN endpoints TEXT")
+            .await?;
     }
     if tx
         .query_one_raw(sea_orm::Statement::from_string(

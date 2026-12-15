@@ -39,7 +39,7 @@ pub struct Hub {
     pub host: Option<String>,
     pub config_port: u16,
     pub base: u16,
-    relays: Mutex<HashMap<i32, Arc<NativeCoreInstance>>>,
+    relays: crate::control::Relays,
     ingress: Mutex<relay::Ingress>,
     gateways: Mutex<wireguard::Gateways>,
     sessions: Mutex<HashMap<String, Session>>,
@@ -49,6 +49,7 @@ pub struct Hub {
     pro: pro::Grants,
     invites: Mutex<HashMap<Uuid, ming::Invite>>,
     reports: Mutex<ming::Reports>,
+    checks: Mutex<sites::Checks>,
     parcels: Mutex<HashMap<Uuid, pro::sharing::Parcel>>,
     lazycat: bool,
 }
@@ -70,8 +71,10 @@ fn internal(error: impl std::fmt::Display) -> StatusCode {
 fn port(peer: &str) -> Result<u16> {
     let url = url::Url::parse(peer)?;
     ensure!(
-        matches!(url.scheme(), "tcp" | "udp" | "ws" | "wss" | "quic" | "wg")
-            && url.host().is_some()
+        matches!(
+            url.scheme(),
+            "tcp" | "udp" | "ws" | "wss" | "quic" | "wg" | "faketcp"
+        ) && url.host().is_some()
             && url.username().is_empty()
             && url.password().is_none(),
         "invalid peer"
@@ -140,23 +143,35 @@ impl Hub {
                 row.shared = Set(Some(bound == base));
                 net = row.update(&db).await?;
             }
-            let instance = relay::start(&net, bound).await?;
+            let instance = match relay::start(&net, bound).await {
+                Err(error) if net.transports.is_some() => {
+                    eprintln!(
+                        "Optional relay listeners unavailable on network {}: {error}",
+                        net.id
+                    );
+                    let mut base = net.clone();
+                    base.transports = None;
+                    relay::start(&base, bound).await?
+                }
+                result => result?,
+            };
             if net.shared == Some(true) {
                 ingress.attach(&net, bound, &instance).await?;
             }
             relays.insert(net.id, instance);
         }
         let clients = crate::control::Clients::default();
+        *clients.relays.lock().await = relays;
         clients
             .set_plan(Some(license::plan(&db, host.as_deref()).await?))
             .await;
         Ok(Arc::new(Self {
+            relays: clients.relays.clone(),
             clients,
             db,
             host,
             config_port,
             base,
-            relays: Mutex::new(relays),
             ingress: Mutex::new(ingress),
             gateways: Mutex::default(),
             sessions: Mutex::default(),
@@ -166,6 +181,7 @@ impl Hub {
             pro: pro::Grants::new()?,
             invites: Mutex::default(),
             reports: Mutex::default(),
+            checks: Mutex::default(),
             parcels: Mutex::default(),
             lazycat: [
                 "LAZYCAT_APP_ID",
@@ -316,6 +332,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .all(&hub.db)
         .await
         .map_err(internal)?;
+    let checks = hub.checks.lock().await.snapshot(&networks);
     let devices = device::Entity::find()
         .filter(device::Column::Network.is_in(networks.iter().map(|net| net.id)))
         .order_by_desc(device::Column::Seen)
@@ -366,14 +383,19 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
             .await
             .map_err(internal)?
     };
+    let shared_listeners = hub.ingress.lock().await.running_listeners();
     let relays = hub.relays.lock().await.clone();
     for net in &networks {
         if let Some(instance) = relays.get(&net.id) {
+            let mut listeners = instance.running_listeners();
+            if net.shared == Some(true) {
+                listeners.extend(shared_listeners.iter().cloned());
+            }
             let snapshots = instance.peer_manager().list_peer_snapshots().await;
             let connections: Vec<_> = snapshots.iter().flat_map(|peer| &peer.conns)
                 .filter(|conn| !conn.is_closed)
                 .filter_map(|conn| conn.stats.as_ref().map(|stats| json!({
-                    "peer":conn.peer_id,"rx":stats.rx_bytes,"tx":stats.tx_bytes,"latency":stats.latency_us
+                    "peer":conn.peer_id,"protocol":conn.tunnel.as_ref().map(|t|&t.tunnel_type),"rx":stats.rx_bytes,"tx":stats.tx_bytes,"latency":stats.latency_us
                 }))).collect();
             let mut latencies = HashMap::new();
             for route in instance.peer_manager().list_route_snapshots().await {
@@ -396,7 +418,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
             }
             peers.insert(
                 net.id,
-                json!({"count":snapshots.len(),"connections":connections,"latencies":latencies}),
+                json!({"listeners":listeners.iter().filter(|l|l.scheme()!="ring").map(|l|l.as_str()).collect::<Vec<_>>(),"count":snapshots.len(),"connections":connections,"latencies":latencies}),
             );
         }
     }
@@ -418,7 +440,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .filter(|_| user.role != "viewer")
         .and_then(|_| terminal::subject(&user));
     Ok(Json(
-        json!({"sites":sites,"files":{"mib":files.mib,"revision":files.revision},"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"checks":checks,"fakeTcp":relay::fake_tcp_available(),"sites":sites,"files":{"mib":files.mib,"revision":files.revision},"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -808,6 +830,16 @@ async fn apply(
                     .map(|net| port(&net.peer))
                     .collect::<Result<Vec<_>>>()
                     .map_err(internal)?;
+                for other in existing.iter().filter(|n| n.embedded) {
+                    for ep in other
+                        .extra()
+                        .map_err(internal)?
+                        .iter()
+                        .filter(|ep| ep.enabled)
+                    {
+                        used.push(port(&ep.listen).map_err(internal)?);
+                    }
+                }
                 used.extend(
                     store::portal::Entity::find()
                         .all(&tx)
@@ -1434,7 +1466,15 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/overview", get(overview))
         .route("/api/address-privacy", post(settings::address_privacy))
         .route("/api/profile", post(settings::profile))
-        .route("/api/sites", post(sites::manage))
+        .route(
+            "/api/embedded",
+            post(sites::embedded).layer(axum::extract::DefaultBodyLimit::max(96 * 1024)),
+        )
+        .route(
+            "/api/sites",
+            post(sites::manage).layer(axum::extract::DefaultBodyLimit::max(96 * 1024)),
+        )
+        .route("/api/check/{id}/{protocol}", post(settings::check_protocol))
         .route("/api/check/{id}", post(settings::check))
         .route("/api/inspect/{id}", post(inspect))
         .route("/api/retry/{id}", post(retry))

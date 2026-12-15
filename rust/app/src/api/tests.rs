@@ -142,6 +142,24 @@ async fn shared_networks_and_wireguard() -> Result<()> {
         let target = format!("{scheme}://127.0.0.1:{base}").parse()?;
         assert_eq!(crate::relay::check_peer(&networks[0], target).await?, "ok");
     }
+    // Shared sockets belong to the ingress, not to the per-network instance.
+    // Retrying only one transport must not overwrite the other observation.
+    for scheme in ["tcp", "udp", "udp"] {
+        let Json(result) = settings::check_protocol(
+            state.clone(),
+            headers.clone(),
+            Path((networks[0].id, scheme.into())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["bound"], true);
+        assert_eq!(result["status"], "ok");
+        let Json(data) = overview(state.clone(), headers.clone()).await.unwrap();
+        let saved = &data["checks"][networks[0].id.to_string()]["builtin"];
+        assert_eq!(saved["tcp"]["status"], "ok");
+        assert_eq!(saved[scheme], result);
+        assert!(data["checks"][networks[1].id.to_string()].is_null());
+    }
     let mut wrong = networks[0].clone();
     wrong.secret.push_str("-wrong");
     let target = format!("tcp://127.0.0.1:{base}").parse()?;
