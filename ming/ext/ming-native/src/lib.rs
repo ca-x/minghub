@@ -91,7 +91,7 @@ mod gui {
                             "pending" => "pending",
                             "invalid" => "invalid",
                             "missingDevice" => "missingDevice",
-                            "login" => "loginRequired",
+                            "login" | "sessionExpired" => "loginRequired",
                             _ => "failed",
                         };
                         json!({"error":key}).to_string()

@@ -4,6 +4,7 @@ import { RelaySites,type Site } from "./RelaySites"
 import { t, Preferences, brand } from './locale'
 import { AccessOptions } from './AccessOptions'
 import { DeletedDevices } from './DeletedDevices'
+import { SubnetMigration } from './SubnetMigration'
 import { useLoginGuard } from './useLoginGuard'
 import { apiUrl, apiBase } from './endpoint'
 import { About, NetworkOption, type License } from './Settings'
@@ -125,7 +126,7 @@ function dnsName(data: Overview, net: Network, node: Device) {
   return host ? `${host}.${domain.replace(/\.$/, '')}` : ''
 }
 
-function MingInvite({ id, server, endpoint, copy, request, limited }: { limited: boolean, id: number, server: string, endpoint: string, copy: (link: string) => void, request: (path: string, body: object) => Promise<{ link: string, ttl: number }> }) {
+function MingInvite({ id, server, endpoint, copy, request, timedKey }: { timedKey?: string, id: number, server: string, endpoint: string, copy: (link: string) => void, request: (path: string, body: object) => Promise<{ link: string, ttl: number }> }) {
   const [link, setLink] = useState('')
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -148,7 +149,7 @@ function MingInvite({ id, server, endpoint, copy, request, limited }: { limited:
     setLink('')
     const start = Date.now()
     try {
-      const result = await request(`ming/invite/${id}`, {})
+      const result = await request(`ming/invite/${id}`, timedKey ? { timed_key: timedKey } : {})
       if (!result.link.startsWith('ming://join?')) throw Error()
       setDeadline(start + result.ttl * 1000)
       setLink(result.link)
@@ -156,34 +157,31 @@ function MingInvite({ id, server, endpoint, copy, request, limited }: { limited:
     finally { setPending(false) }
   }
   return <div className="stack">
-    <strong>{t('TCP 接入')}</strong>
-    <div className="address"><Address>{server}</Address></div>
-    <small>{t('只需能访问配置端口，无需登录控制台。将完整链接粘贴到鸣的「连接 → 接入链接」，或用鸣扫码。')}</small>
-    <div className="row">
-      {navigator.clipboard && <Button type="primary" icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制 TCP 接入链接')}</Button>}
-      <AccessCode key={endpoint} endpoint={endpoint} />
-    </div>
-    <details>
-      <summary>{t('手动复制完整链接')}</summary>
-      <div className="address"><Address>{endpoint}</Address></div>
-    </details>
-    {!limited && <>
-    <small>{t('链接和二维码含长期接入密钥，请勿转发。连接后请在控制台核对并批准设备。')}</small>
-    <strong>{t('一次性接入码')}</strong>
-    <small>{t('设备需要能访问 Web 控制台。每个码只能兑换一次，重新生成后旧码失效。')}</small>
+    <strong>{t('鸣专用链接')}</strong>
+    <small>{t('用鸣扫码，或把链接粘贴到 CLI 或桌面端。也可以在此浏览器打开鸣。链接仅能使用一次。')}</small>
     {link && seconds > 0 && <div className="access-qr">
       <QRCodeCanvas value={link} size={320} level="M" marginSize={4} role="img" aria-label={t('设备接入二维码')} />
+      <Address>{link}</Address>
       <small>{seconds} s</small>
     </div>}
     {failed && <small role="alert">{t('无法生成接入码，请检查 MINGHUB_PUBLIC_URL 和配置服务器地址。')}</small>}
     <div className="row">
       {link && <>
         <Button type="primary" onClick={() => { if (Date.now() < deadline) location.assign(link) }}>{t('打开鸣')}</Button>
-        <Button icon={<CopyIcon />} onClick={() => copy(link)}>{t('复制地址')}</Button>
+        {navigator.clipboard && <Button icon={<CopyIcon />} onClick={() => copy(link)}>{t('复制鸣链接')}</Button>}
       </>}
-      <Button loading={pending} icon={<QrCodeIcon />} onClick={generate}>{t('生成一次性接入码')}</Button>
+      <Button loading={pending} icon={<QrCodeIcon />} onClick={generate}>{t('生成鸣链接')}</Button>
     </div>
-    </>}
+    <details>
+      <summary>{t('TCP 接入')}</summary>
+      <div className="address"><Address>{server}</Address></div>
+      <small>{t('只需能访问配置端口，无需登录控制台。将完整链接粘贴到鸣的「连接 → 接入链接」，或用鸣扫码。')}</small>
+      <div className="row">
+        {navigator.clipboard && <Button icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制 TCP 接入链接')}</Button>}
+        <AccessCode key={endpoint} endpoint={endpoint} />
+      </div>
+      <div className="address"><Address>{endpoint}</Address></div>
+    </details>
   </div>
 }
 
@@ -660,7 +658,7 @@ function App() {
   const [create, setCreate] = useState(false)
   const [noTun, setNoTun] = useState(false)
   const [relayOnly, setRelayOnly] = useState(false)
-  const [client, setClient] = useState('core')
+  const [client, setClient] = useState('ming')
   const [mode, setMode] = useState('shared')
   const [section, setSection] = useState<string>(view?.section ?? 'devices')
   useEffect(() => {
@@ -747,6 +745,11 @@ function App() {
     if (path.startsWith('ssh/') && response.status === 403)
       throw Error(t('未获 SSH 授权，请让管理员检查账号、设备、系统用户与有效期。'))
     if (response.status === 400 && path.endsWith('/limited')) throw Error(t('请选择有效的未来时间。'))
+    if (path.startsWith('network-subnet/')) {
+      if (response.status === 422) throw Error(t('请输入有效的私有 IPv4 /24 网段。'))
+      if (response.status === 412) throw Error(t('网络配置已变化，请重新预览。'))
+      if (response.status === 409) throw Error(t('中继切换失败，未保存新网段。'))
+    }
     if (response.status === 410) throw Error(t('已失效'))
     if (response.status === 403 && path === 'password')
       throw Error(t('当前密码不正确，或新密码与原密码相同'))
@@ -1162,7 +1165,7 @@ function App() {
                           <AccessOptions permanent={key} issue={async limits => (await request(`access/${net.id}/limited`, limits)).key}>
                             {(key, limited) => {
                               const endpoint = `${server}/${key}`
-                              if (client === 'ming') return <MingInvite limited={limited} key={key} id={net.id}
+                              if (client === 'ming') return <MingInvite timedKey={limited ? key : undefined} key={key} id={net.id}
                                 server={server} endpoint={endpoint} copy={copy} request={request} />
                               return client === 'pro' ? <>
                                 <strong>{t('配置服务器地址')}</strong>
@@ -1214,6 +1217,12 @@ function App() {
               {section === 'deleted' && canInvite && <DeletedDevices network={net.id} request={request} />}
               {section === 'wireguard' && canInvite && net.embedded && <WireGuard key={`${net.id}-${data.host}`} network={net.id} host={data.host ?? ''} request={request} />}
               {editable && <div hidden={section !== 'settings'}><Card><div className="stack">
+                      {section === 'settings' && canInvite && <SubnetMigration cidr={net.subnet + '.0/24'}
+                        preview={input => request(`network-subnet/${net.id}/preview`, input)}
+                        apply={async input => {
+                          await request(`network-subnet/${net.id}/apply`, input)
+                          setData(await request('overview'))
+                        }} />}
                       {section === 'settings' && canInvite && net.embedded && (
                         <EmbeddedCredentials key={net.id} mesh={net.mesh} copy={copy} busy={busy}
                           load={show => run(async () => {

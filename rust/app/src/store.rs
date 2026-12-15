@@ -400,6 +400,23 @@ pub mod enrollment {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod refresh_grant {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, DeriveEntityModel, Debug, PartialEq)]
+    #[sea_orm(table_name = "pro_refresh_grants")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub digest: String,
+        pub account: String,
+        pub credential_digest: String,
+        pub expires: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod registration {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
@@ -504,6 +521,7 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         schema.create_table_from_entity(history::Entity),
         schema.create_table_from_entity(crate::license::record::Entity),
         schema.create_table_from_entity(enrollment::Entity),
+        schema.create_table_from_entity(refresh_grant::Entity),
         schema.create_table_from_entity(registration::Entity),
         schema.create_table_from_entity(membership::Entity),
     ] {
@@ -599,6 +617,10 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
     }
     tx.execute_unprepared(
         "CREATE INDEX IF NOT EXISTS access_due ON device_access(expired,expires)",
+    )
+    .await?;
+    tx.execute_unprepared(
+        "CREATE INDEX IF NOT EXISTS refresh_grants_due ON pro_refresh_grants(expires)",
     )
     .await?;
     tx.execute_unprepared("DROP INDEX IF EXISTS device_machine")

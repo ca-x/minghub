@@ -78,6 +78,23 @@ pub fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
 }
 
 impl State {
+    /// Store only the console refresh capability, independent of the overlay link.
+    #[cfg(not(feature = "gui"))]
+    pub fn console_session(&self) -> Result<Option<String>> {
+        if self.console.refresh.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::to_string(&self.console)?))
+    }
+
+    #[cfg(not(feature = "gui"))]
+    pub fn restore_console(&mut self, data: &str) -> Result<()> {
+        let console: Console = serde_json::from_str(data)?;
+        ensure!(!console.refresh.is_empty(), "invalid");
+        self.console = console;
+        Ok(())
+    }
+
     /// Export only the resolved TCP setup for an explicit local handoff.
     #[cfg(not(feature = "gui"))]
     pub fn connection_link(&self) -> Result<String> {
@@ -87,6 +104,7 @@ impl State {
 
     #[cfg(feature = "gui")]
     pub async fn dispatch(&mut self, action: &str, args: &Value) -> Result<Value> {
+        let remember = self.remember;
         match action {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             "daemon" => {
@@ -156,6 +174,10 @@ impl State {
         }
         let old_refresh = self.console.refresh.clone();
         let result = self.run(action, args).await;
+        if action == "logout" {
+            self.remember = remember;
+            return result;
+        }
         if self.remember
             && (old_refresh != self.console.refresh
                 || matches!(action, "connect" | "register" | "poll") && result.is_ok())
@@ -493,7 +515,13 @@ impl State {
                 *self = Self::default();
                 self.status().await
             }
-            _ => self.console.call(action, args).await,
+            _ => {
+                let result = self.console.call(action, args).await;
+                if result.as_ref().is_err_and(|error| error.to_string() == "sessionExpired") {
+                    self.console = Console::default();
+                }
+                result
+            }
         }
     }
 }

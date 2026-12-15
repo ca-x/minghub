@@ -1877,3 +1877,6 @@ article[hidden] { display: none; }
   overflow-wrap: anywhere;
 }
 .device-address-form { margin: 0; }
+.subnet-preview { min-width: 0; }
+.subnet-preview form { width: 100%; margin: 0; }
+.subnet-preview ul { overflow-wrap: anywhere; padding-inline-start: 1.5rem; }

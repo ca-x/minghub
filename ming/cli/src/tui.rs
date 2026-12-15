@@ -18,6 +18,7 @@ enum Mode {
     #[default]
     Home,
     Link,
+    InstallLink,
     Confirm,
     Login,
     Network,
@@ -171,14 +172,8 @@ impl Ui {
                         t("uninstall")
                     ));
                 } else if self.daemon["state"] == "stopped" {
-                    text.push_str(tr(
-                        "[F] 用已保存的连接安装系统服务\n",
-                        "[F] Install system service using saved connection\n",
-                    ));
-                    text.push_str(tr(
-                        "[S] 粘贴接入链接并启动服务",
-                        "[S] Paste a link and start the daemon",
-                    ))
+                    text.push_str(&format!("[F] {}\n", t("installService")));
+                    text.push_str(tr("[S] 启动临时后台进程", "[S] Start a temporary daemon"))
                 } else {
                     text.push_str(&format!(
                         "PID  {}   {}\n",
@@ -294,6 +289,13 @@ impl Ui {
                     "粘贴 ming:// 或 tcp:// 接入链接",
                     "Paste a ming:// or tcp:// link"
                 ),
+                tr("预览", "Preview"),
+                "•".repeat(self.input.len().min(32))
+            ),
+            Mode::InstallLink => format!(
+                "{}\n{}   [Enter] {}\n{}",
+                t("installService"),
+                tr("粘贴可复用的 TCP 接入链接", "Paste a reusable TCP link"),
                 tr("预览", "Preview"),
                 "•".repeat(self.input.len().min(32))
             ),
@@ -426,6 +428,7 @@ impl Ui {
                 return Ok(());
             }
             "handoff" | "install" => {
+                let supplied = std::mem::take(&mut self.input);
                 ensure!(
                     !daemon::running()? && !service::installed(),
                     "serviceFailed"
@@ -437,7 +440,9 @@ impl Ui {
                     return Ok(());
                 }
                 let foreground = self.connection.is_some();
-                let link = if foreground {
+                let link = if action == "install" && !supplied.is_empty() {
+                    supplied
+                } else if foreground {
                     state.connection_link()?
                 } else {
                     saved_link()?
@@ -647,31 +652,48 @@ impl Ui {
                     return Some(op);
                 }
             }
-            Mode::Link | Mode::Login | Mode::Network | Mode::Name => match key {
-                Char(c) if self.input.len() < 4096 && !c.is_control() => self.input.push(c),
-                Backspace => {
-                    self.input.pop();
-                }
-                Enter => {
-                    let mode = self.mode;
-                    self.mode = Mode::Home;
-                    match mode {
-                        Mode::Link => {
-                            if link::parse(&self.input).is_ok() {
-                                self.mode = Mode::Confirm
-                            } else {
-                                self.input.clear();
-                                self.notice = tr("无效的接入链接", "Invalid link").into()
-                            }
-                        }
-                        Mode::Name => return Some("rename"),
-                        Mode::Login => return Some("login"),
-                        Mode::Network => return Some("create"),
-                        _ => {}
+            Mode::Link | Mode::InstallLink | Mode::Login | Mode::Network | Mode::Name => {
+                match key {
+                    Char(c) if self.input.len() < 4096 && !c.is_control() => self.input.push(c),
+                    Backspace => {
+                        self.input.pop();
                     }
+                    Enter => {
+                        let mode = self.mode;
+                        self.mode = Mode::Home;
+                        match mode {
+                            Mode::Link => {
+                                if link::parse(&self.input).is_ok() {
+                                    self.mode = Mode::Confirm
+                                } else {
+                                    self.input.clear();
+                                    self.notice = tr("无效的接入链接", "Invalid link").into()
+                                }
+                            }
+                            Mode::InstallLink => {
+                                if link::parse(&self.input)
+                                    .is_ok_and(|(endpoint, _)| endpoint.starts_with("tcp://"))
+                                {
+                                    self.mode = Mode::Ask("install");
+                                } else {
+                                    self.input.clear();
+                                    self.notice = tr(
+                                        "服务需要可复用的 TCP 接入链接",
+                                        "A reusable TCP link is required",
+                                    )
+                                    .into();
+                                    self.mode = Mode::InstallLink;
+                                }
+                            }
+                            Mode::Name => return Some("rename"),
+                            Mode::Login => return Some("login"),
+                            Mode::Network => return Some("create"),
+                            _ => {}
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Mode::Home => match key {
                 Char('u' | 'U') if self.page == 3 => return Some("updates"),
                 Char('t' | 'T') if self.page == 3 => return Some("telemetry"),
@@ -715,7 +737,12 @@ impl Ui {
                             && self.daemon["state"] == "stopped"
                             && self.daemon["system"] != true =>
                 {
-                    self.mode = Mode::Ask("install")
+                    self.input.clear();
+                    self.mode = if self.connection.is_some() || self.saved {
+                        Mode::Ask("install")
+                    } else {
+                        Mode::InstallLink
+                    };
                 }
                 Char('u') if self.page == 2 && self.daemon["system"] == true => {
                     self.mode = Mode::Ask("uninstall")
@@ -809,6 +836,32 @@ pub async fn run() -> Result<()> {
         telemetry: fs::read_to_string(root()?.join("telemetry")).is_ok_and(|v| v == "1"),
         ..Default::default()
     };
+    let session = match crate::session::SessionFile::open() {
+        Ok(file) => Some(file),
+        Err(_) => {
+            ui.log(tr("无法保存登录状态，请检查配置目录或关闭另一个终端。", "Could not save sign-in. Check the configuration directory or close the other terminal.").into());
+            None
+        }
+    };
+    let mut saved_session = None;
+    let mut restoring = false;
+    if let Some(file) = &session {
+        match file.read() {
+            Ok(Some(data)) if state.restore_console(&data).is_ok() => {
+                saved_session = Some(data);
+                restoring = true;
+                ui.poll = Some(Instant::now());
+            }
+            Ok(None) => {}
+            _ => ui.log(
+                tr(
+                    "无法读取已保存的登录状态。",
+                    "Could not read the saved sign-in.",
+                )
+                .into(),
+            ),
+        }
+    }
     if ui.daemon["state"] != "stopped" {
         ui.page = 2
     }
@@ -835,7 +888,7 @@ pub async fn run() -> Result<()> {
                 Event::Paste(s)
                     if matches!(
                         ui.mode,
-                        Mode::Link | Mode::Login | Mode::Network | Mode::Name
+                        Mode::Link | Mode::InstallLink | Mode::Login | Mode::Network | Mode::Name
                     ) =>
                 {
                     if s.len() <= 4096 {
@@ -856,7 +909,36 @@ pub async fn run() -> Result<()> {
                 ui.notice = tr("正在处理…", "Working…").into();
                 terminal.draw(|f| ui.render(f))?;
             }
+            if action == "login" {
+                restoring = false;
+            }
             let result = ui.action(&mut state, &mut args, action).await;
+            let expired = result
+                .as_ref()
+                .is_err_and(|error| error.to_string() == "sessionExpired");
+            if let Some(file) = &session {
+                let current = state.console_session()?;
+                let clear = (action == "logout" && result.is_ok()) || expired;
+                if (clear && saved_session.is_some())
+                    || (current.is_some() && current != saved_session)
+                {
+                    let next = if clear { None } else { current };
+                    if file.save(next.as_deref()).is_ok() {
+                        saved_session = next;
+                    } else {
+                        ui.log(tr("无法保存登录状态。", "Could not save sign-in.").into());
+                    }
+                }
+            }
+            if action == "poll" && (result.is_ok() || expired) {
+                restoring = false;
+            }
+            if expired {
+                ui.account.clear();
+                ui.rows.clear();
+                ui.detail = Value::Null;
+                ui.poll = None;
+            }
             if matches!(
                 action,
                 "install" | "uninstall" | "startService" | "stopService"
@@ -868,7 +950,7 @@ pub async fn run() -> Result<()> {
                     continue;
                 }
                 if action == "poll" {
-                    ui.poll = None
+                    ui.poll = restoring.then(|| Instant::now() + Duration::from_secs(15));
                 }
                 ui.log(
                     match e.to_string().as_str() {
@@ -877,6 +959,10 @@ pub async fn run() -> Result<()> {
                         "notSaved" => t("notSaved"),
                         "tunDenied" => t("tunDenied"),
                         "login" => tr("请先登录", "Sign in first"),
+                        "sessionExpired" => tr(
+                            "登录已失效，请重新登录。",
+                            "Your sign-in expired. Sign in again.",
+                        ),
                         "expired" => tr("接入码已过期", "Code expired"),
                         "denied" => tr("权限不足", "Access denied"),
                         "missingDevice" => tr(
@@ -902,6 +988,26 @@ pub async fn run() -> Result<()> {
 mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn system_service_install_accepts_a_fresh_tcp_link() {
+        let mut ui = Ui {
+            page: 2,
+            daemon: json!({"state":"stopped"}),
+            ..Default::default()
+        };
+        assert!(ui.body().contains("[F]"));
+        assert_eq!(ui.key(KeyCode::Char('f')), None);
+        assert!(ui.mode == Mode::InstallLink);
+        ui.input = "tcp://localhost:22020/dek_test".into();
+        assert_eq!(ui.key(KeyCode::Enter), None);
+        assert!(ui.mode == Mode::Ask("install"));
+        assert_eq!(ui.key(KeyCode::Char('y')), Some("install"));
+        assert_eq!(ui.input, "tcp://localhost:22020/dek_test");
+        ui.saved = true;
+        assert_eq!(ui.key(KeyCode::Char('f')), None);
+        assert!(ui.mode == Mode::Ask("install") && ui.input.is_empty());
+    }
     #[test]
     fn compact_confirmation_survives_resize() -> Result<()> {
         let mut ui = Ui {

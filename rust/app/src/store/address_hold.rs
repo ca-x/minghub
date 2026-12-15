@@ -39,6 +39,28 @@ pub async fn pending(db: &impl ConnectionTrait, id: &str) -> Result<bool> {
         .is_some())
 }
 
+pub async fn reserved_subnets(
+    db: &impl ConnectionTrait,
+    except: Option<i32>,
+) -> Result<std::collections::HashSet<String>> {
+    use sea_orm::QuerySelect;
+    let mut query = Entity::find();
+    if let Some(network) = except {
+        query = query.filter(Column::Network.ne(network));
+    }
+    let ips = query
+        .select_only()
+        .column(Column::Ip)
+        .distinct()
+        .into_tuple::<String>()
+        .all(db)
+        .await?;
+    Ok(ips
+        .into_iter()
+        .filter_map(|ip| ip.rsplit_once('.').map(|(subnet, _)| subnet.to_owned()))
+        .collect())
+}
+
 pub async fn confirm(
     db: &DatabaseConnection,
     net: &network::Model,

@@ -1,6 +1,6 @@
 pub(super) mod sharing;
 use super::*;
-use crate::store::{enrollment, membership, registration};
+use crate::store::{enrollment, membership, refresh_grant, registration};
 use axum::{Form, routing::delete};
 
 #[cfg(test)]
@@ -29,7 +29,6 @@ mod tests {
             let grants = Grants {
                 origin: Some(expected.into()),
                 challenges: Mutex::default(),
-                refresh: Mutex::default(),
             };
             assert!(
                 grants.matches_origin(
@@ -63,7 +62,9 @@ mod tests {
 
     #[tokio::test]
     async fn device_grants_rotate_and_memberships_are_scoped() -> Result<()> {
-        let db = store::open("sqlite::memory:").await?;
+        let file = std::env::temp_dir().join(format!("minghub-pro-{}.db", Uuid::new_v4()));
+        let url = format!("sqlite://{}?mode=rwc", file.display());
+        let db = store::open(&url).await?;
         account::ActiveModel {
             mask_addresses: Set(None),
             nickname: Set(None),
@@ -110,6 +111,11 @@ mod tests {
         .unwrap();
         let Json(session) = exchange(state.clone(), poll()).await.unwrap();
         assert!(exchange(state.clone(), poll()).await.is_err());
+        drop(state);
+        drop(hub);
+        db.close().await?;
+        let db = store::open(&url).await?;
+        let state = State(Hub::new(db.clone(), None, 22020, 11010).await?);
         let request = || {
             Form(Refresh {
                 refresh_token: session["refresh_token"].as_str().unwrap().into(),
@@ -191,6 +197,8 @@ mod tests {
                 .count(),
             1
         );
+        db.close().await?;
+        std::fs::remove_file(file)?;
         Ok(())
     }
 }
@@ -205,7 +213,6 @@ struct Challenge {
 pub(super) struct Grants {
     pub(super) origin: Option<String>,
     challenges: Mutex<HashMap<String, Challenge>>,
-    refresh: Mutex<HashMap<String, Session>>,
 }
 
 impl Grants {
@@ -233,7 +240,6 @@ impl Grants {
         Ok(Self {
             origin,
             challenges: Mutex::default(),
-            refresh: Mutex::default(),
         })
     }
 }
@@ -399,21 +405,29 @@ fn oauth_error(error: &str) -> (StatusCode, Json<Value>) {
     (StatusCode::BAD_REQUEST, Json(json!({"error":error})))
 }
 
-async fn issue(hub: &Hub, session: Session) -> OAuthReply {
-    let valid = account::Entity::find_by_id(session.name.clone())
-        .one(&hub.db)
-        .await
-        .map_err(|_| oauth_error("server_error"))?;
+async fn issue(hub: &Hub, tx: DatabaseTransaction, session: Session) -> OAuthReply {
     let issued = now();
-    if session.expires <= issued || valid.is_none_or(|user| user.password != session.hash) {
+    if session.expires <= issued {
         return Err(oauth_error("invalid_grant"));
     }
     let access = format!("pro_{}", Uuid::new_v4().simple());
     let refresh = Uuid::new_v4().simple().to_string();
     let lifetime = 3600.min(session.expires - issued);
-    let mut tokens = hub.pro.refresh.lock().await;
-    tokens.retain(|_, value| value.expires > now());
-    tokens.insert(refresh.clone(), session.clone());
+    refresh_grant::Entity::delete_many()
+        .filter(refresh_grant::Column::Expires.lte(issued))
+        .exec(&tx)
+        .await
+        .map_err(|_| oauth_error("server_error"))?;
+    refresh_grant::ActiveModel {
+        digest: Set(store::token_digest(&refresh)),
+        account: Set(session.name.clone()),
+        credential_digest: Set(store::token_digest(&session.hash)),
+        expires: Set(session.expires),
+    }
+    .insert(&tx)
+    .await
+    .map_err(|_| oauth_error("server_error"))?;
+    tx.commit().await.map_err(|_| oauth_error("server_error"))?;
     let mut sessions = hub.sessions.lock().await;
     sessions.retain(|_, value| value.expires > now());
     sessions.insert(
@@ -455,7 +469,19 @@ async fn exchange(State(hub): State<Shared>, Form(input): Form<Poll>) -> OAuthRe
         pending.remove(&input.device_code);
         session
     };
-    issue(&hub, session).await
+    let tx = hub
+        .db
+        .begin()
+        .await
+        .map_err(|_| oauth_error("server_error"))?;
+    let user = account::Entity::find_by_id(&session.name)
+        .one(&tx)
+        .await
+        .map_err(|_| oauth_error("server_error"))?;
+    if user.is_none_or(|user| user.password != session.hash) {
+        return Err(oauth_error("invalid_grant"));
+    }
+    issue(&hub, tx, session).await
 }
 
 #[derive(Deserialize)]
@@ -463,14 +489,37 @@ struct Refresh {
     refresh_token: String,
 }
 async fn refresh(State(hub): State<Shared>, Form(input): Form<Refresh>) -> OAuthReply {
-    let session = hub
-        .pro
-        .refresh
-        .lock()
+    let tx = hub
+        .db
+        .begin()
         .await
-        .remove(&input.refresh_token)
+        .map_err(|_| oauth_error("server_error"))?;
+    let grant = refresh_grant::Entity::find_by_id(store::token_digest(&input.refresh_token))
+        .filter(refresh_grant::Column::Expires.gt(now()))
+        .one(&tx)
+        .await
+        .map_err(|_| oauth_error("server_error"))?
         .ok_or_else(|| oauth_error("invalid_grant"))?;
-    issue(&hub, session).await
+    let user = account::Entity::find_by_id(&grant.account)
+        .one(&tx)
+        .await
+        .map_err(|_| oauth_error("server_error"))?
+        .filter(|user| store::token_digest(&user.password) == grant.credential_digest)
+        .ok_or_else(|| oauth_error("invalid_grant"))?;
+    refresh_grant::Entity::delete_by_id(grant.digest)
+        .exec(&tx)
+        .await
+        .map_err(|_| oauth_error("server_error"))?;
+    issue(
+        &hub,
+        tx,
+        Session {
+            name: user.name,
+            hash: user.password,
+            expires: grant.expires,
+        },
+    )
+    .await
 }
 
 async fn me(State(hub): State<Shared>, headers: HeaderMap) -> Reply {

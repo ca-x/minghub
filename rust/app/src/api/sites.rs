@@ -481,6 +481,18 @@ async fn reconfigure(hub: Shared, actor: account::Model, edit: Builtin) -> Reply
     store::log(&tx, &actor, format!("内置中继协议：{}", net.id))
         .await
         .map_err(internal)?;
+    commit_embedded_replacement(&hub, &mut ingress, tx, &net, &next).await?;
+    Ok(Json(json!({"revision":next.revision})))
+}
+
+pub(super) async fn commit_embedded_replacement(
+    hub: &Hub,
+    ingress: &mut relay::Ingress,
+    tx: DatabaseTransaction,
+    net: &network::Model,
+    next: &network::Model,
+) -> Result<(), StatusCode> {
+    let base = port(&net.peer).map_err(internal)?;
     let mut relays = hub.relays.lock().await;
     if let Some(old) = relays.remove(&net.id) {
         old.stop().await;
@@ -497,11 +509,11 @@ async fn reconfigure(hub: Shared, actor: account::Model, edit: Builtin) -> Reply
         }
         Ok(instance)
     };
-    let failure = match install(&next, &mut ingress).await {
+    let failure = match install(next, ingress).await {
         Ok(instance) => match tx.commit().await {
             Ok(()) => {
                 relays.insert(net.id, instance);
-                return Ok(Json(json!({"revision":next.revision})));
+                return Ok(());
             }
             Err(err) => {
                 instance.stop().await;
@@ -511,16 +523,16 @@ async fn reconfigure(hub: Shared, actor: account::Model, edit: Builtin) -> Reply
         Err(err) => {
             eprintln!("Relay update rejected: {err}");
             drop(tx);
-            conflict
+            StatusCode::CONFLICT
         }
     };
-    let restored = match install(&net, &mut ingress).await {
+    let restored = match install(net, ingress).await {
         Ok(instance) => instance,
         Err(err) => {
             eprintln!("Restoring default listeners after error: {err}");
             let mut fallback = net.clone();
             fallback.transports = None;
-            install(&fallback, &mut ingress).await.map_err(internal)?
+            install(&fallback, ingress).await.map_err(internal)?
         }
     };
     relays.insert(net.id, restored);

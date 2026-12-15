@@ -7,6 +7,7 @@ pub(super) struct Invite {
     workspace: String,
     network: i32,
     digest: [u8; 32],
+    timed_key: Option<String>,
     expires: Instant,
 }
 
@@ -26,24 +27,61 @@ async fn lookup(
         .ok_or(StatusCode::NOT_FOUND)
 }
 
+#[derive(Default, Deserialize)]
+pub(super) struct InviteInput {
+    timed_key: Option<String>,
+}
+
+async fn validate_timed_key(
+    tx: &DatabaseTransaction,
+    id: i32,
+    key: &str,
+) -> Result<(), StatusCode> {
+    if !key.starts_with("tmp_") || key.len() > 128 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let (network, grant) = store::access::resolve(tx, key)
+        .await
+        .map_err(|_| StatusCode::GONE)?;
+    let grant = grant.ok_or(StatusCode::BAD_REQUEST)?;
+    if network.id != id {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    if [grant.join_until, grant.expires]
+        .into_iter()
+        .flatten()
+        .any(|end| end <= now())
+    {
+        return Err(StatusCode::GONE);
+    }
+    Ok(())
+}
+
 pub(super) async fn invite(
     State(hub): State<Shared>,
     headers: HeaderMap,
     Path(id): Path<i32>,
+    input: Option<Json<InviteInput>>,
 ) -> Reply {
+    let Json(input) = input.unwrap_or_default();
     let actor = hub.user(&headers).await?;
-    let net = lookup(&hub.db, &actor, id).await?;
+    let tx = hub.db.begin().await.map_err(internal)?;
+    let net = lookup(&tx, &actor, id).await?;
+    if let Some(key) = input.timed_key.as_deref() {
+        validate_timed_key(&tx, id, key).await?;
+    }
     let origin = hub
         .pro
         .origin
         .as_deref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    hub.relay_host(&hub.db)
+    hub.relay_host(&tx)
         .await?
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    store::log(&hub.db, &actor, format!("生成 Ming 接入码：{}", net.name))
+    store::log(&tx, &actor, format!("生成 Ming 接入码：{}", net.name))
         .await
         .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
     let mut codes = hub.invites.lock().await;
     let now = Instant::now();
     codes.retain(|_, i| i.expires > now && !(i.network == id && i.issuer == actor.name));
@@ -58,6 +96,7 @@ pub(super) async fn invite(
             workspace: actor.workspace,
             network: id,
             digest: Sha256::digest(net.token.as_bytes()).into(),
+            timed_key: input.timed_key,
             expires: now + Duration::from_secs(120),
         },
     );
@@ -92,6 +131,11 @@ pub(super) async fn redeem(State(hub): State<Shared>, Json(claim): Json<Claim>) 
     if Sha256::digest(net.token.as_bytes())[..] != i.digest {
         return Err(StatusCode::GONE);
     }
+    if let Some(key) = i.timed_key.as_deref() {
+        validate_timed_key(&tx, net.id, key)
+            .await
+            .map_err(|_| StatusCode::GONE)?;
+    }
     let host = hub
         .relay_host(&tx)
         .await?
@@ -101,7 +145,7 @@ pub(super) async fn redeem(State(hub): State<Shared>, Json(claim): Json<Claim>) 
         .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(
-        json!({"name":net.name,"endpoint":format!("tcp://{host}:{}",hub.config_port),"token":net.token}),
+        json!({"name":net.name,"endpoint":format!("tcp://{host}:{}",hub.config_port),"token":i.timed_key.unwrap_or(net.token)}),
     ))
 }
 
@@ -146,10 +190,15 @@ async fn ming_single_use_and_revocation() -> Result<()> {
     }
     .insert(&hub.db)
     .await?;
-    let issue = async || {
-        let Json(v) = invite(State(hub.clone()), headers.clone(), Path(row.id))
-            .await
-            .unwrap();
+    let issue = async |timed_key| {
+        let Json(v) = invite(
+            State(hub.clone()),
+            headers.clone(),
+            Path(row.id),
+            Some(Json(InviteInput { timed_key })),
+        )
+        .await
+        .unwrap();
         let link = v["link"].as_str().unwrap();
         assert!(!link.contains("sensitive"));
         let url = url::Url::parse(link).unwrap();
@@ -159,27 +208,35 @@ async fn ming_single_use_and_revocation() -> Result<()> {
         Uuid::parse_str(&pairs["code"]).unwrap()
     };
     let claim = async |code| redeem(State(hub.clone()), Json(Claim { code })).await;
-    let id = issue().await;
+    let id = issue(None).await;
     let (a, b) = tokio::join!(claim(id), claim(id));
     assert_ne!(a.is_ok(), b.is_ok());
     assert_eq!(a.or(b).unwrap().0["token"], "dek_sensitive");
-    let old = issue().await;
-    let id = issue().await;
+    let old = issue(None).await;
+    let id = issue(None).await;
     assert_eq!(claim(old).await.unwrap_err(), StatusCode::GONE);
     hub.invites.lock().await.get_mut(&id).unwrap().expires = Instant::now();
     assert_eq!(claim(id).await.unwrap_err(), StatusCode::GONE);
-    let id = issue().await;
+    let timed_key = store::access::issue(&hub.db, row.id, Some(now() + 60), None).await?;
+    let id = issue(Some(timed_key.clone())).await;
+    assert_eq!(claim(id).await.unwrap().0["token"], timed_key);
+    let id = issue(Some(timed_key.clone())).await;
+    store::access::pass::Entity::delete_by_id(store::token_digest(&timed_key))
+        .exec(&hub.db)
+        .await?;
+    assert_eq!(claim(id).await.unwrap_err(), StatusCode::GONE);
+    let id = issue(None).await;
     let mut edit = row.clone().into_active_model();
     edit.token = Set("changed".into());
     edit.update(&hub.db).await?;
     assert_eq!(claim(id).await.unwrap_err(), StatusCode::GONE);
-    let id = issue().await;
+    let id = issue(None).await;
     let mut user = actor.into_active_model();
     user.workspace = Set("other".into());
     let user = user.update(&hub.db).await?;
     assert_eq!(claim(id).await.unwrap_err(), StatusCode::GONE);
     assert_eq!(
-        invite(State(hub.clone()), headers.clone(), Path(row.id))
+        invite(State(hub.clone()), headers.clone(), Path(row.id), None)
             .await
             .unwrap_err(),
         StatusCode::NOT_FOUND
@@ -188,7 +245,7 @@ async fn ming_single_use_and_revocation() -> Result<()> {
     user.role = Set("viewer".into());
     user.update(&hub.db).await?;
     assert_eq!(
-        invite(State(hub.clone()), headers, Path(row.id))
+        invite(State(hub.clone()), headers, Path(row.id), None)
             .await
             .unwrap_err(),
         StatusCode::FORBIDDEN

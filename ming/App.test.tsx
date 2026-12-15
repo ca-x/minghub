@@ -19,8 +19,21 @@ test("shows only the server until consent", async () => {
     urlScheme: link,
   });
   await app.waitFor("text:https://example.org/sub");
+  await app.openWithUrl(link.replace("example.org", "second.example.org"));
+  await app.waitFor("text:https://second.example.org/sub");
   await app.openWithUrl(link.replace("https", "http"));
   expect(app.texts()).toContain("Check the setup link or QR code.");
+});
+test("desktop can paste a Ming link without redeeming it", async () => {
+  const app = await open("./App.tsx", {
+    locale: "en-US",
+    platform: "linux",
+    clipboard:
+      "ming://join?v=1&hub=https%3A%2F%2Fexample.org&code=0023f975-409d-4e89-9388-95b159544524",
+  });
+  await app.press("id:paste");
+  await app.waitFor("text:https://example.org");
+  expect(app.texts().join(" ")).not.toContain("0023f975");
 });
 test("ELY palette and stored preferences at compact width", async () => {
   const app = await open("./App.tsx", {

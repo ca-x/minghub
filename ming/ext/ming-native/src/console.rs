@@ -68,6 +68,9 @@ impl Console {
         match data["error"].as_str() {
             Some("authorization_pending") => bail!("pending"),
             Some("access_denied") => bail!("denied"),
+            Some("invalid_grant") if refresh => bail!("sessionExpired"),
+            Some("expired_token") => bail!("expired"),
+            Some("server_error" | "temporarily_unavailable") => bail!("failed"),
             Some(_) => bail!("login"),
             _ => {}
         }
@@ -86,13 +89,18 @@ impl Console {
         if self.deadline.is_none_or(|t| t <= Instant::now()) {
             self.token(true).await?
         }
-        let mut req = http()?
-            .request(method, format!("{}/{}", self.base, path))
-            .bearer_auth(&self.access);
-        if !body.is_null() {
-            req = req.json(&body)
+        let client = http()?;
+        let url = format!("{}/{}", self.base, path);
+        let request = |access: &str| {
+            let req = client.request(method.clone(), &url).bearer_auth(access);
+            if body.is_null() { req } else { req.json(&body) }
+        };
+        let mut res = request(&self.access).send().await?;
+        if res.status().as_u16() == 401 && !self.refresh.is_empty() {
+            // Hub access tokens are short-lived and may be lost at server restart.
+            self.token(true).await?;
+            res = request(&self.access).send().await?;
         }
-        let res = req.send().await?;
         ensure!(res.status().as_u16() != 409, "conflict");
         ensure!(
             res.status().as_u16() != 422 || body["ipv4_cidr"].is_null(),

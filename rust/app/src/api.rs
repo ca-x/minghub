@@ -29,6 +29,7 @@ mod services;
 mod settings;
 mod sites;
 mod ssh;
+mod subnet;
 mod wireguard;
 use ssh::terminal;
 #[cfg(test)]
@@ -926,6 +927,9 @@ async fn apply(
                 network_secret
             };
             let existing = network::Entity::find().all(&tx).await.map_err(internal)?;
+            let reserved = address_hold::reserved_subnets(&tx, None)
+                .await
+                .map_err(internal)?;
             if existing
                 .iter()
                 .any(|net| net.workspace == *workspace && net.name == name)
@@ -933,21 +937,18 @@ async fn apply(
                 return Err(StatusCode::CONFLICT);
             }
             let subnet = if let Some(cidr) = ipv4_cidr {
-                let ip = cidr
-                    .strip_suffix("/24")
-                    .and_then(|s| s.parse::<std::net::Ipv4Addr>().ok())
-                    .filter(|ip| ip.is_private() && ip.octets()[3] == 0)
-                    .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
-                let [a, b, c, _] = ip.octets();
-                let prefix = format!("{a}.{b}.{c}");
-                if existing.iter().any(|net| net.subnet == prefix) {
+                let prefix = subnet::prefix(&cidr).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+                if existing.iter().any(|net| net.subnet == prefix) || reserved.contains(&prefix) {
                     return Err(StatusCode::CONFLICT);
                 }
                 prefix
             } else {
                 (1..=254)
                     .map(|index| format!("10.77.{index}"))
-                    .find(|candidate| existing.iter().all(|net| net.subnet != *candidate))
+                    .find(|candidate| {
+                        !reserved.contains(candidate)
+                            && existing.iter().all(|net| net.subnet != *candidate)
+                    })
                     .ok_or(StatusCode::CONFLICT)?
             };
             let embedded = peer.is_empty();
@@ -1780,6 +1781,8 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/audit", post(logs))
         .route("/api/history/{id}/{target}", get(versions))
         .route("/api/deleted-devices/{id}", get(deleted_devices))
+        .route("/api/network-subnet/{id}/preview", post(subnet::preview))
+        .route("/api/network-subnet/{id}/apply", post(subnet::apply))
         .route("/api/ming/invite/{id}", post(ming::invite))
         .route("/api/ming/redeem", post(ming::redeem))
         .route("/api/access/{id}", post(access))

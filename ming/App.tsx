@@ -514,20 +514,21 @@ function App() {
   }
   Storage.getItem("remember").then(async (flag) => {
     await storedName;
+    const enabled = flag === "1" || (isAvailable && flag !== "0");
     if (isAvailable) {
       await readService();
       resumeStartup.set(
-        flag === "1" && (await Storage.getItem("resumeStartup")) === "1",
+        enabled && (await Storage.getItem("resumeStartup")) === "1",
       );
     }
-    if (flag !== "1") {
+    if (!enabled) {
       if (platform.os === "ios")
         await run(async () => update(await call("status")));
       return;
     }
-    rememberLogin.set(true);
     await run(async () => {
       const restored = await call("restore");
+      rememberLogin.set(true);
       update(await call("status"));
       if (
         resumeStartup() &&
@@ -649,10 +650,8 @@ function App() {
     files.clear();
     local.set("");
     update(await call("logout"));
-    rememberLogin.set(false);
     resumeStartup.set(false);
     await Storage.removeItem("resumeStartup");
-    await Storage.removeItem("remember");
     selected.set(null);
     details.set(null);
     networks.set([]);
