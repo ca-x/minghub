@@ -50,7 +50,7 @@ def prepare(tmp):
         if not manifests:
             continue
         for path in [source / 'Cargo.toml', source / 'easytier/Cargo.toml']:
-            relative = os.path.relpath(manifests[0].parent, path.parent)
+            relative = Path(os.path.relpath(manifests[0].parent, path.parent)).as_posix()
             text = re.sub(r'git = "' + re.escape(url) + r'"(?:, (?:rev|branch) = "[^"]+")?',
                           f'path = "{relative}"', path.read_text())
             path.write_text(text)

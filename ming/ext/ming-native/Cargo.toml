@@ -1,0 +1,50 @@
+[package]
+name = "ming-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+default=["gui"]
+gui=["dep:keyring","dep:nsh-core","dep:ely-nsh-ui","dep:nsh-icon","dep:nsh-icon-lucide","dep:nsh-extra"]
+
+[dependencies]
+nsh-core = {version="0.9.0",optional=true}
+ely-nsh-ui = {version="=0.2.1",optional=true}
+nsh-icon = {version="=0.2.5",optional=true}
+nsh-icon-lucide = {version="=0.2.5",optional=true}
+nsh-extra={optional=true,version="=0.9.0",features=["camera"]}
+anyhow = "1"
+easytier = { path = "../../../.upstream/source/easytier", default-features = false, features = ["management","ring-crypto","zstd","smoltcp","extended-services","wireguard","tun"] }
+tokio = { version="1",features=["full"] }
+uuid = { version="1",features=["v4"] }
+url = "2"
+serde = { version="1",features=["derive"] }
+serde_json = "1"
+semver = "1"
+reqwest = {version="0.12",default-features=false,features=["json","rustls-tls"]}
+rqrr="0.10"
+image={version="0.25",default-features=false,features=["jpeg","png"]}
+[profile.dev]
+debug=0
+
+[target.'cfg(target_os = "android")'.dependencies]
+nsh-platform-android = {version="=0.9.0",default-features=false}
+ndk-context = "0.1.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = {optional=true,version="3.6",features=["sync-secret-service","crypto-rust"]}
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+keyring = {optional=true,version="3.6",features=["apple-native"]}
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = {optional=true,version="3.6",features=["windows-native"]}
+
+[dev-dependencies]
+qrcode={version="0.14",default-features=false,features=["image"]}
+
+[build-dependencies]
+cc="1"

@@ -116,6 +116,7 @@ async fn shared_networks_and_wireguard() -> Result<()> {
             state.clone(),
             headers.clone(),
             Json(Change::Create {
+                ipv4_cidr: None,
                 network_name: String::new(),
                 network_secret: secret.into(),
                 name: name.into(),
@@ -521,6 +522,7 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         StatusCode::BAD_REQUEST
     );
     let create = Change::Create {
+        ipv4_cidr: None,
         network_name: "remote-mesh".into(),
         network_secret: "external-test-key".into(),
         shared: false,

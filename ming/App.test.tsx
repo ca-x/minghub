@@ -1,0 +1,163 @@
+import { expect, open, test } from "nsh/test";
+test("settings and language", async () => {
+  const app = await open("./App.tsx", {
+    localeSettings: { languages: ["en"] },
+  });
+  expect(app.texts()).toContain("ming");
+  await app.press("Settings");
+  await app.press("Dark");
+  await app.press("简体中文");
+  expect(app.texts()).toContain("鸣");
+  await app.press("网络");
+  expect(app.texts()).toContain("控制台地址");
+});
+test("shows only the server until consent", async () => {
+  const link =
+    "ming://join?v=1&hub=https%3A%2F%2Fexample.org%2Fsub&code=0023f975-409d-4e89-9388-95b159544524";
+  const app = await open("./App.tsx", {
+    localeSettings: { languages: ["en"] },
+    urlScheme: link,
+  });
+  await app.waitFor("text:https://example.org/sub");
+  await app.openWithUrl(link.replace("https", "http"));
+  expect(app.texts()).toContain("Check the setup link or QR code.");
+});
+test("ELY palette and stored preferences at compact width", async () => {
+  const app = await open("./App.tsx", {
+    width: 350,
+    height: 660,
+    storage: { palette: "cyanotype", theme: "2", language: "2" },
+  });
+  await app.press("Settings");
+  await app.press("CYANOTYPE");
+  await app.press("COBALT");
+  await app.waitUntil(() => app.storage().palette === "cobalt");
+  expect(app.storage().theme).toBe("2");
+});
+test("telemetry is opt-in and independent of updates", async () => {
+  const app = await open("./App.tsx", {
+    width: 390,
+    height: 850,
+    platform: "android",
+    locale: "en-US",
+  });
+  await app.press("Settings");
+  await app.press("Share usage statistics");
+  await app.waitUntil(() => app.storage().telemetry === "1");
+  await app.press("Share usage statistics");
+  await app.waitUntil(() => app.storage().telemetry === "0");
+  expect(
+    Boolean(
+      app.storage().automatic ||
+      app.storage().lastReport ||
+      app.storage().lastCheck,
+    ),
+  ).toBe(false);
+});
+test("rotation keeps navigation and long addresses reachable", async () => {
+  const app = await open("./App.tsx", {
+    width: 320,
+    height: 568,
+    platform: "ios",
+    locale: "zh-CN",
+    clipboard:
+      "tcp://a-long-address-for-the-device.example.org:22020/dek_hidden",
+  });
+  await app.press("id:paste");
+  await app.waitFor(
+    "text:tcp://a-long-address-for-the-device.example.org:22020",
+  );
+  await app.setViewport(568, 320);
+  await app.scroll("id:content", 600);
+  expect(app.layout("id:connect")?.clipped).toBe(false);
+  await app.press("设置");
+  await app.scroll("id:content", 1000);
+  expect(app.layout("id:updates")?.clipped).toBe(false);
+  await app.setViewport(320, 568);
+  expect(app.layout("网络")?.clipped).toBe(false);
+});
+
+test("inspect local node and return without modifying the network", async () => {
+  const calls: string[] = [];
+  const replies: Record<string, object> = {
+    restore: { account: true },
+    status: { state: "offline" },
+    poll: { user: { display_name: "test-user" } },
+    networks: [{ name: "Studio", id: "1", ipv4_cidr: "10.1.1.0/24" }],
+    detail: {
+      nodes: [
+        {
+          id: "node-1",
+          hostname: "Studio-NAS",
+          ipv4_addr: "10.1.1.4",
+          os: "linux",
+          status: "online",
+        },
+      ],
+      routes: [],
+      local: "node-1",
+    },
+    config: {
+      effective: { ipv4: "10.1.1.4", latency_first: true },
+      apply_status: "applied",
+      assigned_subnet_routes: [{ cidr: "192.168.1.0/24" }],
+    },
+  };
+  const app = await open("./App.tsx", {
+    width: 390,
+    height: 800,
+    locale: "en-US",
+    platform: "android",
+    storage: { remember: "1", hub: "https://example.org" },
+    modules: {
+      "ming-native": {
+        "Ming.command": (action: string) => {
+          calls.push(action);
+          return JSON.stringify(replies[action] ?? {});
+        },
+      },
+    },
+  });
+  await app.press("Networks");
+  await app.waitFor("Studio");
+  await app.press("Studio");
+  await app.waitFor("Studio-NAS");
+  expect(app.texts().includes("JOIN")).toBe(false);
+  await app.press("Studio-NAS");
+  await app.waitFor("192.168.1.0/24");
+  await app.press("BACK");
+  await app.waitFor("Studio-NAS");
+  expect(
+    calls.includes("telemetry") ||
+      calls.includes("remove") ||
+      calls.includes("join"),
+  ).toBe(false);
+});
+test("manual update check never installs an unsigned build", async () => {
+  const app = await open("./App.tsx", {
+    width: 450,
+    height: 1050,
+    locale: "en-US",
+    platform: "linux",
+    modules: {
+      "ming-native": {
+        "Ming.command": (action: string) =>
+          JSON.stringify(
+            action === "updates"
+              ? {
+                  version: "2.0.0",
+                  url: "https://github.com/ca-x/minghub/releases/tag/ming-v2.0.0",
+                  manifest: "https://example.org/latest.json",
+                }
+              : {},
+          ),
+      },
+      "nsh/updater": { checkForUpdate: () => null },
+    },
+  });
+  await app.press("Settings");
+  await app.press("id:updates");
+  await app.waitFor("VIEW RELEASE");
+  expect(app.texts().join(" ").includes("2.0.0")).toBe(true);
+  expect(app.layout("DOWNLOAD AND INSTALL ON QUIT")).toBe(null);
+});

@@ -52,6 +52,7 @@ type Device = {
 }
 type User = { name: string; nickname: string | null; role: string; workspace: string }
 export type Overview = {
+  lazycat?: boolean
   maskAddresses: boolean | null
   workspaceName: string | null
   tier: number
@@ -108,6 +109,53 @@ function dnsName(data: Overview, net: Network, node: Device) {
   const domain = data.tier === 3 ? fields.dns?.domain || 'et.net' : 'et.net'
   const host = fields.hostname || node.hostname
   return host ? `${host}.${domain.replace(/\.$/, '')}` : ''
+}
+
+function MingInvite({ id, copy, request }: { id: number, copy: (link: string) => void, request: (path: string, body: object) => Promise<{ link: string, ttl: number }> }) {
+  const [link, setLink] = useState('')
+  const [pending, setPending] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [deadline, setDeadline] = useState(0)
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    if (!deadline) return
+    function tick() {
+      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+      setSeconds(left)
+      if (!left) { setLink(''); setDeadline(0) }
+    }
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => clearInterval(timer)
+  }, [deadline])
+  async function generate() {
+    setFailed(false)
+    setPending(true)
+    setLink('')
+    const start = Date.now()
+    try {
+      const result = await request(`ming/invite/${id}`, {})
+      if (!result.link.startsWith('ming://join?')) throw Error()
+      setDeadline(start + result.ttl * 1000)
+      setLink(result.link)
+    } catch { setFailed(true) }
+    finally { setPending(false) }
+  }
+  return <div className="stack">
+    <small>{t('使用鸣扫码或在本机打开。接入码仅可兑换一次，重新生成后旧码失效。')}</small>
+    {link && seconds > 0 && <div className="access-qr">
+      <QRCodeCanvas value={link} size={320} level="M" marginSize={4} role="img" aria-label={t('设备接入二维码')} />
+      <small>{seconds} s</small>
+    </div>}
+    {failed && <small role="alert">{t('无法生成接入码，请检查 MINGHUB_PUBLIC_URL 和配置服务器地址。')}</small>}
+    <div className="row">
+      {link && <>
+        <Button type="primary" onClick={() => { if (Date.now() < deadline) location.assign(link) }}>{t('打开鸣')}</Button>
+        <Button icon={<CopyIcon />} onClick={() => copy(link)}>{t('复制地址')}</Button>
+      </>}
+      <Button loading={pending} icon={<QrCodeIcon />} onClick={generate}>{t('生成一次性接入码')}</Button>
+    </div>
+  </div>
 }
 
 function AccessCode({ endpoint }: { endpoint: string }) {
@@ -840,7 +888,7 @@ function App() {
       {message}
       {deviceCode !== null && (
         <Card pattern="app-green">
-          <h2>{t('授权 Pro 客户端')}</h2>
+          <h2>{t('授权客户端')}</h2>
           <p>{t('请核对客户端上的设备码。仅允许本人发起的请求，授权后客户端可以使用当前账号的网络管理权限。')}</p>
           <form onSubmit={(event) => {
             const { code } = form(event)
@@ -849,7 +897,7 @@ function App() {
               await request('v1/auth/device/confirm', { code, approve })
               history.replaceState(null, '', location.pathname)
               setDeviceCode(null)
-              notify(approve ? t('已授权，请返回 Pro 客户端') : t('已拒绝授权'))
+              notify(approve ? t('已授权，请返回客户端') : t('已拒绝授权'))
             })
           }}>
             <Input name="code" required defaultValue={deviceCode} autoComplete="off" aria-label={t('设备码')} />
@@ -992,12 +1040,12 @@ function App() {
                       {key && (
                         <div className="stack">
                           <div className="network-sections" role="group" aria-label={t('客户端类型')}>
-                            {['core', 'pro'].map(type => (
+                            {['core', 'pro', 'ming'].map(type => (
                               <Button key={type} aria-pressed={client === type} type={client === type ? 'primary' : 'default'}
-                                onClick={() => setClient(type)}>{type === 'core' ? 'Core / GUI' : 'EasyTier Pro'}</Button>
+                                onClick={() => setClient(type)}>{type === 'core' ? 'Core / GUI' : type === 'ming' ? t('鸣') : 'EasyTier Pro'}</Button>
                             ))}
                           </div>
-                          {client === 'pro' ? <>
+                          {client === 'ming' ? <MingInvite key={net.id} id={net.id} copy={copy} request={request} /> : client === 'pro' ? <>
                             <strong>{t('配置服务器地址')}</strong>
                             <div className="row spread">
                               <div className="address"><Address>{server}</Address></div>
@@ -1427,7 +1475,7 @@ function App() {
             <p>{t('检查从服务器发起。回连成功不代表公网可达；路由器不支持 NAT 回环时，回连也可能失败。')}</p>
             {data.networks.filter(item => item.embedded).map(item => (
               <RelayCheck key={`${item.id}:${data.host}`} name={item.name} peer={item.peer} host={data.host!}
-                control={data.port} check={() => request(`check/${item.id}`, {})} />
+                lazycat={data.lazycat === true} control={data.port} check={() => request(`check/${item.id}`, {})} />
             ))}
             <h3>{t('外网验证')}</h3>
             <p>{t('用手机热点连接电脑，在官方客户端填入配置地址。确认收到心跳后，在连接诊断中核对中继地址与传输协议。')}</p>

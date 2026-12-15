@@ -1,0 +1,65 @@
+{
+  "name": "ming",
+  "id": "app.minghub.ming",
+  "version": "0.1.0",
+  "build": 1,
+  "theme": "theme.json",
+  "schemes": [
+    "ming"
+  ],
+  "dependencies": {
+    "ming-native": {
+      "path": "ext/ming-native"
+    },
+    "ely-nsh-ui": "=0.2.1",
+    "nsh-icon": "=0.2.5",
+    "nsh-icon-lucide": "=0.2.5",
+    "nsh-extra": {
+      "version": "=0.9.0",
+      "features": [
+        "camera"
+      ]
+    }
+  },
+  "singleInstance": true,
+  "icon": {
+    "windows": "assets/ming.png",
+    "linux": "assets/ming.png",
+    "macos": "assets/ming.png",
+    "android": "assets/ming.png",
+    "ios": "assets/ios.png"
+  },
+  "android": {
+    "allowBackup": false,
+    "permissions": [
+      "FOREGROUND_SERVICE",
+      "FOREGROUND_SERVICE_SYSTEM_EXEMPTED"
+    ],
+    "libraries": [
+      "android/build/ming.jar"
+    ],
+    "application": [
+      "<service android:name=\"app.minghub.ming.MingVpn\" android:permission=\"android.permission.BIND_VPN_SERVICE\" android:exported=\"false\" android:foregroundServiceType=\"systemExempted\"><intent-filter><action android:name=\"android.net.VpnService\"/></intent-filter></service>"
+    ]
+  },
+  "ios": {
+    "infoPlist": {
+      "NSCameraUsageDescription": "Scan a ming setup code to join a network."
+    },
+    "entitlements": {
+      "com.apple.developer.networking.networkextension": [
+        "packet-tunnel-provider"
+      ]
+    },
+    "extensions": [
+      {
+        "path": "ios/build/MingTunnel.appex",
+        "entitlements": {
+          "com.apple.developer.networking.networkextension": [
+            "packet-tunnel-provider"
+          ]
+        }
+      }
+    ]
+  }
+}

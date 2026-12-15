@@ -2,7 +2,7 @@
 
 # 鸣枢 · MingHub
 
-[English](README.en.md) · [下载 Linux 版与离线镜像](https://github.com/ca-x/minghub/releases/latest) · [懒猫微服与公网中继](https://github.com/lazycat-contrib/minghub-lzcapp) · [安全部署](SECURITY.md) · [源码构建](docs/build.md)
+[English](README.en.md) · [下载 Linux 版与离线镜像](https://github.com/ca-x/minghub/releases/latest) · [懒猫微服与公网中继](https://github.com/lazycat-contrib/minghub-lzcapp) · [安全部署](SECURITY.md) · [源码构建](docs/build.md) · [鸣客户端与 ming-cli](ming/README.md)
 
 用一台服务器管理家里、办公室和随身设备上的 EasyTier。你可以在网页上批准设备、分配固定 IP，让家里的小主机共享局域网，再从笔记本访问 NAS。两台设备无法直连时，可以用 MingHub 自带的中继。
 

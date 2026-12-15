@@ -1,0 +1,24 @@
+[package]
+name = "ming-cli"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+ming-native = {path="../ext/ming-native",default-features=false}
+anyhow="1"
+crossterm="0.29"
+ratatui={version="0.30",default-features=false,features=["crossterm","unstable-rendered-line-info"]}
+tokio={version="1",features=["rt-multi-thread","macros","sync","time"]}
+serde_json="1"
+uuid={version="1",features=["v4"]}
+dirs="6"
+sys-locale="0.3"
+
+[profile.dev]
+debug=0
+
+[target.'cfg(unix)'.dependencies]
+libc="0.2"

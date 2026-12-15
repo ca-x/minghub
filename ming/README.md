@@ -1,0 +1,73 @@
+# 鸣 · ming
+
+鸣是 MingHub 的图形客户端，使用 NSH、ELY 和 EasyTier。终端客户端 `ming-cli` 与图形版共享 Rust 连接核心和中英文词典。当前为开发版。平台验证范围见 [体验审查](REVIEW.md)。
+
+## 接入一台设备
+
+1. 在 MingHub 配置可从设备访问的 HTTPS 地址 `MINGHUB_PUBLIC_URL` 和配置服务地址。开发时也接受本机回环 HTTP。
+2. 在网络的接入信息里点「生成一次性接入码」。手机打开鸣扫码，桌面可直接点「打开鸣」，也可复制到客户端粘贴。
+3. 核对服务器地址和本机名称，再点「连接」。首次使用移动 VPN 需要系统授权。等待接入时，在控制台批准设备。
+4. 打开连接页查看虚拟地址、最近的收发速率、流量和延迟。实例运行仅表示本地实例已启动，实际可达性还取决于对端和路由。
+
+私有协议为 `ming://join?v=1&hub=<编码后的地址>&code=<一次性接入码>`。接入码有效期 120 秒，只能兑换一次。同一账号为同一网络重新生成会撤销旧码。服务端重启会清空内存中的接入码。多实例部署需把签发和兑换路由到同一进程。二维码本身也可用于加入，请勿公开分享。
+
+也可以直接导入 `tcp://host:22020/token`。这种地址包含长期凭据，请勿粘贴到聊天、日志、命令行参数或公开截图。
+
+## 账号与桌面设置
+
+在「网络」中输入控制台地址，用浏览器确认授权码。选择注册本机后等待首次心跳，再选择网络加入。还可以添加已注册设备，查看节点配置与子网路由，移除节点或删除网络。新建网络时网段可留空自动分配，也可指定尚未使用的私有 IPv4 `/24` 网段。移除和删除影响服务端，请核对确认框中的名称。
+
+「设置」提供 ELY 主题、明暗模式、语言和系统密钥库。凭据保存默认关闭。开启后使用平台密钥库，Android 通过 Keystore 加密。桌面支持登录时启动和最小化到托盘。Linux 桌面需要 Secret Service 才能保存凭据。使用系统 TUN 需要相应网络权限，Windows 还需要同架构 Wintun。
+
+## 终端
+
+直接运行 `ming-cli`。按 Tab 切页，I 切换语言，Esc 取消，Q 退出。PgUp 和 PgDn 滚动。建议终端至少 32 列 11 行。
+
+| 页面 | 操作 |
+| --- | --- |
+| 连接 | C 粘贴接入链接，Enter 预览，Y 确认。L 登录，D 断开，R 重连，X 退出账号 |
+| 网络 | B 注册本机，N 创建网络，上下选中，Enter 查看详情，J 加入，Delete 确认删除 |
+| 后台服务 | S 输入地址启动，R 刷新，D 后按 Y 停止。退出界面后服务继续运行 |
+| 连接记录 | U 检查更新，T 开关使用统计 |
+
+```sh
+ming-cli --lang zh-CN
+ming-cli --lang en check-update
+ming-cli daemon start --config /path/to/private-link
+ming-cli daemon status
+ming-cli daemon stop
+ming-cli daemon run --config /path/to/private-link
+```
+
+配置文件只有一行接入链接，Unix 权限设为 0600。省略 `--config` 时通过标准输入传入。服务管理器使用前台运行的 `daemon run`。需要重启后重新连接时，请通过受保护的配置提供可重复使用的凭据。CLI 不保存输入的接入链接。前台与后台共享设备标识，同一数据目录只允许一条活动连接。
+
+`MING_LANG` 设置语言，`MING_DEVICE_NAME` 设置设备名，`MING_CLI_HOME` 指定应用的私有数据目录。状态文件包含配置服务器地址、网络地址和路由，请限制目录访问权限。
+
+## 使用统计和更新
+
+- 使用统计默认关闭。图形版在「设置」关闭，终端在「连接记录」按 T 关闭。仅登录账号后才向当前 MingHub 发送，独立链接模式和后台服务不主动报告。关闭后停止后续报告，正在发送的请求可能已到达。
+- 报告仅含客户端类型、版本、操作系统和 CPU 架构。请求使用现有登录会话认证，服务器可以识别请求账号，接入层也可能记录来源 IP。统计内容不含安装 ID、设备名、节点、地址、网络配置、密钥和流量。客户端成功上报后间隔至少 24 小时。
+- 管理员通过 `GET /api/v1/ming/telemetry` 查看本工作区当天汇总，数据是报告次数。服务端只在内存中累计，按 UTC 日切换，重启清空，无数据库迁移。
+- 自动检查更新独立控制，默认关闭。开启后每天查询 GitHub Releases。图形版与 CLI 均只识别本仓库已公开的稳定 `ming-vX.Y.Z` 版本。CLI 和未配置签名的版本提供发布页链接。可安装的桌面包经 NSH 验证并由用户确认下载后，在退出时安装。
+
+## 构建和测试
+
+需要 Rust stable、protoc、Python 3、NSH 0.9.0。先按 [服务端构建说明](../docs/build.md) 准备环境。在仓库根目录运行以下命令。
+
+```sh
+python3 scripts/prepare.py
+cargo build --locked --manifest-path ming/cli/Cargo.toml
+cargo test --locked --manifest-path ming/cli/Cargo.toml
+python3 ming/cli/test-tui.py
+(cd ming && nsh check && nsh test && nsh build)
+npm ci --prefix web
+npm run build --prefix web
+cargo build -p minghub
+bash ming/test-hub.sh
+```
+
+终端集成测试需要 Unix 伪终端。服务端联调使用临时 SQLite、随机管理员密码和本机端口。Android 先执行 `ming/android/build.sh`，iOS 在有 Xcode 的 macOS 上执行 `ming/ios/build.sh`。iOS 应用和 Tunnel 扩展都需要具备 Network Extension 权限的签名描述文件。
+
+独立工作流 [ming.yml](../.github/workflows/ming.yml) 支持手动触发和 `ming-v*` 标签。保持 nsh.json、ming-native 和 ming-cli 的版本一致。标签构建创建草稿，保留服务器的 latest。当前 Android 为调试签名，iOS 为未签名应用包，不能直接分发给最终用户。
+
+如需桌面自更新，用 `nsh keygen` 生成专用签名密钥。将公钥文件内容配置为仓库变量 `MING_UPDATE_PUBLIC_KEY`，私钥内容配置为 Actions 密钥 `MING_UPDATE_SECRET_KEY`，切勿提交私钥。客户端固定公钥，签名清单按发布标签获取。轮换公钥前需安排旧版本的升级路径。

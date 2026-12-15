@@ -2,7 +2,7 @@
 
 # MingHub
 
-[简体中文](README.md) · [Downloads](https://github.com/ca-x/minghub/releases/latest) · [LazyCat relay](https://github.com/lazycat-contrib/minghub-lzcapp) · [Security notes (Chinese)](SECURITY.md) · [Build and configuration](docs/build.md)
+[简体中文](README.md) · [Downloads](https://github.com/ca-x/minghub/releases/latest) · [LazyCat relay](https://github.com/lazycat-contrib/minghub-lzcapp) · [Security notes (Chinese)](SECURITY.md) · [Build and configuration](docs/build.md) · [ming and ming-cli (Chinese)](ming/README.md)
 
 Manage EasyTier devices at home, at work and on the road from one server. Approve devices, assign fixed IPs and reach your home NAS through a subnet router. When two devices cannot connect directly, the built-in relay can carry their traffic.
 

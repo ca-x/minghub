@@ -191,7 +191,7 @@ export function Preferences() {
               ]}
             />
           </div>
-          <div className="row spread">
+          <div className="row appearance-footer">
             <small>{t('主题和明暗模式保存在此浏览器中。')}</small>
             <Button onClick={() => dialog.current?.close()}>{t('关闭')}</Button>
           </div>

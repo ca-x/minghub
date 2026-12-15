@@ -1,0 +1,922 @@
+import { services } from "./src/ui/services";
+import {
+  Clipboard,
+  windowSize,
+  effect,
+  Image,
+  List,
+  mount,
+  openUrl,
+  platform,
+  Scroll,
+  signal,
+  Storage,
+  Text,
+  UrlScheme,
+  View,
+} from "nsh";
+import { t, type TranslationKey } from "nsh/i18n";
+import { Application, isAvailable, Window } from "nsh/desktop";
+import { Camera } from "nsh-extra";
+import {
+  AlertDialog,
+  Banner,
+  Button,
+  Card,
+  DescriptionList,
+  List as NetworkList,
+  PasswordField,
+  Select,
+  Sparkline,
+  StatusDot,
+  Switch,
+  TabBar,
+  TextField,
+} from "ely/ui";
+import { Icon } from "nsh-icon";
+import {
+  Activity,
+  Network,
+  Settings,
+  ScanQrCode,
+  ShieldCheck,
+} from "nsh-icon-lucide";
+import { Ming } from "ming-native";
+import mark from "./assets/mark.png";
+import {
+  main,
+  preferences,
+  Preferences,
+  remember,
+  restore,
+  tray,
+} from "./src/ui/preferences";
+
+type Route = { host: string; ip: string; subnets: string[] };
+type Instance = {
+  id: string;
+  ip: string;
+  rx: number;
+  tx: number;
+  latency: number | null;
+  routes: Route[];
+};
+type Status = {
+  state: TranslationKey;
+  endpoint?: string;
+  rows?: Instance[];
+  saved?: boolean;
+};
+type NetworkRow = { id: string; name: string; ipv4_cidr: string };
+type Node = {
+  device_id: string;
+  id: string;
+  hostname: string;
+  ipv4_addr: string;
+  os: string;
+  status: "online" | "offline";
+};
+type NodeDetails = {
+  node: Node;
+  config: Record<string, string | boolean>;
+  phase: string;
+  routes: string[];
+};
+const fields: Record<string, TranslationKey> = {
+  ipv4: "ipv4",
+  hostname: "name",
+  no_tun: "noTun",
+  p2p_mode: "p2p",
+  latency_first: "lowLatency",
+  proxy_forward_by_system: "forward",
+  lazy_p2p: "lazyP2p",
+  need_p2p: "needP2p",
+  disable_sym_hole_punching: "disableSym",
+  hole_punch_udp_enabled: "udpHole",
+  hole_punch_tcp_enabled: "tcpHole",
+  kcp_input_enabled: "kcpIn",
+  quic_input_enabled: "quicIn",
+  magic_dns_enabled: "magicDns",
+  userspace_stack: "userspace",
+  quic_proxy_enabled: "quicProxy",
+  kcp_proxy_enabled: "kcpProxy",
+};
+const configValue = (value: string | boolean) =>
+  typeof value === "boolean"
+    ? t(value ? "on" : "off")
+    : value === "auto"
+      ? t("auto")
+      : value === "disabled"
+        ? t("off")
+        : String(value ?? "—");
+
+type Entry = { id: string; time: string; state: TranslationKey };
+type Removal = {
+  action: "remove" | "delete";
+  label: string;
+  node?: string;
+  id?: string;
+};
+const bytes = (n: number) =>
+  n < 1024
+    ? n + " B"
+    : n < 1048576
+      ? (n / 1024).toFixed(1) + " KiB"
+      : (n / 1048576).toFixed(1) + " MiB";
+const mobile = platform.os === "android" || platform.os === "ios";
+
+function App() {
+  const compact = () => windowSize().width < 380;
+  const page = signal(0),
+    input = signal(""),
+    name = signal("ming-" + platform.os),
+    hub = signal("");
+  const status = signal<Status>({ state: "offline" }),
+    busy = signal(false),
+    error = signal<TranslationKey | null>(null);
+  const history = signal<Entry[]>([]),
+    username = signal(""),
+    code = signal(""),
+    verification = signal("");
+  const networks = signal<NetworkRow[]>([]),
+    selected = signal<NetworkRow | null>(null),
+    network = signal("");
+  const nodes = signal<Node[]>([]),
+    routes = signal<string[]>([]),
+    confirm = signal<Removal | null>(null);
+  const cidr = signal(""),
+    device = signal(""),
+    managed = signal<{ title: string; value: string }[] | null>(null);
+  const local = signal(""),
+    details = signal<NodeDetails | null>(null);
+  const rates = signal<number[]>([]);
+  let sample: { time: number; total: number; key: string } | undefined;
+  const rememberLogin = signal(false);
+  const { Panel, release } = services(() => !!username());
+  let auth = 0,
+    reading = false;
+  const machine = (async () => {
+    const stored = await Storage.getItem("machine");
+    if (stored) return stored;
+    const id = Ming.machine();
+    await Storage.setItem("machine", id);
+    return id;
+  })();
+  Storage.getItem("name").then((v) => {
+    if (v) name.set(v);
+  });
+  Storage.getItem("hub").then((v) => {
+    if (v) hub.set(v);
+  });
+  const online = () => status().state !== "offline";
+  const preview = () => Ming.preview(input());
+  const importLink = (url: string) => {
+    restore();
+    page.set(0);
+    if (!Ming.preview(url)) {
+      input.set("");
+      error.set("invalid");
+      return;
+    }
+    input.set(url);
+    error.set(online() ? "stopFirst" : null);
+  };
+  effect(() => UrlScheme.on("open", (e) => importLink(e.url)));
+  function update(s: Status) {
+    if (s.state !== status().state) {
+      const now = new Date();
+      history.set(
+        [
+          {
+            id: Ming.machine(),
+            time: now.toLocaleTimeString(),
+            state: s.state,
+          },
+          ...history(),
+        ].slice(0, 40),
+      );
+    }
+    const rows = s.rows ?? [];
+    const key = rows.map((row) => row.id).join(",");
+    const total = rows.reduce((sum, row) => sum + row.rx + row.tx, 0);
+    const time = Date.now();
+    if (
+      sample &&
+      key &&
+      key === sample.key &&
+      total >= sample.total &&
+      time > sample.time
+    ) {
+      const rate =
+        ((total - sample.total) * 1000) / (time - sample.time) / 1024;
+      rates.set([...rates(), Math.round(rate * 10) / 10].slice(-24));
+    } else rates.set([]);
+    sample = { key, time, total };
+    status.set(s);
+  }
+  async function call(action: string, params: object = {}) {
+    const result = JSON.parse(
+      await Ming.command(
+        action,
+        JSON.stringify({ machine: await machine, name: name(), ...params }),
+      ),
+    );
+    if (result.error) {
+      if (result.error === "loginRequired") {
+        details.set(null);
+        username.set("");
+        selected.set(null);
+        networks.set([]);
+      }
+      throw result.error;
+    }
+    return result;
+  }
+  async function run(task: () => Promise<void>) {
+    if (busy()) return;
+    busy.set(true);
+    error.set(null);
+    try {
+      await task();
+    } catch (e) {
+      if (e === "vault") update(await call("status"));
+      error.set(typeof e === "string" ? (e as TranslationKey) : "failed");
+    } finally {
+      busy.set(false);
+    }
+  }
+  effect(() => {
+    const timer = setInterval(async () => {
+      if (reading || busy() || !online()) return;
+      reading = true;
+      try {
+        update(await call("status"));
+      } catch {
+        error.set("failed");
+      } finally {
+        reading = false;
+      }
+    }, 2500);
+    return () => clearInterval(timer);
+  });
+  async function scan() {
+    try {
+      if (!(await Camera.available())) throw Error();
+      const photo = await Camera.takePhoto({ maxDimension: 2048 });
+      if (photo)
+        importLink(
+          await Ming.scan(new Uint8Array(await photo.file.arrayBuffer())),
+        );
+    } catch {
+      error.set("camera");
+    }
+  }
+  async function connect(action: string) {
+    update(await call(action, { input: input() }));
+    if (action === "connect") input.set("");
+    await Storage.setItem("name", name());
+  }
+  Storage.getItem("remember").then(async (flag) => {
+    if (flag !== "1") {
+      if (platform.os === "ios")
+        await run(async () => update(await call("status")));
+      return;
+    }
+    rememberLogin.set(true);
+    await run(async () => {
+      const restored = await call("restore");
+      update(await call("status"));
+      if (restored.account) {
+        const me = await call("poll");
+        username.set(me.user.display_name);
+        await refresh();
+      }
+    });
+  });
+  async function refresh() {
+    networks.set(await call("networks"));
+  }
+  async function inspect(net: NetworkRow) {
+    const result = await call("detail", { id: net.id });
+    managed.set(null);
+    device.set("");
+    local.set(result.local ?? "");
+    details.set(null);
+    nodes.set(result.nodes);
+    routes.set(result.routes.map((r: { cidr: string }) => r.cidr));
+    selected.set(net);
+  }
+  async function loadDevices() {
+    const devices: { id: string; hostname: string; os: string }[] =
+      await call("devices");
+    managed.set(
+      devices
+        .filter((d) => !nodes().some((n) => n.device_id === d.id))
+        .map((d) => ({
+          title: [d.hostname, d.os, d.id.slice(-6)].filter(Boolean).join(" · "),
+          value: d.id,
+        })),
+    );
+  }
+  async function inspectNode(node: Node) {
+    const data = await call("config", { node: node.id });
+    details.set({
+      node,
+      config: data.effective,
+      phase: data.apply_status,
+      routes: data.assigned_subnet_routes.map((r: { cidr: string }) => r.cidr),
+    });
+  }
+  function cancel() {
+    auth++;
+    code.set("");
+    verification.set("");
+  }
+  async function login() {
+    const grant = await call("login", { hub: hub() });
+    await Storage.setItem("hub", hub());
+    const generation = ++auth;
+    code.set(grant.code);
+    verification.set(grant.url);
+    const end = Date.now() + grant.ttl * 1000;
+    const poll = async () => {
+      if (auth !== generation) return;
+      if (Date.now() >= end) {
+        cancel();
+        error.set("expired");
+        return;
+      }
+      try {
+        const me = await call("poll");
+        if (auth !== generation) return;
+        cancel();
+        username.set(me.user.display_name);
+        await refresh();
+      } catch (e) {
+        if (auth !== generation) return;
+        if (e === "pending") {
+          setTimeout(poll, grant.interval * 1000);
+          return;
+        }
+        cancel();
+        error.set(e as TranslationKey);
+      }
+    };
+    setTimeout(poll, grant.interval * 1000);
+    await openUrl(grant.url);
+  }
+  async function remove() {
+    const target = confirm();
+    confirm.set(null);
+    if (!target) return;
+    await call(target.action, target);
+    if (target.action === "delete") {
+      selected.set(null);
+      await refresh();
+    } else if (selected()) await inspect(selected()!);
+  }
+  async function logout() {
+    cancel();
+    update(await call("logout"));
+    rememberLogin.set(false);
+    await Storage.removeItem("remember");
+    selected.set(null);
+    details.set(null);
+    networks.set([]);
+    nodes.set([]);
+    routes.set([]);
+    username.set("");
+    input.set("");
+    history.set([]);
+  }
+  return (
+    <View
+      class="flex-1 bg-background"
+      style={{
+        paddingTop: "env(safe-area-inset-top)",
+        paddingBottom: "env(safe-area-inset-bottom)",
+        paddingLeft: "env(safe-area-inset-left)",
+        paddingRight: "env(safe-area-inset-right)",
+      }}
+    >
+      <View
+        class="flex-1 w-full self-center"
+        style={{
+          maxWidth: 720,
+          gap: compact() ? 12 : 16,
+          paddingTop: compact() ? 10 : 16,
+          paddingHorizontal: compact() ? 14 : 20,
+        }}
+      >
+        <View class="flex-row items-center gap-3">
+          <Image
+            src={mark}
+            style={{ width: compact() ? 42 : 52, height: compact() ? 42 : 52 }}
+          />
+          <Text class="text-2xl font-bold text-foreground flex-1">
+            {t("brand")}
+          </Text>
+          <StatusDot
+            variant={
+              status().state === "running"
+                ? "online"
+                : status().state === "fault"
+                  ? "busy"
+                  : online()
+                    ? "idle"
+                    : "offline"
+            }
+            label={t(status().state)}
+          />
+        </View>
+        {release() && page() !== 2 && (
+          <Button
+            label={t("available") + " " + release()!.version}
+            onPress={() => page.set(2)}
+          />
+        )}
+        {error() && (
+          <Banner
+            variant="warning"
+            message={t(error()!)}
+            dismiss={t("cancel")}
+            onDismiss={() => error.set(null)}
+          />
+        )}
+        <Scroll testID="content" class="flex-1" contentClass="gap-4 pb-6">
+          <View class="flex-row items-center gap-2">
+            <Icon
+              icon={[Activity, Network, Settings][page()]}
+              size={20}
+              class="text-foreground"
+            />
+            <Text class="text-lg font-semibold text-foreground">
+              {[t("device"), t("networks"), t("settings")][page()]}
+            </Text>
+          </View>
+          {page() === 0 && (
+            <View class="gap-4">
+              {!online() && (
+                <View class="gap-4">
+                  <TextField
+                    label={t("name")}
+                    value={name()}
+                    invalid={!name().trim() || name().length > 64}
+                    size="large"
+                    onChange={({ value }) => name.set(value)}
+                  />
+                  <View class="flex-row gap-2 items-center">
+                    {mobile && !compact() && (
+                      <Icon
+                        icon={ScanQrCode}
+                        size={20}
+                        class="text-foreground"
+                      />
+                    )}
+                    {mobile && (
+                      <Button
+                        testID="scan"
+                        class="flex-1"
+                        size="large"
+                        label={t("scan")}
+                        disabled={busy()}
+                        onPress={() => run(scan)}
+                      />
+                    )}
+                    <Button
+                      testID="paste"
+                      class="flex-1"
+                      size="large"
+                      label={t("paste")}
+                      disabled={busy()}
+                      onPress={() =>
+                        run(async () =>
+                          importLink((await Clipboard.readText()).trim()),
+                        )
+                      }
+                    />
+                  </View>
+                  <PasswordField
+                    invalid={!!input() && !preview()}
+                    label={t("address")}
+                    size="large"
+                    reveal={t("show")}
+                    value={input()}
+                    hint={
+                      input() && !preview()
+                        ? t("invalid")
+                        : "ming://join?…   ·   tcp://host:22020/token"
+                    }
+                    onChange={({ value }) => input.set(value.trim())}
+                  />
+                  {!!preview() && (
+                    <View class="gap-2">
+                      <View class="flex-row gap-2 items-center">
+                        <Icon icon={ShieldCheck} class="text-foreground" />
+                        <Text class="text-muted-foreground text-sm">
+                          {t("trust")}
+                        </Text>
+                      </View>
+                      <Text class="text-foreground font-semibold">
+                        {preview()}
+                      </Text>
+                    </View>
+                  )}
+                  <Button
+                    testID="connect"
+                    label={busy() ? t("connecting") : t("connect")}
+                    variant="primary"
+                    size="large"
+                    disabled={
+                      busy() ||
+                      !preview() ||
+                      !name().trim() ||
+                      name().length > 64
+                    }
+                    onPress={() => run(() => connect("connect"))}
+                  />
+                  {status().saved && (
+                    <Button
+                      label={t("resume")}
+                      disabled={busy()}
+                      onPress={() => run(() => connect("resume"))}
+                    />
+                  )}
+                </View>
+              )}
+              {online() && (
+                <View class="gap-3">
+                  {status().state === "waiting" && (
+                    <Banner message={t("waitingHelp")} />
+                  )}
+                  <Card
+                    title={t("server")}
+                    body={status().endpoint}
+                    meta={name()}
+                    variant="rail"
+                  />
+                  <Button
+                    label={t("disconnect")}
+                    size="large"
+                    disabled={busy()}
+                    onPress={() => run(() => connect("disconnect"))}
+                  />
+                  {rates().length >= 2 && (
+                    <Sparkline
+                      size={compact() ? "small" : "default"}
+                      label={t("traffic")}
+                      unit=" KiB/s"
+                      values={rates()}
+                    />
+                  )}
+                  <List
+                    each={status().rows ?? []}
+                    style={{
+                      height: Math.min(440, (status().rows?.length ?? 0) * 274),
+                    }}
+                    keyExtractor={(row) => row.id}
+                  >
+                    {(row) => (
+                      <View class="gap-2 py-2">
+                        <DescriptionList
+                          variant="cells"
+                          terms={[
+                            "IPv4",
+                            t("latency"),
+                            t("received"),
+                            t("sent"),
+                          ]}
+                          details={[
+                            row().ip || "—",
+                            row().latency
+                              ? (row().latency! / 1000).toFixed(1) + " ms"
+                              : "—",
+                            bytes(row().rx),
+                            bytes(row().tx),
+                          ]}
+                        />
+                        <Text class="text-muted-foreground text-sm">
+                          {row()
+                            .routes.map((r) =>
+                              [r.host, r.ip, ...r.subnets].join("  "),
+                            )
+                            .join("\n")}
+                        </Text>
+                      </View>
+                    )}
+                  </List>
+                </View>
+              )}
+              {!!history().length && (
+                <View class="gap-2">
+                  <Text class="text-foreground font-semibold">{t("logs")}</Text>
+                  <List each={history()} style={{ height: 120 }}>
+                    {(entry) => (
+                      <Text class="text-sm text-muted-foreground py-1">
+                        {entry().time} {t(entry().state)}
+                      </Text>
+                    )}
+                  </List>
+                </View>
+              )}
+            </View>
+          )}
+          {page() === 1 && (
+            <View class="gap-4">
+              {!username() && !code() && (
+                <View class="gap-3">
+                  <TextField
+                    label={t("hub")}
+                    placeholder="https://hub.example.com"
+                    value={hub()}
+                    variant="url"
+                    size="large"
+                    onChange={({ value }) => hub.set(value.trim())}
+                  />
+                  <Button
+                    testID="login"
+                    variant="primary"
+                    size="large"
+                    label={t("login")}
+                    disabled={busy() || !hub()}
+                    onPress={() => run(login)}
+                  />
+                </View>
+              )}
+              {!!code() && (
+                <View class="gap-3">
+                  <Card
+                    title={code()}
+                    body={t("pending")}
+                    action={t("open")}
+                    onAction={() => openUrl(verification())}
+                  />
+                  <Button label={t("cancel")} onPress={cancel} />
+                </View>
+              )}
+              {!!username() && !selected() && (
+                <View class="gap-3">
+                  <Card
+                    title={username()}
+                    body={hub()}
+                    action={t("refresh")}
+                    onAction={() => run(refresh)}
+                  />
+                  <Button
+                    label={t("register")}
+                    disabled={busy() || online()}
+                    onPress={() => run(() => connect("register"))}
+                  />
+                  <Button label={t("console")} onPress={() => openUrl(hub())} />
+                  <NetworkList
+                    label={t("networks")}
+                    items={networks().map((n) => n.name)}
+                    descriptions={networks().map((n) => n.ipv4_cidr)}
+                    empty={t("empty")}
+                    onSelect={({ value }) =>
+                      run(() => inspect(networks()[value]))
+                    }
+                  />
+                  <TextField
+                    label={t("network")}
+                    value={network()}
+                    onChange={({ value }) => network.set(value)}
+                  />
+                  <TextField
+                    label={t("cidr")}
+                    hint={t("cidrHelp")}
+                    placeholder="10.77.8.0/24"
+                    value={cidr()}
+                    onChange={({ value }) => cidr.set(value.trim())}
+                  />
+                  <Button
+                    label={t("create")}
+                    disabled={busy() || !network().trim()}
+                    onPress={() =>
+                      run(async () => {
+                        await call("create", {
+                          network: network(),
+                          cidr: cidr(),
+                        });
+                        cidr.set("");
+                        network.set("");
+                        await refresh();
+                      })
+                    }
+                  />
+                </View>
+              )}
+              {selected() && details() && (
+                <View class="gap-3">
+                  <Button label={t("back")} onPress={() => details.set(null)} />
+                  <Card
+                    title={details()!.node.hostname}
+                    body={
+                      details()!.node.os + " · " + t(details()!.node.status)
+                    }
+                    meta={t(
+                      details()!.phase === "applied"
+                        ? "applied"
+                        : details()!.phase === "failed"
+                          ? "applyFailed"
+                          : "applying",
+                    )}
+                    action={t("refresh")}
+                    onAction={() => run(() => inspectNode(details()!.node))}
+                  />
+                  <DescriptionList
+                    title={t("effective")}
+                    terms={Object.keys(details()!.config).map((k) =>
+                      fields[k] ? t(fields[k]) : k,
+                    )}
+                    details={Object.entries(details()!.config).map(([k, v]) =>
+                      k === "p2p_mode"
+                        ? configValue(v)
+                        : typeof v === "boolean"
+                          ? t(v ? "on" : "off")
+                          : String(v ?? "—"),
+                    )}
+                  />
+                  <Card
+                    title={t("routes")}
+                    body={details()!.routes.join("\n") || "—"}
+                  />
+                  <Button
+                    label={t("remove")}
+                    onPress={() =>
+                      confirm.set({
+                        action: "remove",
+                        label: details()!.node.hostname,
+                        node: details()!.node.id,
+                      })
+                    }
+                  />
+                </View>
+              )}
+              {selected() && !details() && (
+                <View class="gap-3">
+                  <Button
+                    label={t("back")}
+                    onPress={() => selected.set(null)}
+                  />
+                  <Card
+                    title={selected()!.name}
+                    body={selected()!.ipv4_cidr}
+                    action={t("refresh")}
+                    onAction={() => run(() => inspect(selected()!))}
+                  />
+                  {!local() && (
+                    <Button
+                      label={t("join")}
+                      variant="primary"
+                      disabled={busy()}
+                      onPress={() =>
+                        run(async () => {
+                          const net = selected()!;
+                          await call("join", { id: net.id });
+                          await inspect(net);
+                        })
+                      }
+                    />
+                  )}
+                  {!managed() ? (
+                    <Button
+                      label={t("addDevice")}
+                      disabled={busy()}
+                      onPress={() => run(loadDevices)}
+                    />
+                  ) : managed()!.length ? (
+                    <View class="gap-2">
+                      <Select
+                        label={t("addDevice")}
+                        size="large"
+                        items={managed()!}
+                        value={device()}
+                        placeholder={t("chooseDevice")}
+                        onChange={({ value }) => device.set(value)}
+                      />
+                      <Button
+                        label={t("addDevice")}
+                        disabled={busy() || !device()}
+                        onPress={() =>
+                          run(async () => {
+                            const net = selected()!;
+                            await call("join", {
+                              id: net.id,
+                              device: device(),
+                            });
+                            await inspect(net);
+                          })
+                        }
+                      />
+                    </View>
+                  ) : (
+                    <Text class="text-sm text-muted-foreground">
+                      {t("noDevices")}
+                    </Text>
+                  )}
+                  <NetworkList
+                    label={t("nodes")}
+                    items={nodes().map((n) => n.hostname)}
+                    descriptions={nodes().map((n) =>
+                      [
+                        n.id === local() ? t("device") : "",
+                        n.ipv4_addr,
+                        t(n.status),
+                      ]
+                        .filter(Boolean)
+                        .join(" · "),
+                    )}
+                    empty={t("noNodes")}
+                    onSelect={({ value }) =>
+                      run(() => inspectNode(nodes()[value]))
+                    }
+                  />
+                  <Card title={t("routes")} body={routes().join("\n") || "—"} />
+                  <Button
+                    label={t("delete")}
+                    onPress={() =>
+                      confirm.set({
+                        action: "delete",
+                        label: selected()!.name,
+                        id: selected()!.id,
+                      })
+                    }
+                  />
+                </View>
+              )}
+            </View>
+          )}
+          {page() === 2 && (
+            <View class="gap-4">
+              <Preferences />
+              <Switch
+                label={t("remember")}
+                checked={rememberLogin()}
+                disabled={busy()}
+                on={t("on")}
+                off={t("off")}
+                onChange={({ value }) =>
+                  run(async () => {
+                    await call("remember", { enabled: value });
+                    rememberLogin.set(value);
+                    await Storage.setItem("remember", value ? "1" : "0");
+                  })
+                }
+              />
+              <Panel />
+              <Button
+                label={t("logout")}
+                disabled={busy()}
+                onPress={() => run(logout)}
+              />
+            </View>
+          )}
+        </Scroll>
+        <TabBar
+          label={t("brand")}
+          items={[t("connect"), t("networks"), t("settings")]}
+          glyphs={["link", "grid", "settings"]}
+          current={page()}
+          onChange={({ index }) => {
+            page.set(index);
+            error.set(null);
+          }}
+        />
+      </View>
+      <AlertDialog
+        open={!!confirm()}
+        title={t(confirm()?.action ?? "confirm")}
+        body={confirm()?.label ?? ""}
+        variant="danger"
+        confirm={t("confirm")}
+        cancel={t("cancel")}
+        onConfirm={() => run(remove)}
+        onCancel={() => confirm.set(null)}
+      />
+    </View>
+  );
+}
+
+mount(() => {
+  preferences();
+  if (isAvailable) {
+    Application.on("secondInstance", restore);
+    Application.on("reopen", restore);
+  }
+  return (
+    <Window
+      id="main"
+      ref={remember}
+      title={t("brand")}
+      defaultSize={{ width: 500, height: 730 }}
+      minSize={{ width: 320, height: 420 }}
+      restoreBounds
+      onModeChange={({ minimized }) => {
+        if (minimized && tray()) main?.hide();
+      }}
+    >
+      {App}
+    </Window>
+  );
+});

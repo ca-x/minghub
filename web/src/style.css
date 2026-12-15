@@ -1186,7 +1186,7 @@ textarea::placeholder {
 .network-options {
   width: 100%;
 }
-.preferences button, .members button {
+.preferences > button, .members button {
   width: 44px;
   height: 44px;
   padding: 0;
@@ -1444,6 +1444,13 @@ header .row, nav button, dialog button {
   width: min(92vw, 460px);
   max-height: 90dvh;
   overflow-y: auto;
+}
+.appearance-footer small {
+  flex: 1 1 14rem;
+}
+.appearance-footer button {
+  flex: none;
+  margin-inline-start: auto;
 }
 .theme-choice {
   display: flex;

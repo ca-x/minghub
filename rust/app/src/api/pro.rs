@@ -152,6 +152,7 @@ mod tests {
                 state.clone(),
                 headers.clone(),
                 Json(Change::Create {
+                    ipv4_cidr: None,
                     network_name: String::new(),
                     network_secret: String::new(),
                     shared: false,
@@ -273,6 +274,7 @@ pub(super) fn router() -> Router<Shared> {
         .route("/auth/device/token", post(exchange))
         .route("/auth/device/refresh", post(refresh))
         .route("/auth/me", get(me))
+        .route("/ming/telemetry", post(ming::report).get(ming::summary))
         .route("/releases/latest", get(release))
         .route("/regions", get(regions))
         .route("/tenants/{tenant}/networks", get(networks).post(create))
@@ -533,13 +535,14 @@ async fn create(
     Json(input): Json<Create>,
 ) -> Reply {
     actor(&hub, &headers, &tenant, true).await?;
-    if input.regions.iter().any(|region| region != "local") || input.ipv4_cidr.is_some() {
+    if input.regions.iter().any(|region| region != "local") {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let Json(result) = change(
         State(hub.clone()),
         headers,
         Json(Change::Create {
+            ipv4_cidr: input.ipv4_cidr,
             network_name: String::new(),
             network_secret: String::new(),
             shared: true,

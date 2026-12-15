@@ -1,0 +1,95 @@
+import fcntl
+import json
+import os
+import pty
+import re
+import select
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+from pathlib import Path
+
+cli = os.environ.get("MING_CLI_BIN", os.path.abspath("ming/cli/target/debug/ming-cli"))
+tmp = tempfile.TemporaryDirectory()
+os.environ.update(MING_CLI_HOME=tmp.name, TERM="xterm-256color", MING_LANG="en")
+
+
+def cmd(*args, data=None):
+    return subprocess.run(
+        [cli, *args],
+        check=False,
+        input=data,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+
+def status():
+    return json.loads(cmd("daemon", "status").stdout)
+
+
+def launch():
+    global m, s, p, original
+    m, s = pty.openpty()
+    fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 90, 0, 0))
+    original = termios.tcgetattr(s)
+    p = subprocess.Popen([cli], stdin=s, stdout=s, stderr=s)
+    return send("")
+
+
+def send(keys, delay=0.4):
+    os.write(m, keys.encode())
+    buf = b""
+    t = time.time() + delay
+    while time.time() < t:
+        if select.select([m], [], [], 0.04)[0]:
+            buf += os.read(m, 65536)
+    return re.sub(r"\x1b\[[?0-9;]*[a-zA-Z]", "", buf.decode(errors="ignore"))
+
+
+def quit():
+    send("q")
+    assert p.wait(5) == 0
+    assert termios.tcgetattr(s) == original
+    os.close(m)
+    os.close(s)
+
+
+url = "tcp://127.0.0.1:29902/dek_hidden"
+try:
+    print("initial", status(), flush=True)
+    assert "ming-cli" in launch()
+    assert "语言" in send("i")
+    assert "Language" in send("i")
+    send("\t\t\t")
+    flag = os.path.join(tmp.name, "telemetry")
+    assert not os.path.exists(flag)
+    send("t")
+    assert Path(flag).read_text() == "1"
+    send("t")
+    assert Path(flag).read_text() == "0"
+    assert not os.path.exists(os.path.join(tmp.name, "last-report"))
+    send("\t\t\ts")
+    assert "dek_hidden" not in send(url)
+    assert "127.0.0.1" in send("\r")
+    send("y", 1.5)
+    print("started", status(), flush=True)
+    assert "pid" in status()
+    assert cmd("daemon", "start", data=url).returncode != 0
+    quit()
+    assert "pid" in status()
+    assert "PID" in launch()
+    send("dy", 2.5)
+    assert status()["state"] == "stopped"
+    quit()
+    print("TUI daemon start / duplicate / detach / stop / restore ok")
+    assert cmd("daemon", "start", data=url).returncode == 0
+    assert cmd("daemon", "stop").returncode == 0
+    print("stdin daemon commands ok")
+finally:
+    cmd("daemon", "stop")
+    if p.poll() is None:
+        p.terminate()

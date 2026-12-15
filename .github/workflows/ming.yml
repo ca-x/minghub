@@ -1,0 +1,239 @@
+name: ming client
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['ming/**', '.github/workflows/ming.yml', 'upstream.rev', 'scripts/prepare.py']
+  push:
+    tags: ['ming-v*']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 3
+  MING_UPDATE_PUBLIC_KEY: ${{ vars.MING_UPDATE_PUBLIC_KEY }}
+  NSH_VERSION: v0.9.0
+jobs:
+  client:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, target: linux}
+          - {os: windows-2025, target: windows}
+          - {os: macos-15, target: macos}
+          - {os: ubuntu-24.04, target: android}
+          - {os: macos-15, target: ios}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '31.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare pinned sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python scripts/prepare.py
+          python ming/update-config.py
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python -c 'import json,os;assert os.environ["GITHUB_REF_NAME"]=="ming-v"+json.load(open("ming/nsh.json"))["version"]'
+          fi
+          case "$RUNNER_OS" in
+            Linux) file=nsh-linux-x86_64.tar.gz; digest=d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200 ;;
+            macOS) file=nsh-macos-arm64.tar.gz; digest=eed54ce5bdcafee33fcc99d63203b5bfcae478cb805c72df35c8b65aa27a9913 ;;
+            Windows) file=nsh-windows-x86_64.zip; digest=2fded0e8d9634a81e4d9cabba297a7e1a17786664f318eb19851c873e856a8c4 ;;
+          esac
+          gh release download "$NSH_VERSION" -R longbridge/nsh -p "$file"
+          python -c 'import hashlib,sys,shutil;assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()==sys.argv[2];shutil.unpack_archive(sys.argv[1],"cli")' "$file" "$digest"
+          python -c 'from pathlib import Path;print(next(p for p in Path("cli").rglob("*") if p.is_file() and p.name in ("nsh","nsh.exe")).resolve().parent)' >> "$GITHUB_PATH"
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev libwebkitgtk-6.0-dev libxdo-dev libasound2-dev
+      - if: matrix.target == 'android'
+        uses: android-actions/setup-android@v3
+      - if: matrix.target == 'android'
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android
+          ming/android/build.sh
+      - if: matrix.target == 'ios'
+        run: |
+          rustup target add aarch64-apple-ios
+          ming/ios/build.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ming/ext/ming-native
+            ming/.nsh/rust
+          key: ${{ matrix.target }}-${{ hashFiles('ming/nsh.lock','upstream.rev') }}
+      - name: Check client
+        working-directory: ming
+        run: |
+          nsh --version
+          nsh check
+      - if: matrix.target == 'linux'
+        working-directory: ming
+        run: |
+          cargo test --locked --manifest-path ext/ming-native/Cargo.toml
+          nsh test
+          nsh build
+      - if: matrix.target == 'linux'
+        name: Test with a disposable MingHub
+        run: |
+          npm install -g @bufbuild/buf@1.76.0
+          npm ci --prefix web
+          npm run build --prefix web
+          cargo build -p minghub --locked
+          bash ming/test-hub.sh
+      - name: Package
+        working-directory: ming
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [[ "$TARGET" == android ]]; then
+            nsh package --target android --abi arm64-v8a
+          else
+            nsh package --target "$TARGET"
+          fi
+      - if: matrix.target == 'windows'
+        shell: pwsh
+        run: ./ming/windows/package.ps1
+      - name: Collect packages
+        working-directory: ming/.nsh/out
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir release
+          case "$TARGET" in
+            linux) cp ming.tar.gz release/ming-linux-x86_64.tar.gz ;;
+            windows) cp ming.zip release/ming-windows-x86_64.zip
+              if [[ -f ming-setup.exe ]]; then cp ming-setup.exe release/; fi ;;
+            macos) ditto -c -k --keepParent ming.app release/ming-macos-arm64.zip ;;
+            ios) ditto -c -k --keepParent ming.app release/ming-ios-unsigned.zip ;;
+            android) cp *.apk release/ming-android-arm64-debug.apk ;;
+          esac
+          if [[ -n "$MING_UPDATE_PUBLIC_KEY" ]]; then
+            case "$TARGET" in
+              linux|macos) cp ming-*-"$TARGET"-*.tar.gz release/ ;;
+              windows) cp ming.zip "release/$(basename ming-*-windows-x86_64.zip)" ;;
+            esac
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ming-${{ matrix.target }}
+          path: ming/.nsh/out/release/
+          if-no-files-found: error
+  cli:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu}
+          - {runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu}
+          - {runner: ubuntu-24.04, target: x86_64-unknown-linux-musl}
+          - {runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl}
+          - {runner: windows-2025, target: x86_64-pc-windows-msvc, driver: amd64}
+          - {runner: windows-11-arm, target: aarch64-pc-windows-msvc, driver: arm64}
+          - {runner: macos-15-intel, target: x86_64-apple-darwin}
+          - {runner: macos-15, target: aarch64-apple-darwin}
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '31.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ming/cli
+          key: ${{ matrix.target }}-${{ hashFiles('upstream.rev') }}
+      - if: endsWith(matrix.target, '-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: |
+          python scripts/prepare.py
+          python -c 'import json,tomllib;assert tomllib.load(open("ming/cli/Cargo.toml","rb"))["package"]["version"]==json.load(open("ming/nsh.json"))["version"]'
+          cargo test --manifest-path ming/cli/Cargo.toml --locked --release --target "$TARGET"
+          cargo build --manifest-path ming/cli/Cargo.toml --locked --release --target "$TARGET"
+          mkdir release
+          bin="ming/cli/target/$TARGET/release/ming-cli"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp "$bin.exe" release/
+            python ming/windows/resources.py release/ming-cli.exe
+            python ming/windows/wintun.py release "${{ matrix.driver }}"
+            release/ming-cli.exe --version
+            python -c 'import shutil,os;shutil.make_archive("ming-cli-"+os.environ["TARGET"],"zip","release")'
+          else
+            cp "$bin" release/
+            if [[ "$TARGET" == *musl ]]; then
+              file "$bin"
+              if readelf -l "$bin" | grep -q INTERP; then exit 1; fi
+            fi
+            MING_CLI_BIN="$bin" python ming/cli/test-tui.py
+            tar -czf "ming-cli-$TARGET.tar.gz" -C release .
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ming-cli-${{ matrix.target }}
+          path: ming-cli-${{ matrix.target }}.*
+          if-no-files-found: error
+  release:
+    needs: [cli, client]
+    if: startsWith(github.ref, 'refs/tags/ming-v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ming-*
+          merge-multiple: true
+          path: packages
+      - name: Sign desktop updates
+        if: env.MING_UPDATE_PUBLIC_KEY != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_KEY: ${{ secrets.MING_UPDATE_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$UPDATE_KEY"
+          file=nsh-linux-x86_64.tar.gz
+          gh release download "$NSH_VERSION" -R longbridge/nsh -p "$file"
+          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $file" | sha256sum -c -
+          mkdir tool && tar xzf "$file" -C tool
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$UPDATE_KEY" > "$key"
+          python3 ming/update-config.py
+          version=${GITHUB_REF_NAME#ming-v}
+          "$(find tool -type f -name nsh -print -quit)" update-manifest --entry ming --out packages \
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
+            --key "$key" packages/ming-"$version"-{linux-x86_64.tar.gz,macos-aarch64.tar.gz,windows-x86_64.zip}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd packages
+          sha256sum * > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --latest=false --title "鸣 · $GITHUB_REF_NAME" --notes "测试构建。iOS 未签名，Android 使用调试签名。" *

@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
+mod ming;
 mod pro;
 mod services;
 mod settings;
@@ -45,6 +46,9 @@ pub struct Hub {
     ssh: Option<ssh::Authority>,
     terminals: terminal::Sessions,
     pro: pro::Grants,
+    invites: Mutex<HashMap<Uuid, ming::Invite>>,
+    reports: Mutex<ming::Reports>,
+    lazycat: bool,
 }
 
 type Shared = Arc<Hub>;
@@ -158,6 +162,15 @@ impl Hub {
             ssh: ssh::Authority::load()?,
             terminals: Default::default(),
             pro: pro::Grants::new()?,
+            invites: Mutex::default(),
+            reports: Mutex::default(),
+            lazycat: [
+                "LAZYCAT_APP_ID",
+                "LAZYCAT_APP_DOMAIN",
+                "LAZYCAT_APP_DEPLOY_ID",
+            ]
+            .iter()
+            .any(|key| std::env::var(key).is_ok_and(|v| !v.trim().is_empty())),
         }))
     }
 
@@ -395,7 +408,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .filter(|_| user.role != "viewer")
         .and_then(|_| terminal::subject(&user));
     Ok(Json(
-        json!({"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -584,6 +597,7 @@ enum Change {
         document: String,
     },
     Create {
+        ipv4_cidr: Option<String>,
         #[serde(default)]
         network_name: String,
         #[serde(default)]
@@ -678,6 +692,7 @@ async fn change(
             "导入授权".to_owned()
         }
         Change::Create {
+            ipv4_cidr,
             network_name,
             network_secret,
             name,
@@ -716,10 +731,24 @@ async fn change(
             {
                 return Err(StatusCode::CONFLICT);
             }
-            let subnet = (1..=254)
-                .map(|index| format!("10.77.{index}"))
-                .find(|candidate| existing.iter().all(|net| net.subnet != *candidate))
-                .ok_or(StatusCode::CONFLICT)?;
+            let subnet = if let Some(cidr) = ipv4_cidr {
+                let ip = cidr
+                    .strip_suffix("/24")
+                    .and_then(|s| s.parse::<std::net::Ipv4Addr>().ok())
+                    .filter(|ip| ip.is_private() && ip.octets()[3] == 0)
+                    .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+                let [a, b, c, _] = ip.octets();
+                let prefix = format!("{a}.{b}.{c}");
+                if existing.iter().any(|net| net.subnet == prefix) {
+                    return Err(StatusCode::CONFLICT);
+                }
+                prefix
+            } else {
+                (1..=254)
+                    .map(|index| format!("10.77.{index}"))
+                    .find(|candidate| existing.iter().all(|net| net.subnet != *candidate))
+                    .ok_or(StatusCode::CONFLICT)?
+            };
             let embedded = peer.is_empty();
             if shared && !embedded {
                 return Err(StatusCode::BAD_REQUEST);
@@ -1341,6 +1370,8 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/retry/{id}", post(retry))
         .route("/api/audit", post(logs))
         .route("/api/history/{id}/{target}", get(versions))
+        .route("/api/ming/invite/{id}", post(ming::invite))
+        .route("/api/ming/redeem", post(ming::redeem))
         .route("/api/access/{id}", post(access))
         .route("/api/network-secret/{id}", post(network_secret))
         .route("/api/change", post(change))
