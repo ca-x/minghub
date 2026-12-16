@@ -283,6 +283,16 @@ async fn update_password(
     Ok(Json(json!({})))
 }
 
+async fn renewal(State(hub): State<Shared>, headers: HeaderMap, Json(_): Json<Value>) -> Reply {
+    let actor = hub.user(&headers).await?;
+    if actor.role != "admin" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    license::renewal(&hub.db, hub.host.as_deref())
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+}
 async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
     let user = hub.user(&headers).await?;
     let workspace = &user.workspace;
@@ -1803,6 +1813,7 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/session", post(login::resume))
         .route("/api/logout", post(login::logout))
         .route("/api/password", post(update_password))
+        .route("/api/license/renewal", post(renewal))
         .route("/api/overview", get(overview))
         .route("/api/address-privacy", post(settings::address_privacy))
         .route("/api/profile", post(settings::profile))

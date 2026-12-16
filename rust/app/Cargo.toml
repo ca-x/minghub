@@ -1,6 +1,6 @@
 [package]
 name = "minghub"
-version = "0.3.30"
+version = "0.3.31"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -31,7 +31,7 @@ sha2 = "0.10"
 zeroize = "1"
 subtle = "2.6"
 vouchkit-core = "=0.2.0"
-cherrystore-sdk = "=0.1.0"
+cherrystore-sdk = "=0.1.1"
 
 [dev-dependencies]
 boringtun = "0.7.1"

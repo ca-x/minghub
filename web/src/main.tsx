@@ -1685,7 +1685,7 @@ function App() {
         </Card>
       )}
       {page === pages[4] && (
-        <About version={data.version} license={data.license} install={async document => {
+        <About renew={() => request('license/renewal', {})} version={data.version} license={data.license} install={async document => {
           await request('change', { action: 'license', document })
           setData(await request('overview'))
           notify(t('授权已更新'))

@@ -92,6 +92,16 @@ pub async fn activate(document: &mut String, host: Option<&str>) -> Result<()> {
     }
     Ok(())
 }
+pub async fn renewal(db: &DatabaseConnection, host: Option<&str>) -> Result<serde_json::Value> {
+    let Some(row) = record::Entity::find_by_id(1).one(db).await? else {
+        anyhow::bail!("missing license")
+    };
+    let Some(p) = online::Purchase::parse(row.document.as_bytes()) else {
+        anyhow::bail!("offline license")
+    };
+    check_host(&p.domain, host)?;
+    p.renewal(&device_key()).await
+}
 async fn renew(db: &DatabaseConnection, host: Option<&str>) -> Result<bool> {
     let Some(row) = record::Entity::find_by_id(1).one(db).await? else {
         return Ok(false);

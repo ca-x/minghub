@@ -32,8 +32,8 @@ export type License = {
   plan: { tier: number; limit: number | null; expires_at: number | null; inactive: boolean; subject: string | null }
 }
 
-export function About({ version, license, install }: {
-  version: string; license: License | null; install: (document: string) => Promise<void>
+export function About({ version, license, install, renew }: {
+  renew: () => Promise<unknown>; version: string; license: License | null; install: (document: string) => Promise<void>
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const picker = useRef<HTMLInputElement>(null)
@@ -71,7 +71,7 @@ export function About({ version, license, install }: {
           report('')
           if (picker.current) picker.current.value = ''
         }}>
-          <CherryPurchase host={license.host || location.hostname} install={async body => { await install(body); dialog.current?.close() }} />
+          <CherryPurchase renew={renew} host={license.host || location.hostname} install={async body => { await install(body); dialog.current?.close() }} />
           <form onSubmit={async event => {
             event.preventDefault()
             if (!file || busy) return
