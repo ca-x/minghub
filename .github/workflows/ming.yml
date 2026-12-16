@@ -264,9 +264,12 @@ jobs:
           "$(find tool -type f -name nsh -print -quit)" update-manifest --entry ming --out packages \
             --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
             --key "$key" packages/ming-"$version"-{linux-x86_64.tar.gz,macos-aarch64.tar.gz,windows-x86_64.zip}
-      - env:
+      - name: Publish Ming release
+        env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           cd packages
           sha256sum * > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --latest=false --title "鸣 · $GITHUB_REF_NAME" --notes "测试构建。iOS 未签名，Android 使用调试签名。" *
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --title "鸣台 · $GITHUB_REF_NAME" --notes "iOS 未签名，Android 使用调试签名。" *

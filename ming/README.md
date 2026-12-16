@@ -99,7 +99,7 @@ bash ming/test-hub.sh
 
 终端集成测试需要 Unix 伪终端。服务端联调使用临时 SQLite、随机管理员密码和本机端口。Android 先执行 `ming/android/build.sh`，iOS 在有 Xcode 的 macOS 上执行 `ming/ios/build.sh`。iOS 应用和 Tunnel 扩展都需要具备 Network Extension 权限的签名描述文件。
 
-独立工作流 [ming.yml](../.github/workflows/ming.yml) 支持手动触发和 `ming-v*` 标签。保持 nsh.json、ming-native 和 ming-cli 的版本一致。标签构建创建草稿，保留服务器的 latest。当前 Android 为调试签名，iOS 为未签名应用包，不能直接分发给最终用户。
+独立工作流 [ming.yml](../.github/workflows/ming.yml) 支持手动触发和 `ming-v*` 标签。保持 nsh.json、ming-native 和 ming-cli 的版本一致。标签构建通过后自动发布客户端 Release，仓库的 Latest 继续指向服务端版本。当前 Android 为调试签名，iOS 为未签名应用包，不能直接分发给最终用户。
 
 如需桌面自更新，用 `nsh keygen` 生成专用签名密钥。将公钥文件内容配置为仓库变量 `MING_UPDATE_PUBLIC_KEY`，私钥内容配置为 Actions 密钥 `MING_UPDATE_SECRET_KEY`，切勿提交私钥。客户端固定公钥，签名清单按发布标签获取。轮换公钥前需安排旧版本的升级路径。
 
