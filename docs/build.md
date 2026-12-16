@@ -28,3 +28,19 @@ Build the image locally with `docker build -t minghub:local .`. CI tests Linux a
 | `MINGHUB_CONTROL` | `0.0.0.0:22020` | EasyTier configuration server |
 | `MINGHUB_HOST` | Unset | Client-facing DNS name or IPv4 for new built-in relays. Existing relay URLs are stored in SQLite. |
 | `MINGHUB_RELAY_BASE` | `11010` | First TCP and UDP port for relay allocation |
+
+### Enrollment limits
+
+| Environment variable | Default | Scope |
+| --- | ---: | --- |
+| `MINGHUB_PENDING_PER_NETWORK` | 20 | Pending requests per virtual network |
+| `MINGHUB_PENDING_PER_IP` | 5 | Pending requests from the same observed IP in a network |
+| `MINGHUB_PENDING_TTL_SECONDS` | 86400 | Lifetime of pending requests with no IP assignment |
+| `MINGHUB_CONTROL_MAX_CONNECTIONS` | 512 | Simultaneous configuration connections |
+| `MINGHUB_CONTROL_CONNECTIONS_PER_IP` | 20 | Simultaneous configuration connections from the same observed IP |
+| `MINGHUB_CONTROL_FIRST_HEARTBEAT_SECONDS` | 15 | Time from TCP accept through the first successful heartbeat |
+| `MINGHUB_REGISTRATIONS_PER_IP_MINUTE` | 5 | New registrations per observed IP in a minute |
+| `MINGHUB_REGISTRATIONS_PER_KEY_MINUTE` | 20 | New registrations per enrollment key in a minute |
+| `MINGHUB_REGISTRATION_BUCKETS` | 8192 | Maximum tracked registration-rate buckets |
+
+The configuration listener uses the transport peer IP. Behind NAT or a TCP forwarder such as Lazycat, several devices can share that address. Adjust the pending, connection and registration limits per IP for the expected number of devices behind the forwarder. Existing devices bypass the new-registration rate and pending quotas. If a leaked key fills the shared network queue, reject the unwanted requests and rotate the key.

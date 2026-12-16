@@ -46,12 +46,12 @@ export function DeviceAddress({ address, subnet, editable, online, running, pend
     }
   }
   return <div className="row">
-    <span>{t('虚拟 IP')} · <Address>{address}</Address></span>
+    <span>{t('虚拟 IP')} · {address ? <Address>{address}</Address> : t('尚未分配')}</span>
     {editable && <Button size="small" icon={<EditIcon />} onClick={() => {
       setLast(address.split('.').at(-1) ?? '')
       setError('')
       setOpen(true)
-    }}>{t('修改地址')}</Button>}
+    }}>{t(address ? '修改地址' : '指定地址')}</Button>}
     {pending && <small role="status">{online ? t('等待设备应用新地址') : t('设备重连后应用新地址')}</small>}
     {!pending && online && running && <small role="status">{t('地址已生效')}</small>}
     <Modal open={open} title={t('修改地址')} typewriter={false} width="min(440px, 92vw)"

@@ -326,7 +326,7 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
             )}
           </small>
           <small>
-            {t('鸣 0.1.1 自动上报支持的协议。其他客户端请先核对核心编译特性与系统权限，再勾选兼容设备。')}
+            {t('鸣台 0.1.1 自动上报支持的协议。其他客户端请先核对核心编译特性与系统权限，再勾选兼容设备。')}
           </small>
           {!data.fakeTcp && (
             <small>{t('当前控制台缺少 Linux CAP_NET_RAW，无法启用或自检本机 FakeTCP。')}</small>

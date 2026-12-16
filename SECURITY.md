@@ -46,3 +46,9 @@
 数据库只保存限时 Token 的 SHA-256 摘要。设备首次登记时将凭据摘要和设备失效时间绑定到设备，原有机器 ID 不会因换用限时链接自动继承审批。轮换网络接入密钥会一并注销该网络的限时链接并撤销相应设备。修改时间后重新生成链接不会收回之前分享的链接。
 
 服务端按秒检查期限，先提交撤销和审计记录，再通过控制连接通知客户端停止。服务器宕机期间无法发送指令，重启时会补处理到期记录。设备到期保护适用于受管理的客户端。控制连接中断、自行修改客户端、复用机器 ID 或直接使用底层网络密钥都可能影响隔离效果。不要向临时访客公开网络密码。强隔离场景请使用单独的临时网络。
+
+### Device enrollment
+
+A new pending request receives its virtual IP at approval. An administrator can reserve a fixed IP before approval. Upgraded pending rows retain any previously allocated address. The Hub automatically removes stale pending rows only if they have no allocated address, and removes their associated access binding in the same transaction. Network owners and administrators can reject pending requests in batches. Rejecting a request with an allocated address keeps the address and marks the device revoked.
+
+Enrollment quotas and connection limits use the peer IP seen by the configuration listener. NAT and port forwarding can combine multiple devices under that IP. See [Enrollment limits](docs/build.md#enrollment-limits) for tuning.

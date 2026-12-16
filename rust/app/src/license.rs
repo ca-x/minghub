@@ -260,6 +260,8 @@ mod tests {
                 status: Set("approved".into()),
                 deleted_revision: Set(None),
                 seen: Set(0),
+                created_at: Set(None),
+                source_ip: Set(None),
                 running: Set(false),
                 failed: Set(false),
             }

@@ -5,7 +5,7 @@ use easytier::{
     proto::rpc::standalone::runtime_rpc_dialer, web_client::WebClient,
 };
 use easytier_core::socket::SocketListener;
-use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
+use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set, TransactionTrait};
 use std::{sync::Arc, time::Duration};
 use store::{device, network};
 use tokio::time::{sleep, timeout};
@@ -77,8 +77,11 @@ async fn official_client_lifecycle() -> Result<()> {
     .insert(&db)
     .await?;
     let mut row = pending.into_active_model();
+    let tx = db.begin().await?;
+    row.ip = Set(store::allocate_ip(&tx, &net).await?.unwrap());
     row.status = Set("approved".into());
-    let approved = row.update(&db).await?;
+    let approved = row.update(&tx).await?;
+    tx.commit().await?;
     timeout(Duration::from_secs(20), async {
         while relay.peer_manager().list_peer_snapshots().await.is_empty() {
             sleep(Duration::from_millis(100)).await;
@@ -122,7 +125,7 @@ async fn official_client_lifecycle() -> Result<()> {
     })
     .await
     .expect("second heartbeat");
-    assert_ne!(other.ip, approved.ip);
+    assert!(store::unassigned(&other.ip));
     store::policy::ActiveModel {
         network: Set(net.id),
         target: Set(other.id.clone()),
@@ -131,8 +134,12 @@ async fn official_client_lifecycle() -> Result<()> {
     .insert(&db)
     .await?;
     let mut row = other.into_active_model();
+    let tx = db.begin().await?;
+    row.ip = Set(store::allocate_ip(&tx, &net).await?.unwrap());
     row.status = Set("approved".into());
-    let other = row.update(&db).await?;
+    let other = row.update(&tx).await?;
+    tx.commit().await?;
+    assert_ne!(other.ip, approved.ip);
     timeout(Duration::from_secs(20), async {
         while relay.peer_manager().list_peer_snapshots().await.len() < 2 {
             sleep(Duration::from_millis(100)).await;

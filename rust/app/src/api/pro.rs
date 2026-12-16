@@ -852,6 +852,8 @@ async fn attach(
             status: Set("approved".into()),
             deleted_revision: Set(None),
             seen: Set(row.seen),
+            created_at: Set(Some(now())),
+            source_ip: Set(None),
             running: Set(false),
             failed: Set(false),
         }

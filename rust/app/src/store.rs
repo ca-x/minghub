@@ -1,13 +1,20 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    net::IpAddr,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Result, ensure};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection,
-    EntityTrait, IntoActiveModel, QueryFilter, Schema, Set, TransactionTrait,
+    EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter, QuerySelect, Schema, Set,
+    TransactionTrait,
 };
 use uuid::Uuid;
 
-use crate::wire::HeartbeatRequest;
+use crate::{
+    admission::{LIMITS, Registrations},
+    wire::HeartbeatRequest,
+};
 
 pub mod access;
 pub mod address_hold;
@@ -331,6 +338,8 @@ pub mod device {
         #[serde(skip)]
         pub deleted_revision: Option<i32>,
         pub seen: i64,
+        pub created_at: Option<i64>,
+        pub source_ip: Option<String>,
         pub running: bool,
         pub failed: bool,
     }
@@ -527,6 +536,27 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
     ] {
         tx.execute(table.if_not_exists()).await?;
     }
+    for (name, ddl) in [
+        (
+            "created_at",
+            "ALTER TABLE devices ADD COLUMN created_at INTEGER",
+        ),
+        ("source_ip", "ALTER TABLE devices ADD COLUMN source_ip TEXT"),
+    ] {
+        if tx
+            .query_one_raw(sea_orm::Statement::from_sql_and_values(
+                db.get_database_backend(),
+                "SELECT name FROM pragma_table_info('devices') WHERE name = ?",
+                [name.into()],
+            ))
+            .await?
+            .is_none()
+        {
+            tx.execute_unprepared(ddl).await?;
+        }
+    }
+    tx.execute_unprepared("CREATE INDEX IF NOT EXISTS devices_pending_scope ON devices(network, source_ip) WHERE status = 'pending'").await?;
+    tx.execute_unprepared("CREATE INDEX IF NOT EXISTS devices_pending_age ON devices(created_at) WHERE status = 'pending'").await?;
     if tx
         .query_one_raw(sea_orm::Statement::from_string(
             db.get_database_backend(),
@@ -760,10 +790,81 @@ pub async fn pro_heartbeat(
     Ok(pairs)
 }
 
+#[cfg(test)]
 pub async fn heartbeat(
     db: &DatabaseConnection,
     request: &HeartbeatRequest,
     previous_device: Option<&str>,
+) -> Result<(network::Model, device::Model)> {
+    heartbeat_from(db, request, previous_device, None).await
+}
+
+pub async fn allocate_ip(
+    tx: &sea_orm::DatabaseTransaction,
+    network: &network::Model,
+) -> Result<Option<String>> {
+    let mut occupied: std::collections::HashSet<String> =
+        reserved_ips(tx, network.id).await?.into_iter().collect();
+    occupied.extend(
+        device::Entity::find()
+            .filter(device::Column::Network.eq(network.id))
+            .select_only()
+            .column(device::Column::Ip)
+            .into_tuple::<String>()
+            .all(tx)
+            .await?,
+    );
+    Ok((2..=254)
+        .map(|last| format!("{}.{last}", network.subnet))
+        .find(|address| !occupied.contains(address)))
+}
+
+pub fn unassigned(ip: &str) -> bool {
+    ip.starts_with("pending:")
+}
+
+pub async fn remove_pending_unassigned(
+    tx: &sea_orm::DatabaseTransaction,
+    ids: Vec<String>,
+) -> Result<u64> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    access::binding::Entity::delete_many()
+        .filter(access::binding::Column::Device.is_in(ids.iter().cloned()))
+        .exec(tx)
+        .await?;
+    Ok(device::Entity::delete_many()
+        .filter(device::Column::Id.is_in(ids))
+        .filter(device::Column::Status.eq("pending"))
+        .filter(device::Column::Ip.starts_with("pending:"))
+        .exec(tx)
+        .await?
+        .rows_affected)
+}
+
+pub async fn expire_pending(db: &DatabaseConnection, time: i64) -> Result<()> {
+    let tx = db.begin().await?;
+    let ids = device::Entity::find()
+        .filter(device::Column::Status.eq("pending"))
+        .filter(device::Column::Ip.starts_with("pending:"))
+        .filter(device::Column::CreatedAt.lte(time - LIMITS.pending_age))
+        .limit(500)
+        .select_only()
+        .column(device::Column::Id)
+        .into_tuple::<String>()
+        .all(&tx)
+        .await?;
+    remove_pending_unassigned(&tx, ids).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn heartbeat_from(
+    db: &DatabaseConnection,
+    request: &HeartbeatRequest,
+    previous_device: Option<&str>,
+    origin: Option<(IpAddr, &Registrations)>,
 ) -> Result<(network::Model, device::Model)> {
     let machine = identity(request)?;
     let tx = db.begin().await?;
@@ -833,6 +934,10 @@ pub async fn heartbeat(
     }
     let bind = access::authorize(&tx, grant.as_ref(), existing.as_ref(), now()).await?;
     let is_new = existing.is_none();
+    ensure!(
+        !is_new || previous_device.is_none(),
+        "enrollment was removed"
+    );
     let mut row = match existing {
         Some(device) => {
             ensure!(
@@ -845,20 +950,34 @@ pub async fn heartbeat(
             device.into_active_model()
         }
         None => {
-            let occupied = devices.all(&tx).await?;
-            let reserved = reserved_ips(&tx, network.id).await?;
-            let ip = (2..=254)
-                .map(|last| format!("{}.{last}", network.subnet))
-                .find(|candidate| {
-                    !reserved.contains(candidate)
-                        && occupied.iter().all(|node| node.ip != *candidate)
-                })
-                .ok_or_else(|| anyhow::anyhow!("subnet full"))?;
+            let source_ip = origin.map(|(ip, _)| ip.to_string());
+            let pending = devices.filter(device::Column::Status.eq("pending"));
+            ensure!(
+                pending.clone().count(&tx).await? < LIMITS.pending_network as u64,
+                "pending network limit"
+            );
+            if let (Some(source), Some((ip, rates))) = (&source_ip, origin) {
+                ensure!(
+                    pending
+                        .filter(device::Column::SourceIp.eq(source))
+                        .count(&tx)
+                        .await?
+                        < LIMITS.pending_ip as u64,
+                    "pending source limit"
+                );
+                ensure!(
+                    rates.admit(ip, token_digest(&request.user_token), Instant::now()),
+                    "registration rate limit"
+                );
+            }
+            let id = Uuid::new_v4().to_string();
             device::ActiveModel {
-                id: Set(Uuid::new_v4().to_string()),
+                ip: Set(format!("pending:{id}")),
+                id: Set(id),
                 network: Set(network.id),
                 machine: Set(machine),
-                ip: Set(ip),
+                created_at: Set(Some(now())),
+                source_ip: Set(source_ip),
                 status: Set("pending".into()),
                 ..Default::default()
             }
@@ -912,4 +1031,87 @@ async fn update_node(
     } else {
         row.update(tx).await?
     })
+}
+
+#[tokio::test]
+async fn pending_enrollment_does_not_reserve_an_address() -> Result<()> {
+    let db = open("sqlite::memory:").await?;
+    let network = network::ActiveModel {
+        name: Set("pending enrollment".into()),
+        workspace: Set("test".into()),
+        mesh: Set("test".into()),
+        secret: Set("test".into()),
+        token: Set("fixture-key".into()),
+        subnet: Set("10.77.1".into()),
+        peer: Set("tcp://127.0.0.1:11010".into()),
+        embedded: Set(false),
+        no_tun: Set(true),
+        disable_p2p: Set(true),
+        revision: Set(1),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await?;
+    let request = HeartbeatRequest {
+        machine_id: Some(Uuid::new_v4().into()),
+        user_token: network.token,
+        ..Default::default()
+    };
+    let rates = Registrations::default();
+    let source = "192.0.2.1".parse()?;
+    let first = heartbeat_from(&db, &request, None, Some((source, &rates)))
+        .await?
+        .1;
+    for _ in 0..300 {
+        let mut other = request.clone();
+        other.machine_id = Some(Uuid::new_v4().into());
+        let _ = heartbeat_from(&db, &other, None, Some((source, &rates))).await;
+    }
+    let rows = device::Entity::find().all(&db).await?;
+    assert_eq!(rows.len(), LIMITS.pending_ip.min(LIMITS.new_ip));
+    assert!(
+        rows.iter()
+            .all(|pending| pending.ip == format!("pending:{}", pending.id))
+    );
+    let mut other = request.clone();
+    other.machine_id = Some(Uuid::new_v4().into());
+    let legitimate = heartbeat_from(&db, &other, None, Some(("192.0.2.2".parse()?, &rates)))
+        .await?
+        .1;
+    let tx = db.begin().await?;
+    let network = network::Entity::find_by_id(legitimate.network)
+        .one(&tx)
+        .await?
+        .unwrap();
+    let ip = allocate_ip(&tx, &network).await?;
+    assert_eq!(ip.as_deref(), Some("10.77.1.2"));
+    let mut approved = legitimate.into_active_model();
+    approved.ip = Set(ip.unwrap());
+    approved.status = Set("approved".into());
+    let approved = approved.update(&tx).await?;
+    tx.commit().await?;
+    assert_eq!(
+        heartbeat_from(&db, &other, None, Some((source, &rates)))
+            .await?
+            .1
+            .ip,
+        approved.ip
+    );
+    let mut fixed = rows[1].clone().into_active_model();
+    fixed.ip = Set("10.77.1.9".into());
+    let fixed = fixed.update(&db).await?;
+    let mut revoked = rows[2].clone().into_active_model();
+    revoked.status = Set("revoked".into());
+    let revoked = revoked.update(&db).await?;
+    expire_pending(&db, now() + LIMITS.pending_age + 1).await?;
+    assert!(
+        device::Entity::find_by_id(first.id)
+            .one(&db)
+            .await?
+            .is_none()
+    );
+    for id in [approved.id, fixed.id, revoked.id] {
+        assert!(device::Entity::find_by_id(id).one(&db).await?.is_some());
+    }
+    Ok(())
 }

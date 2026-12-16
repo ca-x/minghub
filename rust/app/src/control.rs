@@ -1,11 +1,14 @@
 use std::{
     collections::HashMap,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use crate::{store, wire};
+use crate::{
+    admission::{LIMITS, Registrations},
+    store, wire,
+};
 use anyhow::{Result, ensure};
 use easytier::proto::{
     api::manage::{self, WebClientService, WebClientServiceClientFactory},
@@ -21,7 +24,10 @@ use easytier_core::{
 use prost::Message;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
 use serde_json::{Value, json};
-use tokio::{sync::Mutex, task::JoinSet};
+use tokio::{
+    sync::{Mutex, Semaphore, watch},
+    task::JoinSet,
+};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -30,6 +36,15 @@ struct Session {
     secure: bool,
     remote: Arc<Mutex<Remote>>,
     clients: Clients,
+    source: IpAddr,
+    auth: watch::Sender<Authentication>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Authentication {
+    Pending,
+    Accepted,
+    Rejected,
 }
 
 type Registry = HashMap<String, Weak<Mutex<Remote>>>;
@@ -39,6 +54,7 @@ pub type Relays = Arc<Mutex<HashMap<i32, Arc<easytier::instance::factory::Native
 pub struct Clients {
     sessions: Arc<Mutex<Registry>>,
     plan: Arc<Mutex<Option<crate::license::Plan>>>,
+    registrations: Arc<Registrations>,
     pub relays: Relays,
 }
 
@@ -360,17 +376,22 @@ impl WebServerService for Session {
         _: BaseController,
         request: web::HeartbeatRequest,
     ) -> error::Result<web::HeartbeatResponse> {
-        if !self.secure {
-            return Err(error::Error::Shutdown);
+        let reject = || {
+            self.auth.send_replace(Authentication::Rejected);
+            error::Error::Shutdown
+        };
+        if !self.secure || *self.auth.borrow() == Authentication::Rejected {
+            return Err(reject());
         }
-        let request = wire::HeartbeatRequest::decode(request.encode_to_vec().as_slice())?;
+        let request = wire::HeartbeatRequest::decode(request.encode_to_vec().as_slice())
+            .map_err(|_| reject())?;
         let mut remote = self.remote.lock().await;
         let identity = (
-            store::identity(&request).map_err(|_| error::Error::Shutdown)?,
+            store::identity(&request).map_err(|_| reject())?,
             request.user_token.clone(),
         );
         if remote.identity.get_or_insert_with(|| identity.clone()) != &identity {
-            return Err(error::Error::Shutdown);
+            return Err(reject());
         }
         let pairs = if request.user_token.starts_with("site_") {
             store::site_heartbeat(&self.db, &request)
@@ -379,16 +400,21 @@ impl WebServerService for Session {
         } else if request.user_token.starts_with("prok_") {
             store::pro_heartbeat(&self.db, &request).await
         } else {
-            store::heartbeat(&self.db, &request, remote.device_id.as_deref())
-                .await
-                .map(|pair| {
-                    if pair.1.status != "deleted" {
-                        remote.device_id = Some(pair.1.id.clone());
-                    }
-                    vec![pair]
-                })
+            store::heartbeat_from(
+                &self.db,
+                &request,
+                remote.device_id.as_deref(),
+                Some((self.source, &self.clients.registrations)),
+            )
+            .await
+            .map(|pair| {
+                if pair.1.status != "deleted" {
+                    remote.device_id = Some(pair.1.id.clone());
+                }
+                vec![pair]
+            })
         }
-        .map_err(|_| error::Error::Shutdown)?;
+        .map_err(|_| reject())?;
         let mut ids = Vec::new();
         let tier = self
             .clients
@@ -409,6 +435,13 @@ impl WebServerService for Session {
         for id in ids {
             clients.insert(id, Arc::downgrade(&self.remote));
         }
+        self.auth.send_if_modified(|state| {
+            let first = *state == Authentication::Pending;
+            if first {
+                *state = Authentication::Accepted;
+            }
+            first
+        });
         Ok(web::HeartbeatResponse {
             heartbeat_interval_ms: Some(5000),
             heartbeat_timeout_ms: Some(10000),
@@ -420,9 +453,16 @@ pub async fn monitor_access(db: &DatabaseConnection, clients: &Clients) {
     let mut timer = tokio::time::interval(Duration::from_secs(1));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut stops = JoinSet::new();
+    let mut pending_cleanup = Instant::now();
     loop {
         timer.tick().await;
         while stops.try_join_next().is_some() {}
+        if pending_cleanup <= Instant::now() {
+            if let Err(error) = store::expire_pending(db, store::now()).await {
+                eprintln!("pending device cleanup failed: {error}");
+            }
+            pending_cleanup = Instant::now() + Duration::from_secs(60);
+        }
         match store::access::expire(db, store::now()).await {
             Ok(ids) => {
                 for id in ids {
@@ -437,8 +477,18 @@ pub async fn monitor_access(db: &DatabaseConnection, clients: &Clients) {
     }
 }
 
-async fn session(db: DatabaseConnection, tunnel: Box<dyn Tunnel>, clients: Clients) -> Result<()> {
-    let (tunnel, secure) = web_security::accept_or_upgrade_server_tunnel(tunnel).await?;
+async fn session(
+    db: DatabaseConnection,
+    tunnel: Box<dyn Tunnel>,
+    clients: Clients,
+    source: IpAddr,
+) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + LIMITS.heartbeat_timeout;
+    let (tunnel, secure) = tokio::time::timeout_at(
+        deadline,
+        web_security::accept_or_upgrade_server_tunnel(tunnel),
+    )
+    .await??;
     let rpc = BidirectRpcManager::new().set_rx_timeout(Some(Duration::from_secs(45)));
     let client = rpc
         .rpc_client()
@@ -453,17 +503,32 @@ async fn session(db: DatabaseConnection, tunnel: Box<dyn Tunnel>, clients: Clien
         tokens: HashMap::new(),
         addresses: HashMap::new(),
     });
+    let (auth, mut accepted) = watch::channel(Authentication::Pending);
     rpc.rpc_server().registry().register(
         WebServerServiceServer::new(Session {
             db,
             secure,
             remote: remote.into(),
             clients,
+            source,
+            auth,
         }),
         "",
     );
     rpc.run_with_tunnel(tunnel);
-    rpc.wait().await;
+    let done = rpc.wait();
+    tokio::pin!(done);
+    tokio::select! {
+        _ = &mut done => return Ok(()),
+        _ = tokio::time::timeout_at(deadline, accepted.wait_for(|state| *state != Authentication::Pending)) => {}
+    }
+    if *accepted.borrow() == Authentication::Accepted {
+        tokio::select! {
+            _ = &mut done => return Ok(()),
+            _ = accepted.wait_for(|state| *state == Authentication::Rejected) => {}
+        }
+    }
+    rpc.stop().await;
     Ok(())
 }
 
@@ -483,12 +548,38 @@ pub async fn serve(
     clients: Clients,
 ) -> Result<()> {
     let mut sessions = JoinSet::new();
+    let mut sources: HashMap<IpAddr, Weak<Semaphore>> = HashMap::new();
     loop {
-        while sessions.try_join_next().is_some() {}
-        if sessions.len() >= 512 {
-            sessions.join_next().await;
-        }
         let tunnel = listener.accept().await?;
-        sessions.spawn(session(db.clone(), tunnel, clients.clone()));
+        while sessions.try_join_next().is_some() {}
+        if sessions.len() >= LIMITS.connections {
+            continue;
+        }
+        let Some(source) = tunnel
+            .info()
+            .and_then(|info| info.resolved_remote_addr.or(info.remote_addr))
+            .and_then(|addr| {
+                let url = url::Url::parse(&addr.url).ok()?;
+                let host = url.host_str()?.trim_matches(['[', ']']);
+                host.parse::<IpAddr>().ok().map(|ip| ip.to_canonical())
+            })
+        else {
+            continue;
+        };
+        sources.retain(|_, slots| slots.strong_count() > 0);
+        let entry = sources.entry(source).or_default();
+        let slots = entry.upgrade().unwrap_or_else(|| {
+            let slots = Arc::new(Semaphore::new(LIMITS.connections_ip));
+            *entry = Arc::downgrade(&slots);
+            slots
+        });
+        if let Ok(permit) = slots.try_acquire_owned() {
+            let db = db.clone();
+            let clients = clients.clone();
+            sessions.spawn(async move {
+                let _permit = permit;
+                session(db, tunnel, clients, source).await
+            });
+        }
     }
 }

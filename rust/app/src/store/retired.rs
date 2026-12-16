@@ -48,6 +48,8 @@ impl Model {
             version: String::new(),
             os: String::new(),
             ip: String::new(),
+            created_at: None,
+            source_ip: None,
             status: "deleted".into(),
             deleted_revision: None,
             seen: 0,

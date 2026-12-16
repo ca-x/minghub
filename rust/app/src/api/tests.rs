@@ -608,7 +608,9 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
             .is_empty()
     );
     beat.machine_id = Some(Uuid::new_v4().into());
-    assert_eq!(store::heartbeat(&db, &beat, None).await?.1.ip, node.ip);
+    assert!(store::unassigned(
+        &store::heartbeat(&db, &beat, None).await?.1.ip
+    ));
     let Json(check) = settings::check(state.clone(), headers.clone(), Path(empty_id))
         .await
         .unwrap();
@@ -740,7 +742,16 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         None,
     )
     .await?;
-    assert_eq!(second.ip, first.ip);
+    assert!(store::unassigned(&second.ip));
+    let _ = change(
+        state.clone(),
+        headers.clone(),
+        Json(Change::Approve {
+            id: second.id.clone(),
+        }),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         change(state.clone(), headers.clone(), Json(assign(2, 2)))
             .await
@@ -1446,7 +1457,7 @@ async fn deleted_devices_can_reenroll_with_the_same_key_and_be_purged() -> Resul
     let (_, pending) = store::heartbeat(&db, &beat, None).await?;
     assert_ne!(pending.id, node.id);
     assert_eq!(pending.status, "pending");
-    assert_eq!(pending.ip, node.ip);
+    assert!(store::unassigned(&pending.ip));
     assert_eq!(store::heartbeat(&db, &beat, None).await?.1.id, pending.id);
     let Json(list) = overview(state.clone(), headers.clone()).await.unwrap();
     assert_eq!(list["devices"].as_array().unwrap().len(), 1);
@@ -1602,8 +1613,26 @@ async fn approved_device_address_changes_reserve_the_old_ip_until_confirmation()
         user_token: net.token.clone(),
         ..Default::default()
     };
-    let (_, first) = store::heartbeat(&db, &request(), None).await?;
-    let (_, other) = store::heartbeat(&db, &request(), None).await?;
+    let enroll_approved = async || {
+        let (_, pending) = store::heartbeat(&db, &request(), None).await?;
+        change(
+            state.clone(),
+            headers.clone(),
+            Json(Change::Approve {
+                id: pending.id.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        Ok::<_, anyhow::Error>(
+            device::Entity::find_by_id(pending.id)
+                .one(&db)
+                .await?
+                .unwrap(),
+        )
+    };
+    let first = enroll_approved().await?;
+    let other = enroll_approved().await?;
     let mut node = first.clone().into_active_model();
     node.status = Set("approved".into());
     node.note = Set(Some("preserved".into()));
@@ -1659,7 +1688,7 @@ async fn approved_device_address_changes_reserve_the_old_ip_until_confirmation()
         overview(state.clone(), headers.clone()).await.unwrap().0["pendingAddresses"],
         json!([first.id])
     );
-    let (_, next) = store::heartbeat(&db, &request(), None).await?;
+    let next = enroll_approved().await?;
     assert_ne!(next.ip, first.ip, "unconfirmed address must not be reused");
     let saved = policy::Entity::find_by_id(&policy_id)
         .one(&db)
@@ -1693,7 +1722,7 @@ async fn approved_device_address_changes_reserve_the_old_ip_until_confirmation()
     let current_net = network::Entity::find_by_id(net.id).one(&db).await?.unwrap();
     address_hold::confirm(&db, &current_net, &offline).await?;
     assert!(!address_hold::pending(&db, &first.id).await?);
-    let (_, reclaimed) = store::heartbeat(&db, &request(), None).await?;
+    let reclaimed = enroll_approved().await?;
     assert_eq!(reclaimed.ip, first.ip);
     Ok(())
 }

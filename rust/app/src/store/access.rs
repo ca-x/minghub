@@ -156,6 +156,10 @@ pub async fn expire(db: &DatabaseConnection, time: i64) -> Result<Vec<String>> {
             .one(&tx)
             .await?
         {
+            if node.status == "pending" && unassigned(&node.ip) {
+                remove_pending_unassigned(&tx, vec![node.id]).await?;
+                continue;
+            }
             let net = network::Entity::find_by_id(node.network)
                 .one(&tx)
                 .await?

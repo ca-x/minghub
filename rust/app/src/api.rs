@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 mod login;
 mod ming;
+mod pending;
 mod pro;
 mod services;
 mod settings;
@@ -291,13 +292,18 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .all(&tx)
         .await
         .map_err(internal)?;
-    let devices = device::Entity::find()
+    let mut devices = device::Entity::find()
         .filter(device::Column::Status.ne("deleted"))
         .filter(device::Column::Network.is_in(networks.iter().map(|net| net.id)))
         .order_by_desc(device::Column::Seen)
         .all(&tx)
         .await
         .map_err(internal)?;
+    if !matches!(user.role.as_str(), "admin" | "owner") {
+        for node in &mut devices {
+            node.source_ip = None;
+        }
+    }
     let pending_addresses = address_hold::Entity::find()
         .filter(address_hold::Column::Network.is_in(networks.iter().map(|net| net.id)))
         .select_only()
@@ -431,7 +437,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .filter(|_| user.role != "viewer")
         .and_then(|_| terminal::subject(&user));
     Ok(Json(
-        json!({"checks":checks,"fakeTcp":relay::fake_tcp_available(),"sites":sites,"files":{"mib":files.mib,"revision":files.revision},"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"pendingAddresses":pending_addresses,"deadlines":deadlines,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"checks":checks,"fakeTcp":relay::fake_tcp_available(),"sites":sites,"files":{"mib":files.mib,"revision":files.revision},"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"pendingAddresses":pending_addresses,"pendingLimit":crate::admission::LIMITS.pending_network,"deadlines":deadlines,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -823,7 +829,18 @@ async fn change(
 ) -> Reply {
     apply(hub, headers, change, None).await
 }
-async fn apply(
+// The action dispatcher holds several transaction futures. Keep it off the
+// caller's stack, including when an API test drives several actions in sequence.
+fn apply(
+    hub: Shared,
+    headers: HeaderMap,
+    change: Change,
+    identity: Option<pro::sharing::Identity>,
+) -> std::pin::Pin<Box<impl Future<Output = Reply> + Send>> {
+    Box::pin(apply_change(hub, headers, change, identity))
+}
+
+async fn apply_change(
     hub: Shared,
     headers: HeaderMap,
     change: Change,
@@ -1210,7 +1227,9 @@ async fn apply(
             {
                 return Err(StatusCode::CONFLICT);
             }
-            if node.status == "approved" || node.running || node.failed {
+            if !store::unassigned(&node.ip)
+                && (node.status == "approved" || node.running || node.failed)
+            {
                 address_hold::remember(&tx, &node).await.map_err(internal)?;
             }
             let policies = policy::Entity::find()
@@ -1382,7 +1401,7 @@ async fn apply(
                 .await
                 .map_err(internal)?
                 .ok_or(StatusCode::NOT_FOUND)?;
-            network::Entity::find_by_id(node.network)
+            let network = network::Entity::find_by_id(node.network)
                 .filter(network::Column::Workspace.eq(workspace))
                 .one(&tx)
                 .await
@@ -1413,7 +1432,14 @@ async fn apply(
             {
                 return Err(StatusCode::PAYMENT_REQUIRED);
             }
+            let needs_ip = approve && store::unassigned(&node.ip);
             let mut row = node.into_active_model();
+            if needs_ip {
+                row.ip = Set(Box::pin(store::allocate_ip(&tx, &network))
+                    .await
+                    .map_err(internal)?
+                    .ok_or(StatusCode::INSUFFICIENT_STORAGE)?);
+            }
             row.status = Set(if approve { "approved" } else { "revoked" }.into());
             let updated = row.update(&tx).await.map_err(internal)?;
             format!(
@@ -1786,6 +1812,7 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/audit", post(logs))
         .route("/api/history/{id}/{target}", get(versions))
         .route("/api/deleted-devices/{id}", get(deleted_devices))
+        .route("/api/pending-devices/{id}/reject", post(pending::reject))
         .route("/api/network-subnet/{id}/preview", post(subnet::preview))
         .route("/api/network-subnet/{id}/apply", post(subnet::apply))
         .route("/api/ming/invite/{id}", post(ming::invite))

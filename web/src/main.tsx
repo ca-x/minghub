@@ -14,7 +14,7 @@ import {
   TrashIcon, UserCircleIcon, UserMinusIcon, UserPlusIcon, UsersIcon, UserXIcon,
 } from 'naive-icons'
 import 'animal-island-ui/style'
-import { Button, Card, Input, Radio, Select, Switch, Tag } from 'animal-island-ui'
+import { Button, Card, Checkbox, Input, Radio, Select, Switch, Tag } from 'animal-island-ui'
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import logo from '../../logo.png'
@@ -55,6 +55,8 @@ type Device = {
   ip: string
   status: string
   seen: number
+  created_at?: number | null
+  source_ip?: string | null
   running: boolean
   failed: boolean
 }
@@ -77,6 +79,7 @@ export type Overview = {
   user: User
   networks: Network[]
   devices: Device[]
+  pendingLimit?: number
   pendingAddresses?: string[]
   deadlines?: Record<string, number>
   members: User[]
@@ -157,8 +160,8 @@ function MingInvite({ id, server, endpoint, copy, request, timedKey }: { timedKe
     finally { setPending(false) }
   }
   return <div className="stack">
-    <strong>{t('鸣专用链接')}</strong>
-    <small>{t('用鸣扫码，或把链接粘贴到 CLI 或桌面端。也可以在此浏览器打开鸣。链接仅能使用一次。')}</small>
+    <strong>{t('鸣台专用链接')}</strong>
+    <small>{t('用鸣台扫码，或把链接粘贴到 CLI 或桌面端。也可以在此浏览器打开鸣台。链接仅能使用一次。')}</small>
     {link && seconds > 0 && <div className="access-qr">
       <QRCodeCanvas value={link} size={320} level="M" marginSize={4} role="img" aria-label={t('设备接入二维码')} />
       <Address>{link}</Address>
@@ -167,15 +170,15 @@ function MingInvite({ id, server, endpoint, copy, request, timedKey }: { timedKe
     {failed && <small role="alert">{t('无法生成接入码，请检查 MINGHUB_PUBLIC_URL 和配置服务器地址。')}</small>}
     <div className="row">
       {link && <>
-        <Button type="primary" onClick={() => { if (Date.now() < deadline) location.assign(link) }}>{t('打开鸣')}</Button>
-        {navigator.clipboard && <Button icon={<CopyIcon />} onClick={() => copy(link)}>{t('复制鸣链接')}</Button>}
+        <Button type="primary" onClick={() => { if (Date.now() < deadline) location.assign(link) }}>{t('打开鸣台')}</Button>
+        {navigator.clipboard && <Button icon={<CopyIcon />} onClick={() => copy(link)}>{t('复制鸣台链接')}</Button>}
       </>}
-      <Button loading={pending} icon={<QrCodeIcon />} onClick={generate}>{t('生成鸣链接')}</Button>
+      <Button loading={pending} icon={<QrCodeIcon />} onClick={generate}>{t('生成鸣台链接')}</Button>
     </div>
     <details>
       <summary>{t('TCP 接入')}</summary>
       <div className="address"><Address>{server}</Address></div>
-      <small>{t('只需能访问配置端口，无需登录控制台。将完整链接粘贴到鸣的「连接 → 接入链接」，或用鸣扫码。')}</small>
+      <small>{t('只需能访问配置端口，无需登录控制台。将完整链接粘贴到鸣台的「连接 → 接入链接」，或用鸣台扫码。')}</small>
       <div className="row">
         {navigator.clipboard && <Button icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制 TCP 接入链接')}</Button>}
         <AccessCode key={endpoint} endpoint={endpoint} />
@@ -659,10 +662,12 @@ function App() {
   const [relayOnly, setRelayOnly] = useState(false)
   const [client, setClient] = useState('ming')
   const [mode, setMode] = useState('shared')
+  const [pendingSelection, setPendingSelection] = useState<string[]>([])
   const [section, setSection] = useState<string>(view?.section ?? 'devices')
   useEffect(() => {
     history.replaceState({ ...history.state, consoleView: { page: pages.indexOf(page), network: selected, section } }, '')
   }, [page, selected, section])
+  useEffect(() => setPendingSelection([]), [selected])
   const [panel, setPanel] = useState<{ id: string; view: DeviceView }>()
   const [visitedDevices, visit] = useState<Set<string>>(new Set())
   function showDevices() {
@@ -749,6 +754,8 @@ function App() {
       if (response.status === 412) throw Error(t('网络配置已变化，请重新预览。'))
       if (response.status === 409) throw Error(t('中继切换失败，未保存新网段。'))
     }
+    if (response.status === 507 && body && 'action' in body && body.action === 'approve')
+      throw Error(t('网段已满。请释放地址后再批准设备。'))
     if (response.status === 410) throw Error(t('已失效'))
     if (response.status === 403 && path === 'password')
       throw Error(t('当前密码不正确，或新密码与原密码相同'))
@@ -896,6 +903,19 @@ function App() {
 
   const net = data.networks.find((item) => item.id === selected) ?? data.networks[0]
   const devices = data.devices.filter((node) => node.network === net?.id)
+  const pending = devices.filter(node => node.status === 'pending')
+  const selectedPending = pending.filter(node => pendingSelection.includes(node.id))
+  async function rejectPending(nodes: Device[], all: boolean) {
+    if (!net || !nodes.length) return
+    if (!(await ask(t(all ? '清空待审批' : '拒绝所选'),
+      t('拒绝这些设备的接入申请。已分配固定地址的设备会标记为已撤销。'), String(nodes.length)))) return
+    run(async () => {
+      await request(`pending-devices/${net.id}/reject`, { ids: nodes.map(node => node.id) })
+      setPendingSelection([])
+      setData(await request('overview'))
+    })
+  }
+
   const visible = devices.filter((node) => {
     const matches =
       filter === 'all' ||
@@ -1160,7 +1180,7 @@ function App() {
                           <div className="network-sections" role="group" aria-label={t('客户端类型')}>
                             {['core', 'pro', 'ming'].map(type => (
                               <Button key={type} aria-pressed={client === type} type={client === type ? 'primary' : 'default'}
-                                onClick={() => setClient(type)}>{type === 'core' ? 'Core / GUI' : type === 'ming' ? t('鸣') : 'EasyTier Pro'}</Button>
+                                onClick={() => setClient(type)}>{type === 'core' ? 'Core / GUI' : type === 'ming' ? t('鸣台') : 'EasyTier Pro'}</Button>
                             ))}
                           </div>
                           <AccessOptions permanent={key} issue={async limits => (await request(`access/${net.id}/limited`, limits)).key}>
@@ -1335,8 +1355,22 @@ function App() {
                       {t('未找到设备，清除筛选')}
                     </Button>
                   )}
+                  {canInvite && pending.length > 0 && <div className="row spread">
+                    <span aria-live="polite">
+                      {pending.length}/{data.pendingLimit ?? '—'} · {t('待审批')}
+                      {data.pendingLimit && pending.length >= data.pendingLimit ? ` · ${t('待审批已达上限')}` : ''}
+                    </span>
+                    <div className="row">
+                      <Button size="small" danger disabled={busy || !selectedPending.length}
+                        onClick={() => void rejectPending(selectedPending, false)}>
+                        {t('拒绝所选')}{selectedPending.length ? ` (${selectedPending.length})` : ''}
+                      </Button>
+                      <Button size="small" disabled={busy} onClick={() => void rejectPending(pending, true)}>{t('清空待审批')}</Button>
+                    </div>
+                  </div>}
                   <div className="device-list">
                   {visible.map((node) => {
+                    const virtualIp = node.ip.startsWith("pending:") ? "" : node.ip
                     const expires = data.deadlines?.[node.id]
                     const expired = expires !== undefined && expires <= data.now
                     const active = panel?.id === node.id ? panel.view : undefined
@@ -1364,7 +1398,7 @@ function App() {
                           onClick={() => toggle('info')}>
                           <strong>{node.hostname || t('未命名设备')}</strong>
                           {node.note && <span className="device-note">{node.note}</span>}
-                          <small>{node.ip} · {node.os} {node.version}</small>
+                          <small>{virtualIp || t('尚未分配')} · {node.os} {node.version}</small>
                         </button>
                         <div className="device-metrics">
                           <span>{t('心跳')} <time dateTime={new Date(node.seen * 1000).toISOString()} title={date(node.seen)}>
@@ -1389,6 +1423,14 @@ function App() {
                           {editable && <Button size="small" type="text" aria-expanded={active === 'policy'} aria-controls={target} onClick={() => toggle('policy')}>{t('设备覆盖')}</Button>}
                         </div>
                       </div>
+                      {canInvite && node.status === 'pending' && <div className="row spread pending-device-meta">
+                          <Checkbox size="small" disabled={busy}
+                            value={pendingSelection.includes(node.id) ? [node.id] : []}
+                            options={[{ value: node.id, label: t('选择设备') + ' ' + (node.hostname || t('未命名设备')) }]}
+                            onChange={values => setPendingSelection(ids => values.length ? [...ids, node.id] : ids.filter(id => id !== node.id))} />
+                          <small>{t('来源 IP')} · {node.source_ip ? <Address>{node.source_ip}</Address> : '—'}
+                            {' · '}{t('首次出现')} · {node.created_at ? date(node.created_at) : '—'}</small>
+                        </div>}
                       <div id={target} className="device-panel snapshot" hidden={!active || (active === 'diagnostics' && !diagnose)}>
                       <div className="stack" hidden={active !== 'info'}>
                       {editable && <details>
@@ -1451,14 +1493,14 @@ function App() {
                                     change({ action: 'delete_device', id: node.id, revision: net.revision })
                                 }}>{t('移除设备')}</Button>
                             )}
-                            {node.status !== 'revoked' && (
+                            {node.status !== 'revoked' && node.status !== 'pending' && (
                               <Button
                                 icon={<UserXIcon />}
                                 danger
                                 disabled={busy}
                                 onClick={async () =>
                                   await ask(t('撤销设备'),
-                                    t('撤销后将在下次有效心跳移除托管实例，离线设备不能立即回收。'), node.hostname + ' · ' + node.ip,
+                                    t('撤销后将在下次有效心跳移除托管实例，离线设备不能立即回收。'), node.hostname + ' · ' + (virtualIp || t('尚未分配')),
                                   ) && change({ action: 'revoke', id: node.id })
                                 }
                               >
@@ -1468,7 +1510,7 @@ function App() {
                           </div>
                         )}
                       </div>
-                      {active === 'info' && <DeviceAddress address={node.ip} subnet={net.subnet} editable={editable && !busy}
+                      {active === 'info' && <DeviceAddress address={virtualIp} subnet={net.subnet} editable={editable && !busy}
                         online={connected} running={node.status === 'approved' && node.running && !node.failed}
                         pending={data.pendingAddresses?.includes(node.id) ?? false}
                         requiresApply={node.status === 'approved'}
@@ -1729,7 +1771,7 @@ function App() {
             </form>
           </details>}
           {data.user.role === 'admin' && data.files && <details>
-            <summary><EditIcon /> {t('鸣文件中转')} · {data.files.mib ? data.files.mib + ' MiB' : t('已关闭')}</summary>
+            <summary><EditIcon /> {t('鸣台文件中转')} · {data.files.mib ? data.files.mib + ' MiB' : t('已关闭')}</summary>
             <form key={data.files.revision} onSubmit={event => {
               const mib = Number(form(event).mib)
               run(async () => {

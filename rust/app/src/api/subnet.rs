@@ -119,6 +119,7 @@ async fn plan(
     let devices = device::Entity::find()
         .filter(device::Column::Network.eq(id))
         .filter(device::Column::Status.ne("deleted"))
+        .filter(device::Column::Ip.not_like("pending:%"))
         .order_by_asc(device::Column::Id)
         .all(tx)
         .await
@@ -382,14 +383,18 @@ mod tests {
                 .await
                 .map(|(_, device)| device)
         };
-        let first = enroll("first").await?;
-        let second = enroll("second").await?;
-        for device in [&first, &second] {
-            let mut row = device.clone().into_active_model();
+        let approve = async |device: device::Model| {
+            let tx = db.begin().await?;
+            let mut row = device.into_active_model();
+            row.ip = Set(store::allocate_ip(&tx, &net).await?.unwrap());
             row.status = Set("approved".into());
             row.note = Set(Some("retained".into()));
-            row.update(&db).await?;
-        }
+            let approved = row.update(&tx).await?;
+            tx.commit().await?;
+            Ok::<_, anyhow::Error>(approved)
+        };
+        let first = approve(enroll("first").await?).await?;
+        let second = approve(enroll("second").await?).await?;
         policy::ActiveModel {
             target: Set(second.id.clone()),
             network: Set(net.id),
@@ -439,7 +444,9 @@ mod tests {
         let staged = plan_for(&input).await?;
         assert!(staged.preview.problems.is_empty());
         assert_eq!(staged.preview.rules[0].to, "10.30.0.2");
-        enroll("new arrival").await?;
+        let mut arrival = enroll("new arrival").await?.into_active_model();
+        arrival.ip = Set("10.20.0.4".into());
+        arrival.update(&db).await?;
         assert_eq!(
             migrate(
                 hub.clone(),
