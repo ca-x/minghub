@@ -63,9 +63,9 @@ try:
     print("initial", status(), flush=True)
     screen = launch()
     assert "鸣" in screen and os.uname().nodename in screen
-    assert "语言" in send("i")
+    assert "语言" in send("3i")
     assert "Language" in send("i")
-    send("\t\t\t")
+    send("3")
     flag = os.path.join(tmp.name, "telemetry")
     assert not os.path.exists(flag)
     send("t")
@@ -73,7 +73,7 @@ try:
     send("t")
     assert Path(flag).read_text() == "0"
     assert not os.path.exists(os.path.join(tmp.name, "last-report"))
-    send("\t\t\ts")
+    send("3s")
     assert "dek_hidden" not in send(url)
     assert "127.0.0.1" in send("\r")
     send("y", 1.5)
@@ -96,11 +96,12 @@ try:
     print("stdin daemon commands and custom names ok")
     del os.environ["MING_LANG"]
     launch()
-    send("I")
+    send("3I")
     quit()
-    assert "语言" in launch()
+    launch()
+    assert "语言" in send("3")
     send("i")
-    send("1e")
+    send("3e")
     send("鸣 Lab 01\r")
     assert Path(tmp.name, "name").read_text() == "鸣 Lab 01"
     send("1c")
@@ -126,7 +127,7 @@ try:
     assert "pid" in status()
     assert cmd("daemon", "stop").returncode == 0
     launch()
-    send("1x")
+    send("2x")
     assert file.exists()
     send("\x1b")
     assert file.exists()

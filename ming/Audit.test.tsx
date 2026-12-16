@@ -55,12 +55,13 @@ for (const [width, height, platform] of [
         "CYANOTYPE",
         "English",
         "Dark",
-        "Save credentials securely",
       ])
         visible(key);
       if (mobile) expect(app.layout("Launch at login")).toBe(null);
       else
         for (const key of ["Launch at login", "Minimize to tray"]) visible(key);
+      if (app.layout("Save credentials securely")?.clipped) await app.scroll("id:content", 230);
+      visible("Save credentials securely");
     },
   );
 }

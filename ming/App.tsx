@@ -1,6 +1,7 @@
 import { transfers } from "./src/ui/transfer";
 import { services } from "./src/ui/services";
 import {
+  appInfo,
   Clipboard,
   windowSize,
   effect,
@@ -21,6 +22,10 @@ import { Application, isAvailable, Window } from "nsh/desktop";
 import { Camera } from "nsh-extra";
 import {
   AlertDialog,
+  Badge,
+  Dialog,
+  EmptyState,
+  Toast,
   IconButton,
   type IconButtonProps,
   Banner,
@@ -48,6 +53,7 @@ import {
   Router,
   Network,
   Settings,
+  Power,
   ScanQrCode,
   ShieldCheck,
 } from "nsh-icon-lucide";
@@ -190,45 +196,60 @@ function ActionIcon(props: IconButtonProps) {
   );
 }
 
-function LocalConnection(props: { snapshot: Status; fallbackName?: string }) {
+function LocalConnection(props: {
+  snapshot: Status;
+  fallbackName?: string;
+  copy: (value: string) => void;
+  controls?: ReturnType<typeof View>;
+  traffic?: ReturnType<typeof View>;
+}) {
   const rows = () => props.snapshot.rows ?? [];
   const peers = () => rows().flatMap((row) => row.routes).filter((peer) => peer.ip);
   const latency = (value: number | null | undefined) =>
     value == null ? "—" : (value / 1000).toFixed(1) + " ms";
   return (
     <View class="gap-3" testID="localConnection">
+      {rows().filter((row) => row.ip).map((row) => (
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Text class="text-2xl font-semibold text-foreground">{row.ip}</Text>
+          <Button label={t("copyIp")} size="small" onPress={() => props.copy(row.ip!)} />
+        </View>
+      ))}
+      {props.controls}
+      {props.traffic}
       <DescriptionList variant="cells"
-        terms={[t("name"), t("runMode"), t("hub")]}
+        terms={[t("name"), t("runMode"), t("configServer")]}
         details={[
           props.snapshot.name ?? props.fallbackName ?? "—",
           t(props.snapshot.runtime === "temporary" ? "localDaemon" :
             props.snapshot.runtime === "systemService" || !props.fallbackName ? "systemService" : "foreground"),
           props.snapshot.endpoint ?? "—",
         ]} />
-      {props.snapshot.legacy && (
-        <Banner message={t("serviceReinstallStatus")} />
-      )}
-      <List
-        each={rows()}
-        style={{ height: Math.min(440, rows().length * 126 + peers().length * 54) }}
-        keyExtractor={(row) => row.id}
-      >
-        {(row) => (
-          <View class="gap-2 py-2">
-            <DescriptionList variant="cells"
-              terms={["IPv4", t("latency"), t("received"), t("sent")]}
-              details={[row().ip || "—", latency(row().latency), bytes(row().rx), bytes(row().tx)]} />
-            <Text class="text-muted-foreground text-sm">
-              {row().routes.filter((peer) => peer.ip).map((peer) => [
-                peer.host, peer.ip, t(peer.direct ? "pathDirect" : "pathVia"),
-                peer.protocol, latency(peer.latency),
-                peer.loss == null ? "" : t("packetLoss") + " " + (peer.loss * 100).toFixed(1) + "%",
-                peer.subnets.join(", "),
-              ].filter(Boolean).join("  ")).join("\n")}
-            </Text>
+      {rows().map((row) => (
+        <DescriptionList variant="cells" terms={[t("latency"), t("received"), t("sent")]}
+          details={[latency(row.latency), bytes(row.rx), bytes(row.tx)]} />
+      ))}
+      {props.snapshot.legacy ? <Banner message={t("serviceReinstallStatus")} /> :
+        peers().length ? (
+          <View class="gap-2">
+            <Text class="text-lg font-semibold text-foreground">{t("nodes")}</Text>
+            {peers().map((peer) => (
+              <View class="gap-1 rounded border border-border p-2">
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <Text class="font-semibold text-foreground">{peer.host || "—"}</Text>
+                  <Badge label={t(peer.direct ? "pathDirect" : "pathVia")} variant="outline" />
+                  <Button label={peer.ip!} variant="quiet" size="small" onPress={() => props.copy(peer.ip!)} />
+                </View>
+                <Text class="text-sm text-muted-foreground">{[
+                  peer.protocol, latency(peer.latency),
+                  peer.loss == null ? "" : t("packetLoss") + " " + (peer.loss * 100).toFixed(1) + "%",
+                  peer.subnets.join(", "),
+                ].filter(Boolean).join(" · ")}</Text>
+              </View>
+            ))}
           </View>
-        )}
-      </List>
+        ) : <EmptyState title={t("noReachablePeers")} />
+      }
     </View>
   );
 }
@@ -260,8 +281,14 @@ function App() {
     managed = signal<{ title: string; value: string }[] | null>(null);
   const local = signal(""),
     details = signal<NodeDetails | null>(null);
-  const rates = signal<number[]>([]);
-  let sample: { time: number; total: number; key: string } | undefined;
+  const rates = signal<{ down: number[]; up: number[] }>({ down: [], up: [] });
+  let sample: { time: number; rx: number; tx: number; key: string } | undefined;
+  const copied = signal(false);
+  const newNetwork = signal(false);
+  const effectiveOpen = signal(false);
+  function copy(value: string) {
+    void Clipboard.writeText(value).then(() => copied.set(true)).catch(() => error.set("failed"));
+  }
   type ServiceState = "notInstalled" | "running" | "stopped" | "unknown";
   type ServiceAction = "install" | "start" | "stop" | "uninstall";
   const serviceState = signal<ServiceState>("unknown");
@@ -292,6 +319,7 @@ function App() {
     if (v) hub.set(v);
   });
   const showingPort = signal(false);
+  const validPort = () => /^\d{1,5}$/.test(port()) && Number(port()) >= 1 && Number(port()) <= 65535;
   const port = signal(""),
     serveIP = signal(""),
     serveConfirm = signal(false),
@@ -447,23 +475,25 @@ function App() {
         ].slice(0, 40),
       );
     }
-    const rows = s.rows ?? [];
-    const key = rows.map((row) => row.id).join(",");
-    const total = rows.reduce((sum, row) => sum + row.rx + row.tx, 0);
-    const time = Date.now();
-    if (
-      sample &&
-      key &&
-      key === sample.key &&
-      total >= sample.total &&
-      time > sample.time
-    ) {
-      const rate =
-        ((total - sample.total) * 1000) / (time - sample.time) / 1024;
-      rates.set([...rates(), Math.round(rate * 10) / 10].slice(-24));
-    } else rates.set([]);
-    sample = { key, time, total };
+    if (s.state !== "offline" || !backgroundActive()) updateRates(s);
     status.set(s);
+  }
+  function updateRates(s: Status) {
+    const rows = s.rows ?? [];
+    const key = [s.runtime, ...rows.map((row) => row.id).sort()].join(",");
+    const rx = rows.reduce((sum, row) => sum + row.rx, 0);
+    const tx = rows.reduce((sum, row) => sum + row.tx, 0);
+    const time = Date.now();
+    if (sample && rows.length && sample.key === key && rx >= sample.rx &&
+        tx >= sample.tx && time > sample.time) {
+      const elapsed = (time - sample.time) * 1.024;
+      const current = rates();
+      rates.set({
+        down: [...current.down, (rx - sample.rx) / elapsed].slice(-24),
+        up: [...current.up, (tx - sample.tx) / elapsed].slice(-24),
+      });
+    } else rates.set({ down: [], up: [] });
+    sample = { key, time, rx, tx };
   }
   async function call(action: string, params: object = {}) {
     const result = JSON.parse(
@@ -541,6 +571,7 @@ function App() {
         stopped ? result.state : "running",
       );
       background.set(result?.state && !stopped ? result : null);
+      if (background() && !online()) updateRates(background()!);
     } catch {
       if (request === serviceRequest) serviceState.set("unknown");
     }
@@ -623,7 +654,7 @@ function App() {
       files.load(data.sharing?.file_mib ?? 0);
     }
     details.set(null);
-    nodes.set(result.nodes);
+    nodes.set([...result.nodes].sort((a: Node, b: Node) => Number(b.status === "online") - Number(a.status === "online")));
     routes.set(result.routes.map((r: { cidr: string }) => r.cidr));
     selected.set(net);
   }
@@ -640,6 +671,7 @@ function App() {
     );
   }
   async function inspectNode(node: Node) {
+    effectiveOpen.set(false);
     const data = await call("config", { node: node.id });
     editing.set(false);
     sharing.set(data.sharing ?? null);
@@ -813,9 +845,9 @@ function App() {
           )}
           {error() && (
             <Banner
-              variant="warning"
-              message={t(error()!)}
-              dismiss={t("cancel")}
+              variant={error() === "pending" ? "info" : "warning"}
+              message={error() === "failed" ? t("failedHelp") : t(error()!)}
+              dismiss={t("close")}
               onDismiss={() => error.set(null)}
             />
           )}
@@ -930,6 +962,29 @@ function App() {
                       )}
                     </View>
                   )}
+                  {(online() || backgroundActive()) && (
+                    <LocalConnection snapshot={displayed()} fallbackName={online() ? name() : undefined}
+                      copy={copy}
+                      controls={online() ? (
+                        <View class="flex-row items-center gap-2">
+                          <Icon icon={Power} size={18} class="text-foreground" />
+                          <Button testID="disconnect" label={t("disconnect")} disabled={busy()}
+                            onPress={() => run(() => connect("disconnect"))} />
+                          {isAvailable && !!endpoints().length && !status().service && (
+                            <ActionIcon glyph={showingPort() ? "close" : "link"} testID="togglePort"
+                              label={t(showingPort() ? "cancel" : "sharePort")} disabled={busy()}
+                              onPress={() => showingPort.set(!showingPort())} />
+                          )}
+                        </View>
+                      ) : undefined}
+                      traffic={rates().down.length ? (
+                        <View class={compact() ? "gap-2" : "flex-row gap-2"}>
+                          <Sparkline class="flex-1" label={t("downloadRate")} unit=" KiB/s" values={rates().down} />
+                          <Sparkline class="flex-1" label={t("uploadRate")} unit=" KiB/s" values={rates().up} />
+                        </View>
+                      ) : undefined}
+                    />
+                  )}
                   {online() && (
                     <View class="gap-3">
                       {status().state === "tunRequired" && (
@@ -954,47 +1009,6 @@ function App() {
                       {status().state === "waiting" && (
                         <Banner message={t("waitingHelp")} />
                       )}
-                      <View
-                        class={
-                          split() ? "flex-row items-center gap-3" : "gap-2"
-                        }
-                      >
-                        <Card
-                          class={split() ? "flex-1" : ""}
-                          title={name()}
-                          body={status().endpoint}
-                          variant="rail"
-                        />
-                        {isAvailable ? (
-                          <View class="flex-row items-center gap-2">
-                            {!!endpoints().length && !status().service && (
-                              <ActionIcon
-                                glyph={showingPort() ? "close" : "link"}
-                                testID="togglePort"
-                                label={t(
-                                  showingPort() ? "cancel" : "sharePort",
-                                )}
-                                disabled={busy()}
-                                onPress={() => showingPort.set(!showingPort())}
-                              />
-                            )}
-                            <ActionIcon
-                              glyph="power"
-                              testID="disconnect"
-                              label={t("disconnect")}
-                              disabled={busy()}
-                              onPress={() => run(() => connect("disconnect"))}
-                            />
-                          </View>
-                        ) : (
-                          <Button
-                            label={t("disconnect")}
-                            size="large"
-                            disabled={busy()}
-                            onPress={() => run(() => connect("disconnect"))}
-                          />
-                        )}
-                      </View>
                       {isAvailable &&
                         !!endpoints().length &&
                         (status().service ? (
@@ -1037,24 +1051,13 @@ function App() {
                               />
                               <Button
                                 label={t("sharePort")}
-                                disabled={!serveIP() || !port()}
+                                disabled={busy() || !serveIP() || !validPort()}
                                 onPress={() => serveConfirm.set(true)}
                               />
                             </View>
                           )
                         ))}
-                      {rates().length >= 2 && (
-                        <Sparkline
-                          size={compact() ? "small" : "default"}
-                          label={t("traffic")}
-                          unit=" KiB/s"
-                          values={rates()}
-                        />
-                      )}
                     </View>
-                  )}
-                  {(online() || backgroundActive()) && (
-                    <LocalConnection snapshot={displayed()} fallbackName={online() ? name() : undefined} />
                   )}
                 </View>
                 <View class={split() ? "flex-1 gap-4" : "gap-3"}>
@@ -1247,33 +1250,7 @@ function App() {
                         run(() => inspect(networks()[value]))
                       }
                     />
-                    <TextField
-                      label={t("network")}
-                      value={network()}
-                      onChange={({ value }) => network.set(value)}
-                    />
-                    <TextField
-                      label={t("cidr")}
-                      hint={t("cidrHelp")}
-                      placeholder="10.77.8.0/24"
-                      value={cidr()}
-                      onChange={({ value }) => cidr.set(value.trim())}
-                    />
-                    <Button
-                      label={t("create")}
-                      disabled={busy() || !network().trim()}
-                      onPress={() =>
-                        run(async () => {
-                          await call("create", {
-                            network: network(),
-                            cidr: cidr(),
-                          });
-                          cidr.set("");
-                          network.set("");
-                          await refresh();
-                        })
-                      }
-                    />
+                    <Button label={t("create")} disabled={busy()} onPress={() => newNetwork.set(true)} />
                   </View>
                 )}
                 {selected() && details() && (
@@ -1315,7 +1292,7 @@ function App() {
                     <Button
                       label={t("copyIp") + " · " + details()!.node.ipv4_addr}
                       onPress={() =>
-                        Clipboard.writeText(details()!.node.ipv4_addr)
+                        copy(details()!.node.ipv4_addr)
                       }
                     />
                     {isAvailable && details()!.node.id !== local() && (
@@ -1324,6 +1301,7 @@ function App() {
                           <Button
                             class="flex-1"
                             label={protocol.toUpperCase()}
+                            disabled={busy()}
                             onPress={() =>
                               run(async () => {
                                 await call("remote", {
@@ -1409,6 +1387,12 @@ function App() {
                           )}
                         </View>
                       )}
+                    <Card
+                      title={t("routes")}
+                      body={details()!.routes.join("\n") || "—"}
+                    />
+                    <Button label={t("effective")} onPress={() => effectiveOpen.set(!effectiveOpen())} />
+                    {effectiveOpen() && (
                     <DescriptionList
                       title={t("effective")}
                       terms={Object.keys(details()!.config).map((k) =>
@@ -1423,12 +1407,9 @@ function App() {
                               : String(v ?? "—"),
                       )}
                     />
-                    <Card
-                      title={t("routes")}
-                      body={details()!.routes.join("\n") || "—"}
-                    />
+                    )}
                     <Button
-                      label={t("remove")}
+                      label={t("remove")} variant="accent" disabled={busy()}
                       onPress={() =>
                         confirm.set({
                           action: "remove",
@@ -1480,6 +1461,31 @@ function App() {
                         }
                       />
                     )}
+                    <TextField
+                      label={t("findPeer")}
+                      value={query()}
+                      onChange={({ value }) => query.set(value)}
+                    />
+                    <NetworkList
+                      label={t("nodes")}
+                      items={filtered().map((n) => n.hostname)}
+                      descriptions={filtered().map((n) =>
+                        [
+                          n.id === local() ? t("device") : "",
+                          n.ipv4_addr,
+                          t(n.status),
+                        ]
+                          .filter(Boolean)
+                          .join(" · "),
+                      )}
+                      empty={t("noNodes")}
+                      onSelect={({ value }) =>
+                        run(() => inspectNode(filtered()[value]))
+                      }
+                    />
+                    {nodes().some((n) => n.id === local() && n.mine) && (
+                      <FilePanel />
+                    )}
                     {!managed() ? (
                       <Button
                         label={t("addDevice")}
@@ -1516,37 +1522,12 @@ function App() {
                         {t("noDevices")}
                       </Text>
                     )}
-                    {nodes().some((n) => n.id === local() && n.mine) && (
-                      <FilePanel />
-                    )}
-                    <TextField
-                      label={t("findPeer")}
-                      value={query()}
-                      onChange={({ value }) => query.set(value)}
-                    />
-                    <NetworkList
-                      label={t("nodes")}
-                      items={filtered().map((n) => n.hostname)}
-                      descriptions={filtered().map((n) =>
-                        [
-                          n.id === local() ? t("device") : "",
-                          n.ipv4_addr,
-                          t(n.status),
-                        ]
-                          .filter(Boolean)
-                          .join(" · "),
-                      )}
-                      empty={t("noNodes")}
-                      onSelect={({ value }) =>
-                        run(() => inspectNode(filtered()[value]))
-                      }
-                    />
                     <Card
                       title={t("routes")}
                       body={routes().join("\n") || "—"}
                     />
                     <Button
-                      label={t("delete")}
+                      label={t("delete")} variant="accent" disabled={busy()}
                       onPress={() =>
                         confirm.set({
                           action: "delete",
@@ -1562,6 +1543,8 @@ function App() {
             {page() === 2 && (
               <View class="gap-4" style={{ maxWidth: 760 }}>
                 <Preferences />
+                <ServicePanel title={t("accountConnection")} variant="ruled">
+                <View class="gap-3">
                 <Switch
                   label={t("remember")}
                   checked={rememberLogin()}
@@ -1605,11 +1588,16 @@ function App() {
                     }}
                   />
                 )}
-                <Panel />
                 {(username() || status().saved) && (
                   <Button label={t("logout")} variant="accent" disabled={busy()}
                     onPress={() => confirmLogout.set(true)} />
                 )}
+                </View>
+                </ServicePanel>
+                <ServicePanel title={t("privacyUpdates")} variant="ruled"><Panel /></ServicePanel>
+                <ServicePanel title={t("about")} variant="ruled">
+                  <Text>{t("version")} {appInfo().version ?? "—"} · EasyTier 2.7.1</Text>
+                </ServicePanel>
               </View>
             )}
           </Scroll>
@@ -1627,6 +1615,40 @@ function App() {
           )}
         </View>
       </View>
+      <Toast open={copied()} title={t("copied")} dismiss={t("close")} onClose={() => copied.set(false)} />
+      <Dialog open={newNetwork()} title={t("create")} onClose={() => { if (!busy()) newNetwork.set(false); }}>
+        <View class="gap-3">
+                    <TextField
+                      label={t("network")}
+                      value={network()}
+                      onChange={({ value }) => network.set(value)}
+                    />
+                    <TextField
+                      label={t("cidr")}
+                      hint={t("cidrHelp")}
+                      placeholder="10.77.8.0/24"
+                      value={cidr()}
+                      onChange={({ value }) => cidr.set(value.trim())}
+                    />
+                    <Button
+                      label={t("create")} variant="primary"
+                      disabled={busy() || !network().trim()}
+                      onPress={() =>
+                        run(async () => {
+                          await call("create", {
+                            network: network(),
+                            cidr: cidr(),
+                          });
+                          cidr.set("");
+                          network.set("");
+                          await refresh();
+                          newNetwork.set(false);
+                        })
+                      }
+                    />
+          <Button label={t("cancel")} disabled={busy()} onPress={() => newNetwork.set(false)} />
+        </View>
+      </Dialog>
       <AlertDialog
         open={!!pendingService()}
         title={t(

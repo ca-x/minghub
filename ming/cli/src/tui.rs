@@ -9,11 +9,11 @@ use crossterm::{
 use ming_native::{
     engine::State,
     link,
-    snapshot::{Runtime, Snapshot},
+    snapshot::{Peer, Runtime, Snapshot},
 };
 use ratatui::{
     prelude::*,
-    widgets::{Block, Paragraph, Tabs, Wrap},
+    widgets::{Block, Paragraph, Row, Table, TableState, Tabs, Wrap},
 };
 use std::time::{Duration, Instant};
 
@@ -27,11 +27,12 @@ enum Mode {
     Login,
     Network,
     Name,
+    Filter,
     Delete,
     Stop,
     Ask(&'static str),
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Ui {
     page: usize,
     mode: Mode,
@@ -51,7 +52,36 @@ struct Ui {
     saved: bool,
     help: bool,
     telemetry: bool,
-    connection: Option<File>,
+    connection: Option<std::sync::Arc<File>>,
+    peer_filter: String,
+    peer_selection: usize,
+    show_peer: bool,
+    working: Option<(&'static str, Instant)>,
+}
+#[derive(Clone, Copy)]
+enum Intent {
+    Action(&'static str),
+    Mode(Mode),
+    Help,
+    Move,
+    Peer,
+}
+struct Binding {
+    key: KeyCode,
+    caption: &'static str,
+    label: &'static str,
+    intent: Intent,
+    primary: bool,
+}
+fn action_label(action: &str) -> &str {
+    match action {
+        "status" | "poll" | "networks" => "refresh",
+        "rename" => "name",
+        "install" => "installService",
+        "stop" => "stopAction",
+        "start" => "startTemporary",
+        _ => action,
+    }
 }
 fn clean(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(512).collect()
@@ -76,49 +106,51 @@ fn latency(value: Option<u64>) -> String {
 impl Ui {
     fn body(&self) -> String {
         if self.help {
-            return tr("1–4  切换页面    ← → / Tab / Shift+Tab  前后切换\n↑ ↓  选择网络    Enter  详情    Home / End  首尾\nE  设备名称    C  导入    R  重连    D  断开    A  网络授权\nS  保存连接    B  转后台    X  退出并清除\nI  切换语言    Esc  返回    Q  退出","1–4  Pages    ← → / Tab / Shift+Tab  Navigate\n↑ ↓  Select network    Enter  Details    Home / End  First / last\nE  Device name    C  Import    R  Reconnect    D  Disconnect    A  Authorize network\nS  Save    B  Background    X  Sign out and clear\nI  Language    Esc  Back    Q  Quit").into();
+            return self
+                .bindings()
+                .iter()
+                .map(|key| format!("{}  {}", key.caption, t(key.label)))
+                .chain([
+                    format!("1–3 / Tab  {}", t("pages")),
+                    format!("PgUp/PgDn  {}", t("scroll")),
+                ])
+                .collect::<Vec<_>>()
+                .join("\n");
         }
         let mut text = String::new();
         match self.page {
             0 => {
-                self.local_status(&mut text, &self.status);
-                text.push_str(&format!("[E] {}\n", t("name")));
+                self.local_status(&mut text, &self.snapshot());
                 if self.status["state"] == "tunRequired" {
                     if self.status["tunMissing"] == true {
                         text.push_str(t("tunMissing"));
                     } else {
                         text.push_str(t("tunHelp"));
-                        text.push_str("\n[A] ");
-                        text.push_str(t("authorizeTun"));
                     }
                     text.push('\n');
                 }
-                if self.connection.is_some() {
+                if self.show_peer
+                    && let Some(peer) = self.peers().get(self.peer_selection)
+                {
                     text.push_str(&format!(
-                        "\n[S] {}   [B] {}   [F] {}\n",
-                        t("saveLink"),
-                        t("handoff"),
-                        t("installService")
+                        "\n{} · {}\n{} · {}\n{} · {}\n{}",
+                        clean(&peer.host),
+                        peer.ip.as_deref().unwrap_or("—"),
+                        t(if peer.direct { "pathDirect" } else { "pathVia" }),
+                        peer.protocol.as_deref().unwrap_or("—"),
+                        latency(peer.latency),
+                        peer.loss
+                            .map_or_else(|| "—".into(), |loss| format!("{:.1}%", loss * 100.0)),
+                        clean(&peer.subnets.join(", "))
                     ));
-                } else if self.saved {
-                    text.push_str(t("savedLink"));
-                    text.push('\n');
                 }
-                text.push_str(
-                    tr("\n[C] 导入接入链接   [D] 断开   [R] 重连\n[L] 登录控制台    [X] 退出账号","\n[C] Import link   [D] Disconnect   [R] Reconnect\n[L] Sign in   [X] Sign out"),
-                );
             }
             1 => {
                 if self.account.is_empty() {
-                    text.push_str(tr("[L] 登录 MingHub 控制台\n", "[L] Sign in to MingHub\n"))
+                    text.push_str(t("login"));
                 } else {
-                    text.push_str(&format!(
-                        "{}    [B] {}    [N] {}    [R] {}\n\n",
-                        self.account,
-                        t("register"),
-                        t("create"),
-                        t("refresh")
-                    ));
+                    text.push_str(&self.account);
+                    text.push_str("\n\n");
                     for (i, net) in self.rows.iter().enumerate() {
                         text.push_str(&format!(
                             "{} {}    {}\n",
@@ -127,10 +159,6 @@ impl Ui {
                             value(net, "ipv4_cidr")
                         ));
                     }
-                    text.push_str(tr(
-                        "\n[↑↓] 选择   [Enter] 详情   [J] 加入   [Delete] 删除\n",
-                        "\n[↑↓] Select   [Enter] Details   [J] Join   [Delete] Delete\n",
-                    ));
                     for node in self.detail["nodes"].as_array().into_iter().flatten() {
                         text.push_str(&format!(
                             "  {}   {}   {}\n",
@@ -144,45 +172,29 @@ impl Ui {
                     }
                 }
             }
-            2 => {
-                self.local_status(&mut text, &self.daemon);
-                if self.daemon["system"] == true {
-                    text.push_str(&format!(
-                        "{}\n{}   [U] {}\n",
-                        t("systemService"),
-                        if self.daemon["state"] == "stopped" {
-                            format!("[S] {}", t("startService"))
-                        } else {
-                            format!("[D] {}", t("stopService"))
-                        },
-                        t("uninstall")
-                    ));
-                } else if self.daemon["state"] == "stopped" {
-                    text.push_str(&format!("[F] {}\n", t("installService")));
-                    text.push_str(tr("[S] 启动临时后台进程", "[S] Start a temporary daemon"))
-                } else {
-                    text.push_str(tr(
-                        "\n[D] 停止服务    [R] 刷新\n退出界面后，后台服务继续运行。",
-                        "\n[D] Stop    [R] Refresh\nThe daemon keeps running after you quit.",
-                    ))
-                }
-            }
             _ => {
                 text = format!(
-                    "[U] {}\n[T] {} · {}\n{}\n\n{}",
-                    t("updates"),
+                    "{} · {}\n{} · {}\n{} · {}\n\n{}\n{}",
+                    t("name"),
+                    self.name,
+                    t("daemon"),
+                    if self.daemon["system"] == true {
+                        t("systemService")
+                    } else {
+                        t("localDaemon")
+                    },
                     t("telemetry"),
                     t(if self.telemetry { "on" } else { "off" }),
-                    t("reportHint"),
+                    t("recentEvents"),
                     self.events
                         .iter()
                         .map(|k| t(k))
                         .collect::<Vec<_>>()
                         .join("\n")
-                )
+                );
             }
         }
-        if self.poll.is_some() {
+        if self.page == 1 && self.poll.is_some() && !self.grant.is_null() {
             text.push_str(&format!(
                 "\n\n{}  {}\n{}\n[Esc] {}",
                 t("pending"),
@@ -193,11 +205,36 @@ impl Ui {
         }
         text
     }
-    fn local_status(&self, text: &mut String, value: &Value) {
-        use std::fmt::Write as _;
-        let Ok(snapshot) = serde_json::from_value::<Snapshot>(value.clone()) else {
-            return;
+    fn snapshot(&self) -> Snapshot {
+        let value = if self.connection.is_none()
+            && (self.daemon["state"] != "stopped" || self.daemon["system"] == true)
+        {
+            &self.daemon
+        } else {
+            &self.status
         };
+        serde_json::from_value(value.clone()).unwrap_or_default()
+    }
+
+    fn peers(&self) -> Vec<Peer> {
+        let query = self.peer_filter.to_lowercase();
+        let mut peers: Vec<_> = self
+            .snapshot()
+            .rows
+            .into_iter()
+            .flat_map(|row| row.routes)
+            .filter(|peer| {
+                peer.ip.as_ref().is_some_and(|ip| {
+                    ip.contains(&query) || peer.host.to_lowercase().contains(&query)
+                })
+            })
+            .collect();
+        peers.sort_by(|a, b| a.host.cmp(&b.host).then_with(|| a.ip.cmp(&b.ip)));
+        peers
+    }
+
+    fn local_status(&self, text: &mut String, snapshot: &Snapshot) {
+        use std::fmt::Write as _;
         let mode = match snapshot.runtime {
             Runtime::Foreground => "foreground",
             Runtime::Temporary => "localDaemon",
@@ -214,13 +251,13 @@ impl Ui {
         if let Some(pid) = snapshot.pid {
             let _ = writeln!(text, "PID {pid}");
         }
-        if let Some(endpoint) = snapshot.endpoint {
-            let _ = writeln!(text, "{}", clean(&endpoint));
+        if let Some(endpoint) = &snapshot.endpoint {
+            let _ = writeln!(text, "{}", clean(endpoint));
         }
         if snapshot.legacy {
             let _ = writeln!(text, "{}", t("serviceReinstallStatus"));
         }
-        for row in snapshot.rows {
+        for row in &snapshot.rows {
             let _ = writeln!(
                 text,
                 "IPv4 {}   ↓ {}  ↑ {}   {}",
@@ -229,20 +266,6 @@ impl Ui {
                 bytes(row.tx),
                 latency(row.latency)
             );
-            for peer in row.routes.into_iter().filter(|peer| peer.ip.is_some()) {
-                let _ = writeln!(
-                    text,
-                    "  {}  {}  {}  {}  {}  {}  {}",
-                    clean(&peer.host),
-                    peer.ip.unwrap_or_default(),
-                    t(if peer.direct { "pathDirect" } else { "pathVia" }),
-                    peer.protocol.as_deref().unwrap_or("—"),
-                    latency(peer.latency),
-                    peer.loss
-                        .map_or_else(|| "—".into(), |loss| format!("{:.1}%", loss * 100.0)),
-                    clean(&peer.subnets.join(", "))
-                );
-            }
         }
     }
     fn render(&mut self, f: &mut Frame) {
@@ -255,28 +278,24 @@ impl Ui {
             );
             return;
         }
-        let pages = [t("connect"), t("networks"), t("daemon"), t("logs")];
-        let heading = if compact {
-            format!(" 鸣  {}/4  {}", self.page + 1, pages[self.page])
-        } else {
-            " 鸣 ".into()
-        };
+        let pages = [t("statusPage"), t("networks"), t("settings")];
+        let heading = " 鸣台 ";
         let modal = matches!(
             self.mode,
-            Mode::Confirm | Mode::Delete | Mode::Login | Mode::Network | Mode::Name | Mode::Ask(_)
+            Mode::Confirm
+                | Mode::Delete
+                | Mode::Login
+                | Mode::Network
+                | Mode::Name
+                | Mode::Filter
+                | Mode::Ask(_)
         );
 
         let [top, body, prompt, footer] = Layout::vertical([
-            Constraint::Length(if compact { 1 } else { 2 }),
+            Constraint::Length(2),
             Constraint::Min(2),
-            Constraint::Length(if modal {
-                1
-            } else if compact {
-                3
-            } else {
-                4
-            }),
-            Constraint::Length(1),
+            Constraint::Length(if modal { 1 } else { 2 }),
+            Constraint::Length(if compact { 2 } else { 3 }),
         ])
         .areas(f.area());
         f.render_widget(
@@ -287,7 +306,20 @@ impl Ui {
             top,
         );
         let hint = match self.mode {
-            Mode::Home => self.notice.clone(),
+            Mode::Home => self.working.map_or_else(
+                || self.notice.clone(),
+                |(action, since)| {
+                    if action == "status" {
+                        return self.notice.clone();
+                    }
+                    format!(
+                        "{} · {} · {} s",
+                        t("working"),
+                        t(action_label(action)),
+                        since.elapsed().as_secs()
+                    )
+                },
+            ),
             Mode::Ask(action) => format!(
                 "{}\n{}",
                 t(if action == "install" {
@@ -330,6 +362,7 @@ impl Ui {
                 t("connect"),
                 link::parse(&self.input).map(|p| p.0).unwrap_or_default()
             ),
+            Mode::Filter => format!("{}\n{}▏", t("findPeer"), self.input),
             Mode::Name => format!("{}    {}\n{}▏", t("name"), self.name, self.input),
             Mode::Login => format!("{}   [Enter] {}\n{}", t("hub"), t("login"), self.input),
             Mode::Network => format!("{}   [Enter] {}\n{}", t("network"), t("create"), self.input),
@@ -361,26 +394,85 @@ impl Ui {
         } else {
             self.scroll.min(end)
         };
-        f.render_widget(paragraph.scroll((self.scroll, 0)), body);
-        f.render_widget(
-            Paragraph::new(hint)
-                .wrap(Wrap { trim: false })
-                .style(Style::new().fg(Color::Yellow)),
-            prompt,
-        );
-        f.render_widget(
-            Paragraph::new(if compact {
-                tr(
-                    "1–4 切页 I 语言 ? 帮助 Q 退",
-                    "1-4 Pages I Language ? Help Q",
-                )
+        let peers = self.peers();
+        if self.page == 0
+            && self.mode == Mode::Home
+            && !self.help
+            && !self.show_peer
+            && !peers.is_empty()
+            && body.height >= 6
+        {
+            let [local, list] =
+                Layout::vertical([Constraint::Length(4), Constraint::Min(2)]).areas(body);
+            f.render_widget(Paragraph::new(self.body()).wrap(Wrap { trim: true }), local);
+            let wide = body.width >= 66;
+            let titles = if wide {
+                vec![
+                    t("name"),
+                    "IPv4",
+                    t("peerPath"),
+                    t("peerProtocol"),
+                    t("latency"),
+                    t("packetLoss"),
+                ]
             } else {
-                tr(
-                    " 1–4 切页  I 语言 中文 → EN  ? 帮助  Esc 取消  Q 退出",
-                    " 1–4 Pages  I Language EN → ZH  ? Help  Esc Cancel  Q Quit",
-                )
-            })
-            .fg(Color::Cyan),
+                vec![t("name"), "IPv4", t("peerPath")]
+            };
+            let widths = if wide {
+                vec![
+                    Constraint::Fill(1),
+                    Constraint::Length(18),
+                    Constraint::Length(8),
+                    Constraint::Length(8),
+                    Constraint::Length(9),
+                    Constraint::Length(7),
+                ]
+            } else {
+                vec![
+                    Constraint::Fill(1),
+                    Constraint::Length(15),
+                    Constraint::Length(6),
+                ]
+            };
+            let rows = peers.iter().map(|peer| {
+                let mut values = vec![
+                    clean(&peer.host),
+                    peer.ip.clone().unwrap_or_default(),
+                    t(if peer.direct { "pathDirect" } else { "pathVia" }).into(),
+                ];
+                if wide {
+                    values.extend([
+                        peer.protocol.clone().unwrap_or_else(|| "—".into()),
+                        latency(peer.latency),
+                        peer.loss
+                            .map_or_else(|| "—".into(), |loss| format!("{:.1}%", loss * 100.0)),
+                    ]);
+                }
+                Row::new(values)
+            });
+            self.peer_selection = self.peer_selection.min(peers.len() - 1);
+            f.render_stateful_widget(
+                Table::new(rows, widths)
+                    .header(Row::new(titles).style(Style::new().bold()))
+                    .highlight_symbol("▶ "),
+                list,
+                &mut TableState::default().with_selected(self.peer_selection),
+            );
+        } else {
+            f.render_widget(paragraph.scroll((self.scroll, 0)), body);
+        }
+        f.render_widget(Paragraph::new(hint).wrap(Wrap { trim: false }), prompt);
+        let mut keys = self
+            .bindings()
+            .iter()
+            .filter(|key| !compact || key.primary)
+            .map(|key| format!("{} {}", key.caption, t(key.label)))
+            .collect::<Vec<_>>();
+        if self.help || self.show_peer {
+            keys = vec![format!("Esc {}", t("back"))];
+        }
+        f.render_widget(
+            Paragraph::new(keys.join("  ")).wrap(Wrap { trim: true }),
             footer,
         );
     }
@@ -498,7 +590,7 @@ impl Ui {
                     }
                     Err(_) => {
                         if foreground && !daemon::running()? && !service::installed() {
-                            self.connection = Some(daemon::connection_lock()?);
+                            self.connection = Some(daemon::connection_lock()?.into());
                             self.status = state.run("resume", base).await?;
                         }
                         bail!("serviceFailed");
@@ -569,7 +661,7 @@ impl Ui {
             };
         let result = state.run(action, &args).await?;
         if guard.is_some() {
-            self.connection = guard;
+            self.connection = guard.map(std::sync::Arc::new);
         }
         if action == "disconnect" {
             self.connection = None;
@@ -620,6 +712,163 @@ impl Ui {
         self.record(action);
         Ok(())
     }
+    fn bindings(&self) -> Vec<Binding> {
+        use KeyCode::*;
+        let mut keys = Vec::new();
+        let mut add = |key, caption, label, intent, primary| {
+            keys.push(Binding {
+                key,
+                caption,
+                label,
+                intent,
+                primary,
+            })
+        };
+        add(Char('?'), "?", "help", Intent::Help, true);
+        add(Char('q'), "Q", "quit", Intent::Action("quit"), true);
+        if self.working.is_some_and(|(action, _)| action != "status") {
+            return keys;
+        }
+        let active = self.daemon["state"] != "stopped";
+        let system = self.daemon["system"] == true;
+        let foreground = self.connection.is_some();
+        match self.page {
+            0 => {
+                if !active && !foreground {
+                    add(Char('c'), "C", "importLink", Intent::Mode(Mode::Link), true);
+                    if self.saved {
+                        add(Char('r'), "R", "resume", Intent::Action("resume"), true);
+                    }
+                }
+                if active || foreground {
+                    let intent = if active && system {
+                        Intent::Mode(Mode::Ask("stopService"))
+                    } else if active {
+                        Intent::Mode(Mode::Stop)
+                    } else {
+                        Intent::Action("disconnect")
+                    };
+                    add(Char('d'), "D", "disconnect", intent, true);
+                }
+                if foreground {
+                    add(
+                        Char('s'),
+                        "S",
+                        "saveLink",
+                        Intent::Mode(Mode::Ask("saveLink")),
+                        false,
+                    );
+                    add(
+                        Char('b'),
+                        "B",
+                        "handoff",
+                        Intent::Mode(Mode::Ask("handoff")),
+                        false,
+                    );
+                }
+                if self.status["state"] == "tunRequired" && self.status["tunMissing"] != true {
+                    add(
+                        Char('a'),
+                        "A",
+                        "authorizeTun",
+                        Intent::Action("authorizeTun"),
+                        true,
+                    );
+                }
+                if !self.peers().is_empty() {
+                    add(Enter, "Enter", "detail", Intent::Peer, true);
+                    add(Up, "↑", "selectUp", Intent::Move, false);
+                    add(Down, "↓", "selectDown", Intent::Move, false);
+                }
+                if !self.peers().is_empty() || !self.peer_filter.is_empty() {
+                    add(Char('/'), "/", "findPeer", Intent::Mode(Mode::Filter), true);
+                }
+            }
+            1 => {
+                if self.account.is_empty() && self.poll.is_none() {
+                    add(Char('l'), "L", "login", Intent::Mode(Mode::Login), true);
+                }
+                if !self.account.is_empty() || self.saved {
+                    add(
+                        Char('x'),
+                        "X",
+                        "logout",
+                        Intent::Mode(Mode::Ask("logout")),
+                        false,
+                    );
+                }
+                if !self.account.is_empty() {
+                    add(Char('r'), "R", "refresh", Intent::Action("networks"), true);
+                    add(Char('n'), "N", "create", Intent::Mode(Mode::Network), false);
+                    if !active && !foreground {
+                        add(
+                            Char('b'),
+                            "B",
+                            "register",
+                            Intent::Action("register"),
+                            false,
+                        );
+                    }
+                    if !self.rows.is_empty() {
+                        add(Enter, "Enter", "detail", Intent::Action("detail"), true);
+                        add(Up, "↑", "selectUp", Intent::Move, false);
+                        add(Down, "↓", "selectDown", Intent::Move, false);
+                        add(Char('j'), "J", "join", Intent::Action("join"), false);
+                        add(Delete, "Del", "delete", Intent::Mode(Mode::Delete), false);
+                    }
+                }
+            }
+            _ => {
+                add(Char('i'), "I", "language", Intent::Action("language"), true);
+                add(Char('u'), "U", "updates", Intent::Action("updates"), false);
+                add(
+                    Char('t'),
+                    "T",
+                    "telemetry",
+                    Intent::Action("telemetry"),
+                    false,
+                );
+                if !active && !foreground {
+                    add(Char('e'), "E", "name", Intent::Mode(Mode::Name), true);
+                }
+                if system {
+                    add(
+                        Char('f'),
+                        "F",
+                        "uninstall",
+                        Intent::Mode(Mode::Ask("uninstall")),
+                        false,
+                    );
+                    if !active && !foreground {
+                        add(
+                            Char('s'),
+                            "S",
+                            "startService",
+                            Intent::Mode(Mode::Ask("startService")),
+                            true,
+                        );
+                    }
+                } else if !active {
+                    let mode = if foreground || self.saved {
+                        Mode::Ask("install")
+                    } else {
+                        Mode::InstallLink
+                    };
+                    add(Char('f'), "F", "installService", Intent::Mode(mode), true);
+                    if !foreground {
+                        add(
+                            Char('s'),
+                            "S",
+                            "startTemporary",
+                            Intent::Mode(Mode::Link),
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+        keys
+    }
     fn key(&mut self, key: KeyCode) -> Option<&'static str> {
         use KeyCode::*;
         let key = if self.mode == Mode::Home {
@@ -650,6 +899,8 @@ impl Ui {
         if key == Esc {
             self.mode = Mode::Home;
             self.input.clear();
+            self.show_peer = false;
+            self.detail = Value::Null;
             self.poll = None;
             self.grant = Value::Null;
             return None;
@@ -678,153 +929,97 @@ impl Ui {
                     return Some(op);
                 }
             }
-            Mode::Link | Mode::InstallLink | Mode::Login | Mode::Network | Mode::Name => {
-                match key {
-                    Char(c) if self.input.len() < 4096 && !c.is_control() => self.input.push(c),
-                    Backspace => {
-                        self.input.pop();
-                    }
-                    Enter => {
-                        let mode = self.mode;
-                        self.mode = Mode::Home;
-                        match mode {
-                            Mode::Link => {
-                                if link::parse(&self.input).is_ok() {
-                                    self.mode = Mode::Confirm
-                                } else {
-                                    self.input.clear();
-                                    self.notice = tr("无效的接入链接", "Invalid link").into()
-                                }
+            Mode::Link
+            | Mode::InstallLink
+            | Mode::Login
+            | Mode::Network
+            | Mode::Name
+            | Mode::Filter => match key {
+                Char(c) if self.input.len() < 4096 && !c.is_control() => self.input.push(c),
+                Backspace => {
+                    self.input.pop();
+                }
+                Enter => {
+                    let mode = self.mode;
+                    self.mode = Mode::Home;
+                    match mode {
+                        Mode::Link => {
+                            if link::parse(&self.input).is_ok() {
+                                self.mode = Mode::Confirm
+                            } else {
+                                self.input.clear();
+                                self.notice = tr("无效的接入链接", "Invalid link").into()
                             }
-                            Mode::InstallLink => {
-                                if link::parse(&self.input)
-                                    .is_ok_and(|(endpoint, _)| endpoint.starts_with("tcp://"))
-                                {
-                                    self.mode = Mode::Ask("install");
-                                } else {
-                                    self.input.clear();
-                                    self.notice = tr(
-                                        "服务需要可复用的 TCP 接入链接",
-                                        "A reusable TCP link is required",
-                                    )
-                                    .into();
-                                    self.mode = Mode::InstallLink;
-                                }
-                            }
-                            Mode::Name => return Some("rename"),
-                            Mode::Login => return Some("login"),
-                            Mode::Network => return Some("create"),
-                            _ => {}
                         }
+                        Mode::InstallLink => {
+                            if link::parse(&self.input)
+                                .is_ok_and(|(endpoint, _)| endpoint.starts_with("tcp://"))
+                            {
+                                self.mode = Mode::Ask("install");
+                            } else {
+                                self.input.clear();
+                                self.notice = tr(
+                                    "服务需要可复用的 TCP 接入链接",
+                                    "A reusable TCP link is required",
+                                )
+                                .into();
+                                self.mode = Mode::InstallLink;
+                            }
+                        }
+                        Mode::Filter => {
+                            self.peer_filter = std::mem::take(&mut self.input);
+                            self.peer_selection = 0;
+                        }
+                        Mode::Name => return Some("rename"),
+                        Mode::Login => return Some("login"),
+                        Mode::Network => return Some("create"),
+                        _ => {}
                     }
-                    _ => {}
                 }
-            }
-            Mode::Home => match key {
-                Char('u' | 'U') if self.page == 3 => return Some("updates"),
-                Char('t' | 'T') if self.page == 3 => return Some("telemetry"),
-                Char('e') if self.page == 0 => {
-                    if self.connection.is_some() {
-                        self.record("disconnectFirst");
-                    } else {
-                        self.input.clear();
-                        self.mode = Mode::Name;
-                    }
-                }
-                Char('i') => return Some("language"),
-                Char('?') | F(1) => {
-                    self.help = true;
-                    self.scroll = 0;
-                }
-                Char(n @ '1'..='4') => {
-                    self.page = (n as u8 - b'1') as usize;
-                    self.scroll = 0;
-                }
-                Home | End if self.page == 1 && !self.rows.is_empty() => {
-                    self.selected = if key == Home { 0 } else { self.rows.len() - 1 };
-                    self.detail = Value::Null;
-                    self.scroll = self.selected.saturating_sub(4) as u16;
-                }
-                Home => self.scroll = 0,
-                End => self.scroll = u16::MAX,
-                BackTab | Left => {
-                    self.page = (self.page + 3) % 4;
-                    self.scroll = 0
-                }
-                Char('b') if self.page == 0 && self.connection.is_some() => {
-                    self.mode = Mode::Ask("handoff")
-                }
-                Char('s') if self.page == 0 && self.connection.is_some() => {
-                    self.mode = Mode::Ask("saveLink")
-                }
-                Char('f')
-                    if self.page == 0 && self.connection.is_some()
-                        || self.page == 2
-                            && self.daemon["state"] == "stopped"
-                            && self.daemon["system"] != true =>
-                {
-                    self.input.clear();
-                    self.mode = if self.connection.is_some() || self.saved {
-                        Mode::Ask("install")
-                    } else {
-                        Mode::InstallLink
-                    };
-                }
-                Char('u') if self.page == 2 && self.daemon["system"] == true => {
-                    self.mode = Mode::Ask("uninstall")
-                }
-                Char('s')
-                    if self.page == 2
-                        && self.daemon["system"] == true
-                        && self.daemon["state"] == "stopped" =>
-                {
-                    self.mode = Mode::Ask("startService")
-                }
-                Char('d') if self.page == 2 && self.daemon["system"] == true => {
-                    self.mode = Mode::Ask("stopService")
-                }
-                Char('q' | 'Q') => return Some("quit"),
-                Tab | Right => {
-                    self.page = (self.page + 1) % 4;
-                    self.scroll = 0
-                }
-
-                Char('s') if self.page == 2 && self.daemon["state"] == "stopped" => {
-                    self.mode = Mode::Link
-                }
-                Char('r') if self.page == 2 => return Some("status"),
-                Char('d') if self.page == 2 && self.daemon["state"] != "stopped" => {
-                    self.mode = Mode::Stop
-                }
-                Char('a' | 'A')
-                    if self.page == 0
-                        && self.status["state"] == "tunRequired"
-                        && self.status["tunMissing"] != true =>
-                {
-                    return Some("authorizeTun");
-                }
-                Char('c') if self.page == 0 => self.mode = Mode::Link,
-                Char('l') if self.poll.is_none() && self.account.is_empty() => {
-                    self.mode = Mode::Login
-                }
-                Char('x') if self.page == 0 => self.mode = Mode::Ask("logout"),
-                Char('d') if self.page == 0 => return Some("disconnect"),
-                Char('r') if self.page <= 1 => {
-                    return Some(if self.page == 1 { "networks" } else { "resume" });
-                }
-                Char('b') if self.page == 1 => return Some("register"),
-                Char('n') if self.page == 1 => self.mode = Mode::Network,
-                Down | Up if self.page == 1 && !self.rows.is_empty() => {
-                    let len = self.rows.len();
-                    self.selected = (self.selected + if key == Down { 1 } else { len - 1 }) % len;
-                    self.detail = Value::Null;
-                    self.scroll = self.selected.saturating_sub(4) as u16;
-                }
-                Delete if self.page == 1 && !self.rows.is_empty() => self.mode = Mode::Delete,
-                Enter if self.page == 1 && !self.rows.is_empty() => return Some("detail"),
-                Char('j') if self.page == 1 && !self.rows.is_empty() => return Some("join"),
                 _ => {}
             },
+            Mode::Home => {
+                match key {
+                    Char(n @ '1'..='3') => self.page = (n as u8 - b'1') as usize,
+                    Tab | Right => self.page = (self.page + 1) % 3,
+                    BackTab | Left => self.page = (self.page + 2) % 3,
+                    _ => {
+                        let binding = self
+                            .bindings()
+                            .into_iter()
+                            .find(|binding| binding.key == key)?;
+                        match binding.intent {
+                            Intent::Action(action) => return Some(action),
+                            Intent::Mode(mode) => {
+                                self.input = if mode == Mode::Filter {
+                                    self.peer_filter.clone()
+                                } else {
+                                    String::new()
+                                };
+                                self.mode = mode;
+                            }
+                            Intent::Help => self.help = true,
+                            Intent::Peer => self.show_peer = true,
+                            Intent::Move if self.page == 0 => {
+                                let len = self.peers().len();
+                                self.peer_selection = (self.peer_selection
+                                    + if key == Down { 1 } else { len - 1 })
+                                    % len;
+                            }
+                            Intent::Move => {
+                                let len = self.rows.len();
+                                self.selected =
+                                    (self.selected + if key == Down { 1 } else { len - 1 }) % len;
+                                self.detail = Value::Null;
+                                self.scroll = self.selected.saturating_sub(4) as u16;
+                            }
+                        }
+                        return None;
+                    }
+                }
+                self.scroll = 0;
+                self.show_peer = false;
+            }
         }
         None
     }
@@ -853,7 +1048,7 @@ fn elevate(action: &str, setup: Option<(&str, Uuid, &str)>) -> Result<()> {
     result
 }
 pub async fn run() -> Result<()> {
-    let mut args = identity()?;
+    let args = identity()?;
     let mut state = State::default();
     let mut ui = Ui {
         name: value(&args, "name"),
@@ -889,22 +1084,60 @@ pub async fn run() -> Result<()> {
             ),
         }
     }
-    if ui.daemon["state"] != "stopped" {
-        ui.page = 2
-    }
     let mut terminal = ratatui::try_init()?;
     let _restore = Restore;
     execute!(io::stdout(), EnableBracketedPaste)?;
     let mut last = Instant::now() - Duration::from_secs(5);
+    let mut engine = Some((state, args));
+    let mut task: Option<(usize, tokio::sync::oneshot::Receiver<Finished>)> = None;
+    let mut queued = None;
     loop {
+        if let Some((page, receiver)) = &mut task {
+            match receiver.try_recv() {
+                Ok(mut finished) => {
+                    if ui.page != *page {
+                        finished.ui.page = ui.page;
+                        finished.ui.scroll = ui.scroll;
+                    }
+                    finished.ui.help = ui.help;
+                    if finished.action == "status" {
+                        ui.status = finished.ui.status;
+                        ui.daemon = finished.ui.daemon;
+                    } else {
+                        ui = finished.ui;
+                    }
+                    ui.working = None;
+                    complete(
+                        &mut ui,
+                        &finished.state,
+                        finished.action,
+                        finished.result,
+                        &session,
+                        &mut saved_session,
+                        &mut restoring,
+                    )?;
+                    engine = Some((finished.state, finished.args));
+                    task = None;
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                    bail!("connection task stopped")
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+            }
+        }
         terminal.draw(|frame| ui.render(frame))?;
-        let action = if ui.mode == Mode::Home && ui.poll.is_some_and(|at| at <= Instant::now()) {
+        let action = if task.is_none() && queued.is_some() {
+            queued.take()
+        } else if task.is_none()
+            && ui.mode == Mode::Home
+            && ui.poll.is_some_and(|at| at <= Instant::now())
+        {
             ui.poll = Some(Instant::now() + Duration::from_secs(5));
             Some("poll")
-        } else if last.elapsed() > Duration::from_secs(2) {
+        } else if task.is_none() && last.elapsed() > Duration::from_secs(2) {
             last = Instant::now();
             Some("status")
-        } else if event::poll(Duration::from_millis(120))? {
+        } else if event::poll(Duration::from_millis(100))? {
             match event::read()? {
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
                     if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
@@ -915,11 +1148,16 @@ pub async fn run() -> Result<()> {
                 Event::Paste(s)
                     if matches!(
                         ui.mode,
-                        Mode::Link | Mode::InstallLink | Mode::Login | Mode::Network | Mode::Name
+                        Mode::Link
+                            | Mode::InstallLink
+                            | Mode::Login
+                            | Mode::Network
+                            | Mode::Name
+                            | Mode::Filter
                     ) =>
                 {
                     if s.len() <= 4096 {
-                        ui.input = s.trim().chars().filter(|c| !c.is_control()).collect()
+                        ui.input = s.trim().chars().filter(|c| !c.is_control()).collect();
                     }
                     None
                 }
@@ -928,89 +1166,155 @@ pub async fn run() -> Result<()> {
         } else {
             None
         };
-        if let Some(action) = action {
-            if action == "quit" {
-                break;
-            }
-            if action != "status" && action != "poll" {
-                ui.notice = tr("正在处理…", "Working…").into();
-                terminal.draw(|f| ui.render(f))?;
-            }
-            if action == "login" {
-                restoring = false;
-            }
+        let Some(action) = action else { continue };
+        if action == "quit" {
+            break;
+        }
+        let Some((mut state, mut args)) = engine.take() else {
+            queued = Some(action);
+            continue;
+        };
+        if action == "login" {
+            restoring = false;
+        }
+        if matches!(
+            action,
+            "install" | "uninstall" | "startService" | "stopService" | "authorizeTun"
+        ) {
+            ui.working = Some((action, Instant::now()));
+            terminal.draw(|frame| ui.render(frame))?;
             let result = ui.action(&mut state, &mut args, action).await;
-            let expired = result
-                .as_ref()
-                .is_err_and(|error| error.to_string() == "sessionExpired");
-            if let Some(file) = &session {
-                let current = state.console_session()?;
-                let clear = (action == "logout" && result.is_ok()) || expired;
-                if (clear && saved_session.is_some())
-                    || (current.is_some() && current != saved_session)
-                {
-                    let next = if clear { None } else { current };
-                    if file.save(next.as_deref()).is_ok() {
-                        saved_session = next;
-                    } else {
-                        ui.log(tr("无法保存登录状态。", "Could not save sign-in.").into());
-                    }
-                }
-            }
-            if action == "poll" && (result.is_ok() || expired) {
-                restoring = false;
-            }
-            if expired {
-                ui.account.clear();
-                ui.rows.clear();
-                ui.detail = Value::Null;
-                ui.poll = None;
-            }
-            if matches!(
+            ui.working = None;
+            complete(
+                &mut ui,
+                &state,
                 action,
-                "install" | "uninstall" | "startService" | "stopService"
-            ) {
-                terminal.clear()?;
+                result,
+                &session,
+                &mut saved_session,
+                &mut restoring,
+            )?;
+            terminal.clear()?;
+            engine = Some((state, args));
+        } else {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let mut job = ui.clone();
+            if action != "status" {
+                ui.connection = None;
             }
-            if let Err(e) = result {
-                if action == "poll" && e.to_string() == "pending" {
-                    continue;
-                }
-                if action == "poll" {
-                    ui.poll = restoring.then(|| Instant::now() + Duration::from_secs(15));
-                }
-                ui.log(
-                    match e.to_string().as_str() {
-                        "invalidName" => t("invalidName"),
-                        "serviceFailed" => t("serviceFailed"),
-                        "notSaved" => t("notSaved"),
-                        "tunDenied" => t("tunDenied"),
-                        "login" => tr("请先登录", "Sign in first"),
-                        "sessionExpired" => tr(
-                            "登录已失效，请重新登录。",
-                            "Your sign-in expired. Sign in again.",
-                        ),
-                        "expired" => tr("接入码已过期", "Code expired"),
-                        "denied" => tr("权限不足", "Access denied"),
-                        "missingDevice" => tr(
-                            "请先注册本机并等待心跳",
-                            "Register this device and wait for a heartbeat",
-                        ),
-                        "conflict" => tr("设备已经绑定", "Device already assigned"),
-                        _ => tr(
-                            "操作失败，请检查输入和网络连接",
-                            "Check the input and network connection",
-                        ),
-                    }
-                    .into(),
-                )
-            }
+            ui.working = Some((action, Instant::now()));
+            task = Some((ui.page, receive));
+            tokio::spawn(async move {
+                let result = job.action(&mut state, &mut args, action).await;
+                let _ = send.send(Finished {
+                    ui: job,
+                    state,
+                    args,
+                    result,
+                    action,
+                });
+            });
         }
     }
-    state.run("disconnect", &args).await?;
+    // Leave the terminal immediately. A write may already have reached the Hub;
+    // wait for its result so a rotated login token can still be checkpointed.
+    drop(_restore);
+    if let Some((_, receiver)) = task {
+        let mut finished = receiver.await?;
+        complete(
+            &mut finished.ui,
+            &finished.state,
+            finished.action,
+            finished.result,
+            &session,
+            &mut saved_session,
+            &mut restoring,
+        )?;
+        engine = Some((finished.state, finished.args));
+    }
+    if let Some((mut state, args)) = engine {
+        state.run("disconnect", &args).await?;
+    }
     Ok(())
 }
 
+struct Finished {
+    ui: Ui,
+    state: State,
+    args: Value,
+    result: Result<()>,
+    action: &'static str,
+}
+
+fn complete(
+    ui: &mut Ui,
+    state: &State,
+    action: &str,
+    result: Result<()>,
+    session: &Option<crate::session::SessionFile>,
+    saved_session: &mut Option<String>,
+    restoring: &mut bool,
+) -> Result<()> {
+    let expired = result
+        .as_ref()
+        .is_err_and(|error| error.to_string() == "sessionExpired");
+    if let Some(file) = session.as_ref() {
+        let current = state.console_session()?;
+        let clear = (action == "logout" && result.is_ok()) || expired;
+        if (clear && saved_session.is_some()) || (current.is_some() && current != *saved_session) {
+            let next = if clear { None } else { current };
+            if file.save(next.as_deref()).is_ok() {
+                *saved_session = next;
+            } else {
+                ui.log(tr("无法保存登录状态。", "Could not save sign-in.").into());
+            }
+        }
+    }
+    if action == "poll" && (result.is_ok() || expired) {
+        *restoring = false;
+    }
+    if expired {
+        ui.account.clear();
+        ui.rows.clear();
+        ui.detail = Value::Null;
+        ui.poll = None;
+    }
+    if let Err(e) = result {
+        if action == "poll" && e.to_string() == "pending" {
+            return Ok(());
+        }
+        if action == "poll" {
+            ui.poll = restoring.then(|| Instant::now() + Duration::from_secs(15));
+        }
+        ui.log(
+            match e.to_string().as_str() {
+                "invalidName" => t("invalidName"),
+                "serviceFailed" => t("serviceFailed"),
+                "notSaved" => t("notSaved"),
+                "tunDenied" => t("tunDenied"),
+                "login" => tr("请先登录", "Sign in first"),
+                "sessionExpired" => tr(
+                    "登录已失效，请重新登录。",
+                    "Your sign-in expired. Sign in again.",
+                ),
+                "expired" => tr("接入码已过期", "Code expired"),
+                "denied" => tr("权限不足", "Access denied"),
+                "missingDevice" => tr(
+                    "请先注册本机并等待心跳",
+                    "Register this device and wait for a heartbeat",
+                ),
+                "conflict" => tr("设备已经绑定", "Device already assigned"),
+                _ => tr(
+                    "操作失败，请检查输入和网络连接",
+                    "Check the input and network connection",
+                ),
+            }
+            .into(),
+        )
+    }
+
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1023,7 +1327,7 @@ mod tests {
             daemon: json!({"state":"stopped"}),
             ..Default::default()
         };
-        assert!(ui.body().contains("[F]"));
+        assert!(ui.bindings().iter().any(|key| key.caption == "F"));
         assert_eq!(ui.key(KeyCode::Char('f')), None);
         assert!(ui.mode == Mode::InstallLink);
         ui.input = "tcp://localhost:22020/dek_test".into();

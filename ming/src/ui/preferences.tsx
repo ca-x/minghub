@@ -1,6 +1,5 @@
 import { Ming } from "ming-native";
 import {
-  windowSize,
   effect,
   setColorScheme,
   signal,
@@ -123,6 +122,7 @@ export function preferences() {
 export function Preferences() {
   return (
     <View class="gap-4">
+      <Text class="font-semibold text-foreground">{t("appearanceLanguage")}</Text>
       <Select
         label={t("palette")}
         size="large"
@@ -155,13 +155,8 @@ export function Preferences() {
         }}
       />
       {isAvailable && (
-        <View
-          class={
-            windowSize().width >= 1080
-              ? "flex-row justify-between gap-4"
-              : "gap-4"
-          }
-        >
+        <View class="gap-3">
+          <Text class="font-semibold text-foreground">{t("startupBackground")}</Text>
           <Switch
             label={t("startup")}
             on={t("on")}
@@ -198,9 +193,6 @@ export function Preferences() {
         </View>
       )}
       {failure() && <Text class="text-destructive">{t("failed")}</Text>}
-      <Text class="text-muted-foreground text-sm">
-        {t("version")} 0.1.6 · EasyTier 2.7.1
-      </Text>
     </View>
   );
 }
