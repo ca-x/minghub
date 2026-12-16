@@ -208,6 +208,8 @@
   "noDevices": "没有其他可加入的设备",
   "menuSend": "右键菜单「通过鸣台发送」",
   "fileSize": "文件为空或超过中转上限",
+  "fileCapacity": "中转空间不足，释放空间后再试。",
+  "resumeDownload": "继续下载",
   "fileTransfer": "文件收发",
   "closeFiles": "收起文件收发",
   "chooseNetwork": "选择网络和接收设备",

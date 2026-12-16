@@ -260,9 +260,139 @@ async fn live_hub() -> Result<()> {
         upload["chunk"]
     );
     assert!(receiver.run("files", &recv).await.is_err());
+
     post(
         "change",
-        json!({"action":"file_limit","mib":0,"revision":1}),
+        json!({"action":"file_limit","mib":2,"revision":1}),
+    )
+    .await?;
+    let content = vec![17; 1024 * 1024];
+    let tail = [29];
+    let digest = format!(
+        "{:x}",
+        Sha256::new()
+            .chain_update(&content)
+            .chain_update(tail)
+            .finalize()
+    );
+    offer["id"] = json!(uuid::Uuid::new_v4().to_string());
+    offer["size"] = json!(content.len() + tail.len());
+    offer["digest"] = json!(digest);
+    offer["resumable"] = json!(true);
+    let item = session.run("files", &offer).await?;
+    assert_eq!(item["id"], offer["id"]);
+    assert_eq!(session.run("files", &offer).await?, item);
+    let mut recv = json!({"node":other["node"],"id":item["id"],"op":"accept","resumable":true});
+    receiver.run("files", &recv).await?;
+    let mut upload = json!({"node":args["node"],"id":item["id"],"op":"put","offset":0,
+        "chunk":STANDARD.encode(&content),"chunk_digest":format!("{:x}", Sha256::digest(&content))});
+    let first = session.run("files", &upload).await?;
+    assert_eq!(first["offset"], content.len());
+    assert_eq!(session.run("files", &upload).await?, first);
+    let listed = session
+        .run("files", &json!({"node":args["node"], "op":"list"}))
+        .await?;
+    assert_eq!(listed[0]["offset"], content.len());
+    upload["offset"] = json!(content.len());
+    upload["chunk"] = json!(STANDARD.encode(tail));
+    assert!(session.run("files", &upload).await.is_err());
+    upload["chunk_digest"] = json!(format!("{:x}", Sha256::digest(tail)));
+    assert_eq!(
+        session.run("files", &upload).await?["offset"],
+        content.len() + tail.len()
+    );
+    recv["op"] = json!("take");
+    let first = receiver.run("files", &recv).await?;
+    recv["offset"] = json!(content.len());
+    let last = receiver.run("files", &recv).await?;
+    assert_eq!(receiver.run("files", &recv).await?, last);
+    let downloaded = Sha256::new()
+        .chain_update(STANDARD.decode(first["chunk"].as_str().unwrap())?)
+        .chain_update(STANDARD.decode(last["chunk"].as_str().unwrap())?)
+        .finalize();
+    assert_eq!(format!("{downloaded:x}"), digest);
+    let reserved = overview().await?["files"]["usage"]["reserved"].clone();
+    assert_eq!(reserved, content.len() + tail.len());
+    let ack = json!({"node":other["node"],"id":item["id"],"op":"complete","digest":digest});
+    receiver.run("files", &ack).await?;
+    receiver.run("files", &ack).await?;
+    assert_eq!(overview().await?["files"]["usage"]["reserved"], 0);
+
+    post(
+        "change",
+        json!({"action":"file_limit","mib":8192,"revision":2}),
+    )
+    .await?;
+    let sharing = session.run("config", &args).await?["sharing"].clone();
+    assert_eq!(sharing["file_mib"], 64);
+    assert_eq!(sharing["file_resume_mib"], 8192);
+    if std::env::var_os("MING_TEST_LARGE_TRANSFER").is_some() {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("8-gib.bin");
+        let size = 8 * 1024 * 1024 * 1024u64;
+        std::fs::File::create_new(&path)?.set_len(size)?;
+        let staged = crate::files::stage(&path, crate::files::Source::Local, size)?;
+        let mut offer = json!({"node":args["node"],"peer":other["node"],"op":"offer",
+            "name":staged["name"],"size":size,"digest":staged["digest"],"resumable":true});
+        let mut reserved = Vec::new();
+        for _ in 0..16 {
+            reserved.push(session.run("files", &offer).await?["id"].clone());
+        }
+        assert_eq!(overview().await?["files"]["usage"]["reserved"], size * 16);
+        assert_eq!(
+            session.run("files", &offer).await.unwrap_err().to_string(),
+            "fileCapacity"
+        );
+        for id in reserved {
+            session
+                .run("files", &json!({"node":args["node"],"op":"cancel","id":id}))
+                .await?;
+        }
+        assert_eq!(overview().await?["files"]["usage"]["reserved"], 0);
+        offer["id"] = json!(uuid::Uuid::new_v4().to_string());
+        session.run("files", &offer).await?;
+        let mut recv =
+            json!({"node":other["node"],"id":offer["id"],"op":"accept","resumable":true});
+        receiver.run("files", &recv).await?;
+        let mut upload = json!({"node":args["node"],"id":offer["id"],"op":"put","digest":staged["digest"],"resumable":true});
+        let mut offset = 0;
+        while offset < size {
+            upload["offset"] = json!(offset);
+            let put = session.run("files", &upload).await?;
+            let next = put["offset"].as_u64().unwrap();
+            assert!(next > offset);
+            if next == size / 2 {
+                assert_eq!(session.run("files", &upload).await?, put);
+                eprintln!("8 GiB upload: replay verified at {next} bytes");
+            }
+            offset = next;
+        }
+        let mut hash = Sha256::new();
+        recv["op"] = json!("take");
+        offset = 0;
+        while offset < size {
+            recv["offset"] = json!(offset);
+            let mut response = receiver.run("files", &recv).await?;
+            if offset == size / 2 {
+                response = receiver.run("files", &recv).await?;
+                eprintln!("8 GiB download: response retried at {offset} bytes");
+            }
+            let bytes = STANDARD.decode(response["chunk"].as_str().unwrap())?;
+            assert!(!bytes.is_empty());
+            hash.update(&bytes);
+            offset += bytes.len() as u64;
+        }
+        assert_eq!(offset, size);
+        assert_eq!(format!("{:x}", hash.finalize()), staged["digest"]);
+        recv["op"] = json!("complete");
+        recv["digest"] = staged["digest"].clone();
+        receiver.run("files", &recv).await?;
+        assert_eq!(overview().await?["files"]["usage"]["reserved"], 0);
+        crate::files::clear_draft()?;
+    }
+    post(
+        "change",
+        json!({"action":"file_limit","mib":0,"revision":3}),
     )
     .await?;
     assert!(session.run("files", &offer).await.is_err());

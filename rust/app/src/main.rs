@@ -48,6 +48,7 @@ async fn main() -> anyhow::Result<()> {
     let result = tokio::select! {
         _ = control::monitor_access(&hub.db,&hub.clients) => Ok(()),
         _ = license::monitor(&hub) => Ok(()),
+        _ = hub.monitor_file_transfers() => Ok(()),
         result = control::serve(listener, db, hub.clients.clone()) => result,
         result = axum::serve(http, api::router(hub.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>()) => result.map_err(Into::into),
         _ = shutdown() => Ok(()),

@@ -2,7 +2,70 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sea_orm::DatabaseTransaction;
 use sha2::{Digest, Sha256};
-use std::time::{Duration, Instant};
+use std::{
+    io,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+const MIB: u64 = 1024 * 1024;
+pub(super) const LEGACY_MIB: i32 = 64;
+pub(in crate::api) const MAX_MIB: i32 = 8 * 1024;
+const CAPACITY: u64 = 128 * 1024 * MIB;
+const LEGACY_CHUNK: usize = 256 * 1024;
+const RESUME_CHUNK: usize = 1024 * 1024;
+pub(super) const MAX_REQUEST: usize = 1_410_000;
+const OFFER: Duration = Duration::from_secs(300);
+const RESUME: Duration = Duration::from_secs(1800);
+
+pub(super) async fn limit_requests(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response, StatusCode> {
+    static SLOTS: Semaphore = Semaphore::const_new(16);
+    let _permit = SLOTS
+        .try_acquire()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    Ok(next.run(request).await)
+}
+
+fn spool() -> PathBuf {
+    std::env::var_os("MINGHUB_FILE_SPOOL").map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
+fn storage_error(error: io::Error) -> StatusCode {
+    if error.kind() == io::ErrorKind::StorageFull {
+        StatusCode::INSUFFICIENT_STORAGE
+    } else {
+        internal(error)
+    }
+}
+
+async fn free_space(path: PathBuf) -> Result<u64, StatusCode> {
+    tokio::task::spawn_blocking(move || fs2::available_space(path))
+        .await
+        .map_err(internal)?
+        .map_err(storage_error)
+}
+
+fn capacity(parcels: impl Iterator<Item = (u64, u64)>, disk_free: u64) -> (u64, u64) {
+    let (used, outstanding) = parcels.fold((0, 0), |(used, outstanding), (size, offset)| {
+        (used + size, outstanding + size - offset)
+    });
+    (
+        used,
+        (CAPACITY - used).min(disk_free.saturating_sub(outstanding)),
+    )
+}
+
+pub(in crate::api) async fn usage(hub: &Shared) -> Value {
+    let mut parcels = hub.parcels.lock().await;
+    parcels.retain(|_, p| p.active());
+    let free = free_space(spool()).await.unwrap_or(0);
+    let (used, available) = capacity(parcels.values().map(|p| (p.size, p.offset)), free);
+    json!({"reserved": used, "available": available, "capacity": CAPACITY})
+}
 
 pub(in crate::api) async fn settings(
     db: &impl sea_orm::ConnectionTrait,
@@ -24,15 +87,41 @@ pub(crate) struct Parcel {
     owner: String,
     tenant: String,
     name: String,
-    size: usize,
+    size: u64,
     digest: String,
+    resumable: bool,
     accepted: bool,
     expires: Instant,
-    data: Vec<u8>,
+    file: tokio::fs::File,
+    offset: u64,
+    hash: Sha256,
 }
 impl Parcel {
+    pub(in crate::api) fn active(&self) -> bool {
+        self.expires > Instant::now()
+    }
+
     pub(in crate::api) fn allowed(&self, workspace: &str, mib: i32) -> bool {
-        self.tenant != workspace || self.size <= mib as usize * 1024 * 1024
+        self.tenant != workspace || self.size <= mib as u64 * MIB
+    }
+
+    fn renew(&mut self) {
+        if self.resumable {
+            self.expires = Instant::now() + RESUME;
+        }
+    }
+
+    async fn read(&mut self, offset: u64, length: usize) -> Result<Vec<u8>, StatusCode> {
+        self.file
+            .seek(io::SeekFrom::Start(offset))
+            .await
+            .map_err(storage_error)?;
+        let mut bytes = vec![0; length];
+        self.file
+            .read_exact(&mut bytes)
+            .await
+            .map_err(storage_error)?;
+        Ok(bytes)
     }
 }
 #[derive(Deserialize)]
@@ -154,13 +243,17 @@ pub(super) struct Request {
     #[serde(default)]
     name: String,
     #[serde(default)]
-    size: usize,
+    size: u64,
     #[serde(default)]
     digest: String,
     #[serde(default)]
-    offset: usize,
+    offset: u64,
     #[serde(default)]
     chunk: String,
+    #[serde(default)]
+    chunk_digest: String,
+    #[serde(default)]
+    resumable: bool,
 }
 pub(super) async fn files(
     State(hub): State<Shared>,
@@ -171,23 +264,34 @@ pub(super) async fn files(
     let user = actor(&hub, &headers, &tenant, true).await?;
     let tx = hub.db.begin().await.map_err(internal)?;
     let local = member(&tx, &user, &r.identity.node, Some(&r.identity.secret)).await?;
-    let limit = settings(&tx, &tenant).await?.mib as usize * 1024 * 1024;
+    let peer = if r.op == "offer" {
+        let peer = member(&tx, &user, &r.peer, None).await?;
+        if peer.network != local.network || peer.id == local.id {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Some(peer.id)
+    } else {
+        None
+    };
+    tx.commit().await.map_err(internal)?;
+    let mut store = hub.parcels.lock().await;
+    let limit = settings(&hub.db, &tenant).await?.mib as u64 * MIB;
     if limit == 0 {
         return Err(StatusCode::FORBIDDEN);
     }
-    let mut store = hub.parcels.lock().await;
-    store.retain(|_, p| p.expires > Instant::now());
+    store.retain(|_, p| p.active());
     let matches = |p: &Parcel| {
         p.owner == user.name && p.tenant == tenant && (p.from == local.id || p.to == local.id)
     };
     let bad = StatusCode::BAD_REQUEST;
     let conflict = StatusCode::CONFLICT;
     if r.op == "list" {
-        return Ok(Json(Value::Array(store.iter().filter(|(_,p)|matches(p)).map(|(id,p)|json!({"id":id,"from":p.from,"to":p.to,"name":p.name,"size":p.size,"digest":p.digest,"accepted":p.accepted,"offset":p.data.len()})).collect())));
+        return Ok(Json(Value::Array(store.iter().filter(|(_,p)|matches(p)).map(|(id,p)|json!({"id":id,"from":p.from,"to":p.to,"name":p.name,"size":p.size,"digest":p.digest,"accepted":p.accepted,"offset":p.offset,"resumable":p.resumable})).collect())));
     }
-    if r.op == "offer" {
+    if let Some(peer) = peer {
         if r.size == 0
             || r.size > limit
+            || (!r.resumable && r.size > LEGACY_MIB as u64 * MIB)
             || r.name.is_empty()
             || r.name.len() > 240
             || r.name.starts_with('.')
@@ -198,48 +302,52 @@ pub(super) async fn files(
         {
             return Err(bad);
         }
-        drop(store);
-        let peer = member(&tx, &user, &r.peer, None).await?;
-        if peer.network != local.network || peer.id == local.id {
-            return Err(bad);
+        let id = r.id.filter(|_| r.resumable).unwrap_or_else(Uuid::new_v4);
+        let digest = r.digest.to_ascii_lowercase();
+        if let Some(offer) = store.get(&id) {
+            if offer.resumable
+                && matches(offer)
+                && offer.from == local.id
+                && offer.to == peer
+                && offer.size == r.size
+                && offer.name == r.name
+                && offer.digest == digest
+            {
+                return Ok(Json(json!({"id":id})));
+            }
+            return Err(conflict);
         }
-        let mut store = hub.parcels.lock().await;
-        if store.len() >= 32
-            || store.values().map(|p| p.size).sum::<usize>() + r.size > 128 * 1024 * 1024
-            || store
-                .values()
-                .filter(|p| p.tenant == tenant)
-                .map(|p| p.size)
-                .sum::<usize>()
-                + r.size
-                > limit * 4
-        {
+        if store.len() >= 32 {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
-        let id = Uuid::new_v4();
-        let expires = Instant::now() + Duration::from_secs(300);
+        let path = spool();
+        // Capacity is checked under the same lock that inserts the reservation.
+        let free = free_space(path.clone()).await?;
+        if r.size > capacity(store.values().map(|p| (p.size, p.offset)), free).1 {
+            return Err(StatusCode::INSUFFICIENT_STORAGE);
+        }
+        let file = tokio::task::spawn_blocking(move || tempfile::tempfile_in(path))
+            .await
+            .map_err(internal)?
+            .map_err(storage_error)?;
         store.insert(
             id,
             Parcel {
                 from: local.id,
-                to: peer.id,
+                to: peer,
                 owner: user.name,
                 tenant,
                 name: r.name,
                 size: r.size,
-                digest: r.digest,
+                digest,
+                resumable: r.resumable,
                 accepted: false,
-                expires,
-                data: Vec::with_capacity(r.size),
+                expires: Instant::now() + OFFER,
+                file: tokio::fs::File::from_std(file),
+                offset: 0,
+                hash: Sha256::new(),
             },
         );
-        let weak = Arc::downgrade(&hub);
-        tokio::spawn(async move {
-            tokio::time::sleep_until(expires.into()).await;
-            if let Some(h) = weak.upgrade() {
-                h.parcels.lock().await.remove(&id);
-            }
-        });
         return Ok(Json(json!({"id":id})));
     }
     let id = r.id.ok_or(bad)?;
@@ -254,30 +362,95 @@ pub(super) async fn files(
             json!({})
         }
         "accept" if receiver => {
-            p.accepted = true;
+            if !p.accepted {
+                p.accepted = true;
+                p.renew();
+            }
             json!({})
         }
-        "put" if !receiver && p.accepted && r.offset == p.data.len() => {
+        "put" if !receiver && p.accepted && r.offset <= p.offset => {
             let bytes = STANDARD.decode(r.chunk).map_err(|_| bad)?;
-            if bytes.is_empty() || bytes.len() > 262144 || p.data.len() + bytes.len() > p.size {
+            let end = r.offset + bytes.len() as u64;
+            if bytes.is_empty()
+                || bytes.len()
+                    > if p.resumable {
+                        RESUME_CHUNK
+                    } else {
+                        LEGACY_CHUNK
+                    }
+                || end > p.size
+                || (p.resumable && r.chunk_digest != hex::encode(Sha256::digest(&bytes)))
+            {
                 return Err(bad);
             }
-            p.data.extend(bytes);
-            if p.data.len() == p.size && format!("{:x}", Sha256::digest(&p.data)) != p.digest {
+            if r.offset < p.offset {
+                if !p.resumable || end > p.offset || p.read(r.offset, bytes.len()).await? != bytes {
+                    return Err(conflict);
+                }
+                return Ok(Json(json!({"offset":p.offset})));
+            }
+            let mut hash = p.hash.clone();
+            hash.update(&bytes);
+            if end == p.size && hex::encode(hash.clone().finalize()) != p.digest {
                 store.remove(&id);
                 return Err(bad);
             }
-            json!({"offset":p.data.len()})
+            p.file
+                .seek(io::SeekFrom::Start(r.offset))
+                .await
+                .map_err(storage_error)?;
+            p.file.write_all(&bytes).await.map_err(storage_error)?;
+            p.file.flush().await.map_err(storage_error)?;
+            p.hash = hash;
+            p.offset = end;
+            p.renew();
+            json!({"offset":p.offset})
         }
-        "take" if receiver && p.accepted && p.size == p.data.len() && r.offset < p.size => {
-            let end = (r.offset + 262144).min(p.size);
-            let chunk = STANDARD.encode(&p.data[r.offset..end]);
-            if end == p.size {
+        "take" if receiver && p.accepted && p.size == p.offset && r.offset < p.size => {
+            let resumable = p.resumable && r.resumable;
+            let chunk = if resumable {
+                RESUME_CHUNK
+            } else {
+                LEGACY_CHUNK
+            };
+            let end = (r.offset + chunk as u64).min(p.size);
+            let bytes = p.read(r.offset, (end - r.offset) as usize).await?;
+            if end == p.size && !resumable {
                 store.remove(&id);
+            } else {
+                p.renew();
             }
-            json!({"chunk":chunk})
+            json!({"chunk":STANDARD.encode(&bytes),"chunk_digest":hex::encode(Sha256::digest(bytes))})
+        }
+        "complete"
+            if receiver
+                && p.resumable
+                && p.accepted
+                && p.size == p.offset
+                && r.digest == p.digest =>
+        {
+            store.remove(&id);
+            json!({})
         }
         _ => return Err(conflict),
     };
     Ok(Json(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capacity_reserves_full_files_and_accounts_for_remaining_disk_writes() {
+        let max = MAX_MIB as u64 * MIB;
+        let full = [(max, 0); 16];
+        assert_eq!(capacity(full.into_iter(), CAPACITY), (CAPACITY, 0));
+        assert_eq!(
+            capacity(full.into_iter().take(15), CAPACITY),
+            (CAPACITY - max, max)
+        );
+        assert_eq!(capacity([(max, max / 2)].into_iter(), max), (max, max / 2));
+        assert_eq!(capacity([(max, 0)].into_iter(), max / 2), (max, 0));
+    }
 }

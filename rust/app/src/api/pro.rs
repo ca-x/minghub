@@ -317,7 +317,9 @@ pub(super) fn router() -> Router<Shared> {
         .route("/tenants/{tenant}/networks/{net}", delete(remove_network))
         .route(
             "/tenants/{tenant}/files",
-            post(sharing::files).layer(axum::extract::DefaultBodyLimit::max(360000)),
+            post(sharing::files)
+                .layer(axum::extract::DefaultBodyLimit::max(sharing::MAX_REQUEST))
+                .layer(axum::middleware::from_fn(sharing::limit_requests)),
         )
         .route("/tenants/{tenant}/sharing", post(sharing::patch))
         .route("/tenants/{tenant}/devices", get(devices))
@@ -981,7 +983,8 @@ async fn config(
         .await
         .map_err(internal)?
         .active_tier();
-    let mut sharing = json!({"file_mib":sharing::settings(&hub.db,&tenant).await?.mib,"network":node.network,"revision":net.revision,"dns_allowed":tier>=2});
+    let file_mib = sharing::settings(&hub.db, &tenant).await?.mib;
+    let mut sharing = json!({"file_mib":file_mib.min(sharing::LEGACY_MIB),"file_resume_mib":file_mib,"network":node.network,"revision":net.revision,"dns_allowed":tier>=2});
     let mut subnets = Vec::new();
     for row in policy::Entity::find()
         .filter(policy::Column::Network.eq(node.network))

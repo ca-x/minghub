@@ -2,7 +2,10 @@ use crate::{engine::field, link};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Client, Method, redirect::Policy};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Console {
@@ -21,10 +24,15 @@ pub struct Console {
 }
 
 fn http() -> Result<Client> {
-    Ok(Client::builder()
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = Client::builder()
         .timeout(Duration::from_secs(12))
         .redirect(Policy::none())
-        .build()?)
+        .build()?;
+    Ok(CLIENT.get_or_init(|| client).clone())
 }
 fn segment(s: &str) -> Result<String> {
     ensure!(!s.is_empty() && !matches!(s, "." | ".."), "invalid");
@@ -108,6 +116,10 @@ impl Console {
         );
         ensure!(res.status().as_u16() != 401, "login");
         ensure!(res.status().as_u16() != 403, "denied");
+        ensure!(res.status().as_u16() != 507, "fileCapacity");
+        if res.status().as_u16() == 404 && body["op"] == "complete" {
+            return Ok(json!({}));
+        }
         Ok(res.error_for_status()?.json().await?)
     }
     async fn get(&mut self, path: &str) -> Result<Value> {

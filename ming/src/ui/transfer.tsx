@@ -1,4 +1,4 @@
-import { Picker, signal, effect, Text, View, platform } from "nsh";
+import { signal, effect, Text, View, platform } from "nsh";
 import { t } from "nsh/i18n";
 import { Application, isAvailable } from "nsh/desktop";
 import { Ming } from "ming-native";
@@ -13,6 +13,7 @@ type Item = Draft & {
   to: string;
   accepted: boolean;
   offset: number;
+  resumable?: boolean;
 };
 type Peer = { id: string; hostname: string; ipv4_addr: string; mine?: boolean };
 type Call = (action: string, args?: object) => Promise<any>;
@@ -33,7 +34,9 @@ export function transfers(
     saved = signal(""),
     failed = signal(false),
     sending = signal(""),
+    pausedDownload = signal(""),
     downloading = signal<{ id: string; offset: number } | null>(null);
+  const offers = new Map<string, string>();
   const mobile = platform.os === "android" || platform.os === "ios";
   const recipients = () =>
     peers()
@@ -46,11 +49,13 @@ export function transfers(
     limit.set(0);
     failed.set(false);
     saved.set("");
+    pausedDownload.set("");
   }
   function clear() {
     draft.set(null);
     sending.set("");
-    void call("clearFiles");
+    offers.clear();
+    void call("clearDraft");
   }
   function load(mib: number) {
     limit.set(mib);
@@ -60,6 +65,7 @@ export function transfers(
     const file = await call("stagePath", params);
     if (!file?.digest) return;
     draft.set(file);
+    offers.clear();
     sending.set("");
     target.set("");
     restore();
@@ -78,13 +84,10 @@ export function transfers(
     });
   }
   async function pick() {
-    const f = (await Picker.pickFiles({ maxSize: limit() * 1048576 }))[0];
-    if (!f) return;
-    if (!f.file || !f.size) throw "fileSize";
-    const result = JSON.parse(
-      await Ming.stage(f.name, new Uint8Array(await f.file.arrayBuffer())),
-    );
-    if (!result) throw "fileSize";
+    const result = JSON.parse(await Ming.pickTransfer(limit() * 1048576));
+    if (!result) return;
+    if (result.error) throw result.error;
+    offers.clear();
     draft.set(result);
   }
   const request = (op: string, args: object = {}) =>
@@ -99,6 +102,9 @@ export function transfers(
       if (node !== local()) return;
       items.set(list);
       failed.set(false);
+      if (pausedDownload() && !list.some((item) => item.id === pausedDownload())) {
+        pausedDownload.set("");
+      }
       const outbound = list.find((x) => x.id === sending());
       if (sending() && !outbound) {
         clear();
@@ -114,6 +120,7 @@ export function transfers(
             id: outbound.id,
             offset,
             digest: outbound.digest,
+            resumable: outbound.resumable,
           });
           if (next.offset <= offset) throw "failed";
           offset = next.offset;
@@ -133,26 +140,35 @@ export function transfers(
     return () => clearInterval(timer);
   });
   async function send() {
-    if (!draft() || !target()) return;
-    const result = await request("offer", { ...draft(), peer: target() });
+    const file = draft(), peer = target();
+    if (!file || !peer) return;
+    const id = offers.get(peer) ?? Ming.machine();
+    offers.set(peer, id);
+    const result = await request("offer", { ...file, peer, id, resumable: true });
     sending.set(result.id);
     await poll();
   }
   async function receive(item: Item) {
-    let offset = 0;
     const node = local();
+    let { offset, path } = await call("receiveProgress", { id: item.id });
     downloading.set({ id: item.id, offset });
     try {
-    while (node === local() && offset < item.size) {
-      const result = await request("take", { ...item, save: true, offset });
-      if (result.offset <= offset) throw "failed";
-      offset = result.offset;
-      downloading.set({ id: item.id, offset });
-      if (result.path) {
-        saved.set(result.path);
-        if (mobile) await Share.show({ files: [result.path] });
+      while (node === local() && offset < item.size) {
+        const result = await request("take", { ...item, save: true, offset });
+        if (result.offset <= offset) throw "failed";
+        offset = result.offset;
+        downloading.set({ id: item.id, offset });
+        if (result.path) path = result.path;
       }
-    }
+      if (node !== local() || !path) return;
+      saved.set(path);
+      if (item.resumable) await request("complete", { id: item.id, digest: item.digest });
+      else await call("discardReceived", { id: item.id });
+      pausedDownload.set("");
+      if (mobile) await Share.show({ files: [path] });
+    } catch (error) {
+      pausedDownload.set(item.id);
+      throw error;
     } finally {
       downloading.set(null);
     }
@@ -256,7 +272,7 @@ export function transfers(
                 {item.to === local() &&
                   (!item.accepted || item.offset === item.size) && (
                     <Button
-                      label={t(item.accepted ? "saveFile" : "acceptFile")}
+                      label={t(item.accepted ? pausedDownload() === item.id ? "resumeDownload" : "saveFile" : "acceptFile")}
                       disabled={!!downloading()}
                       onPress={() =>
                         run(async () => {

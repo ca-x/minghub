@@ -208,6 +208,8 @@
   "noDevices": "No more devices available",
   "menuSend": "Send with ming in file manager",
   "fileSize": "Empty file or file exceeds relay limit",
+  "fileCapacity": "The relay has insufficient storage. Try again after space is freed.",
+  "resumeDownload": "Resume download",
   "fileTransfer": "Transfer files",
   "closeFiles": "Hide transfers",
   "chooseNetwork": "Choose a network and recipient",

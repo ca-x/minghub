@@ -56,15 +56,33 @@ mod gui {
                 .await
                 .unwrap_or_default()
         }
-        /// Prepare the selected file for review before upload.
-        pub async fn stage(name: String, bytes: Vec<u8>) -> String {
+        /// Choose a file and hash it incrementally before offering it for transfer.
+        pub async fn pick_transfer(limit: f64) -> String {
+            use nsh_core::{element::pick_paths, file_dialog::OpenDialog};
+            let path = match pick_paths(OpenDialog::files()).await {
+                Ok(Some(paths)) => paths.into_iter().next(),
+                Ok(None) => return "null".into(),
+                Err(_) => return json!({"error":"failed"}).to_string(),
+            };
+            let Some(path) = path else {
+                return "null".into();
+            };
             blocking(move || {
-                super::files::stage(name, bytes)
-                    .unwrap_or(Value::Null)
-                    .to_string()
+                let source = if cfg!(any(target_os = "ios", target_os = "android")) {
+                    super::files::Source::AppCopy
+                } else {
+                    super::files::Source::Local
+                };
+                match super::files::stage(&path, source, limit as u64) {
+                    Ok(value) => value.to_string(),
+                    Err(error) if error.to_string() == "fileSize" => {
+                        json!({"error":"fileSize"}).to_string()
+                    }
+                    Err(_) => json!({"error":"failed"}).to_string(),
+                }
             })
             .await
-            .unwrap_or_default()
+            .unwrap_or_else(|_| json!({"error":"failed"}).to_string())
         }
         /// Execute one serialized client operation and return JSON.
         pub async fn command(action: String, params: String) -> String {
@@ -85,6 +103,7 @@ mod gui {
                             "tunDenied" => "tunDenied",
                             "serviceFailed" => "serviceFailed",
                             "fileSize" => "fileSize",
+                            "fileCapacity" => "fileCapacity",
                             "badCidr" => "badCidr",
                             "conflict" => "conflict",
                             "expired" => "expired",

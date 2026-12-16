@@ -146,9 +146,21 @@ impl State {
             }
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             "openDownloads" => return crate::desktop::open_downloads(),
-            "stagePath" => return crate::files::open(args),
+            "stagePath" => {
+                let args = args.clone();
+                return tokio::task::spawn_blocking(move || crate::files::open(&args)).await?;
+            }
+            "receiveProgress" => return crate::files::progress(field(args, "id")?),
+            "discardReceived" => {
+                crate::files::discard(field(args, "id")?)?;
+                return Ok(json!({}));
+            }
+            "clearDraft" => {
+                crate::files::clear_draft()?;
+                return Ok(json!({}));
+            }
             "clearFiles" | "logout" => {
-                crate::files::clear();
+                crate::files::clear()?;
                 if action == "clearFiles" {
                     return Ok(json!({}));
                 }
@@ -499,12 +511,30 @@ impl State {
                 body["secret"] = json!(token);
                 #[cfg(feature = "gui")]
                 if body["op"] == "put" && body["chunk"].is_null() {
-                    body["chunk"] = json!(crate::files::chunk(args)?);
+                    let args = args.clone();
+                    let chunk =
+                        tokio::task::spawn_blocking(move || crate::files::chunk(&args)).await??;
+                    body["chunk"] = json!(chunk.data);
+                    body["chunk_digest"] = json!(chunk.digest);
                 }
                 let result = self.console.call(action, &body).await?;
                 #[cfg(feature = "gui")]
+                if body["op"] == "list"
+                    && let Some(parcels) = result.as_array()
+                {
+                    crate::files::discard_missing(field(args, "node")?, parcels)?;
+                }
+                #[cfg(feature = "gui")]
                 if body["op"] == "take" && body["save"] == true {
-                    return crate::files::receive(args, &result);
+                    let args = args.clone();
+                    return tokio::task::spawn_blocking(move || {
+                        crate::files::receive(&args, &result)
+                    })
+                    .await?;
+                }
+                #[cfg(feature = "gui")]
+                if matches!(body["op"].as_str(), Some("complete" | "cancel")) {
+                    crate::files::discard(field(args, "id")?)?;
                 }
                 Ok(result)
             }

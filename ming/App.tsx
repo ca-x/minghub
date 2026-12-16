@@ -663,7 +663,7 @@ function App() {
     local.set(result.local ?? "");
     if (local() && result.nodes.some((n: Node) => n.id === local() && n.mine)) {
       const data = await call("config", { node: local() });
-      files.load(data.sharing?.file_mib ?? 0);
+      files.load(data.sharing?.file_resume_mib ?? data.sharing?.file_mib ?? 0);
     }
     details.set(null);
     nodes.set([...result.nodes].sort((a: Node, b: Node) => Number(b.status === "online") - Number(a.status === "online")));

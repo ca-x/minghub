@@ -199,6 +199,16 @@ impl Hub {
         }))
     }
 
+    pub async fn monitor_file_transfers(&self) {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            self.parcels
+                .lock()
+                .await
+                .retain(|_, parcel| parcel.active());
+        }
+    }
+
     pub async fn stop(&self) {
         for (_, instance) in self.gateways.lock().await.drain() {
             instance.stop().await;
@@ -351,6 +361,11 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .await
         .map_err(internal)?;
     let files = pro::sharing::settings(&hub.db, workspace).await?;
+    let file_usage = if user.role == "admin" {
+        pro::sharing::usage(&hub).await
+    } else {
+        Value::Null
+    };
     let workspace_name = store::workspace_label::Entity::find_by_id(workspace.clone())
         .one(&hub.db)
         .await
@@ -467,7 +482,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .filter(|_| user.role != "viewer")
         .and_then(|_| terminal::subject(&user));
     Ok(Json(
-        json!({"checks":checks,"fakeTcp":relay::fake_tcp_available(),"sites":sites,"files":{"mib":files.mib,"revision":files.revision},"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"pendingAddresses":pending_addresses,"pendingLimit":crate::admission::LIMITS.pending_network,"deadlines":deadlines,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"checks":checks,"fakeTcp":relay::fake_tcp_available(),"sites":sites,"files":{"mib":files.mib,"revision":files.revision,"usage":file_usage},"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"pendingAddresses":pending_addresses,"pendingLimit":crate::admission::LIMITS.pending_network,"deadlines":deadlines,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -904,7 +919,7 @@ async fn apply_change(
             if actor.role != "admin" {
                 return Err(StatusCode::FORBIDDEN);
             }
-            if !(0..=64).contains(&mib) {
+            if !(0..=pro::sharing::MAX_MIB).contains(&mib) {
                 return Err(StatusCode::BAD_REQUEST);
             }
             let old = pro::sharing::settings(&tx, workspace).await?;

@@ -68,7 +68,7 @@ export type Overview = {
   lazycat?: boolean
   maskAddresses: boolean | null
   workspaceName: string | null
-  files?: { mib: number; revision: number }
+  files?: { mib: number; revision: number; usage?: { reserved: number; available: number; capacity: number } | null }
   tier: number
   tunnels: Tunnel[]
   sshCa: boolean
@@ -104,6 +104,11 @@ const roles: Record<string, string> = {
   viewer: t('只读成员'),
   operator: t('运维成员'),
   owner: t('独立工作区'),
+}
+function fileCapacity(size: number) {
+  const GiB = 1024 ** 3
+  return size >= GiB ? `${(size / GiB).toLocaleString(undefined, { maximumFractionDigits: 1 })} GiB`
+    : `${Math.floor(size / 1024 ** 2).toLocaleString()} MiB`
 }
 const date = (seconds: number) =>
   new Date(seconds * 1000).toLocaleString(document.documentElement.lang, { hour12: false })
@@ -1771,7 +1776,8 @@ function App() {
             </form>
           </details>}
           {data.user.role === 'admin' && data.files && <details>
-            <summary><EditIcon /> {t('鸣台文件中转')} · {data.files.mib ? data.files.mib + ' MiB' : t('已关闭')}</summary>
+            <summary><EditIcon /> {t('鸣台文件中转')} · {data.files.mib ? fileCapacity(data.files.mib * 1024 ** 2) : t('已关闭')}</summary>
+            {data.files.usage && <p>{t('已预留')} {fileCapacity(data.files.usage.reserved)} · {t('可用')} {fileCapacity(data.files.usage.available)} · {t('总容量上限')} {fileCapacity(data.files.usage.capacity)}</p>}
             <form key={data.files.revision} onSubmit={event => {
               const mib = Number(form(event).mib)
               run(async () => {
@@ -1780,8 +1786,8 @@ function App() {
                 notify(t('文件中转设置已保存'))
               })
             }}>
-              <label>{t('单文件上限（MiB）')}<Input name="mib" required pattern="([0-9]|[1-5][0-9]|6[0-4])" inputMode="numeric" defaultValue={String(data.files.mib)} /></label>
-              <small>{t('可设为 1–64，填 0 关闭。降低上限会取消超限传输。文件在服务端内存中最多保留 5 分钟。')}</small>
+              <label>{t('单文件上限（MiB）')}<Input name="mib" type="number" min={0} max={8192} step={1} required inputMode="numeric" defaultValue={String(data.files.mib)} /></label>
+              <small>{t('可设为 1–8192，填 0 关闭。降低上限会取消超限传输。')}</small>
               <Button icon={<SaveIcon />} htmlType="submit" disabled={busy}>{t('保存设置')}</Button>
             </form>
           </details>}
