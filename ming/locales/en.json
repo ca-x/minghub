@@ -1,4 +1,10 @@
 {
+  "stopAction": "Stop",
+  "uninstallAction": "Uninstall",
+  "logoutHelp": "Sign out of the console and remove the saved setup link from this device. Import it again to reconnect.",
+  "stopServiceHelp": "Stop the local system service and disconnect this device. The installed service and configuration are kept.",
+  "deleteHelp": "Delete this network and its settings. Its devices will lose access to the network.",
+  "removeHelp": "Remove this node from the network and disconnect it from that network.",
   "runMode": "Run mode",
   "foreground": "Foreground",
   "temporaryHint": "This device is connected through a temporary CLI process.",

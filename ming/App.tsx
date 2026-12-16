@@ -145,12 +145,15 @@ type Removal = {
   node?: string;
   id?: string;
 };
-const bytes = (n: number) =>
-  n < 1024
-    ? n + " B"
-    : n < 1048576
-      ? (n / 1024).toFixed(1) + " KiB"
-      : (n / 1048576).toFixed(1) + " MiB";
+const bytes = (n: number) => {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let index = 0;
+  while (n >= 1024 && index < units.length - 1) {
+    n /= 1024;
+    index++;
+  }
+  return (index === 0 ? n : n.toFixed(1)) + " " + units[index];
+};
 const mobile = platform.os === "android" || platform.os === "ios";
 
 // A network poll can replace the status panel while the pointer is stationary.
@@ -240,6 +243,7 @@ function App() {
     hub = signal("");
   const status = signal<Status>({ state: "offline" }),
     busy = signal(false),
+    connecting = signal(false),
     error = signal<TranslationKey | null>(null);
   const history = signal<Entry[]>([]),
     username = signal(""),
@@ -267,6 +271,7 @@ function App() {
   const displayed = () => online() ? status() : background() ?? status();
 
   const pendingService = signal<ServiceAction | null>(null);
+  const confirmLogout = signal(false);
   const resumeStartup = signal(false);
   const recent = () => history().slice(0, 5).reverse();
   const rememberLogin = signal(false);
@@ -316,7 +321,7 @@ function App() {
           if (lastWifi === current) return;
           lastWifi = current;
           if (!online() && wifi() === current)
-            await run(() => connect("resume"));
+            await run(() => connect("resume"), "connect");
         } catch {
         } finally {
           checkingWifi = false;
@@ -482,9 +487,10 @@ function App() {
     }
     return result;
   }
-  async function run(task: () => Promise<void>) {
+  async function run(task: () => Promise<void>, kind?: "connect") {
     if (busy()) return;
     busy.set(true);
+    connecting.set(kind === "connect");
     error.set(null);
     try {
       await task();
@@ -493,6 +499,7 @@ function App() {
       error.set(typeof e === "string" ? (e as TranslationKey) : "failed");
     } finally {
       busy.set(false);
+      connecting.set(false);
     }
   }
   effect(() => {
@@ -908,17 +915,17 @@ function App() {
                       )}
                       <Button
                         testID="connect"
-                        label={busy() ? t("connecting") : t("connect")}
+                        label={connecting() ? t("connecting") : t("connect")}
                         variant="primary"
                         size="large"
                         disabled={busy() || !preview() || invalidName()}
-                        onPress={() => run(() => connect("connect"))}
+                        onPress={() => run(() => connect("connect"), "connect")}
                       />
                       {status().saved && (
                         <Button
                           label={t("resume")}
                           disabled={busy() || invalidName()}
-                          onPress={() => run(() => connect("resume"))}
+                          onPress={() => run(() => connect("resume"), "connect")}
                         />
                       )}
                     </View>
@@ -939,7 +946,7 @@ function App() {
                               variant="primary"
                               size="large"
                               disabled={busy()}
-                              onPress={() => run(() => connect("authorizeTun"))}
+                              onPress={() => run(() => connect("authorizeTun"), "connect")}
                             />
                           )}
                         </View>
@@ -1216,7 +1223,7 @@ function App() {
                         disabled={
                           busy() || online() || backgroundActive() || invalidName()
                         }
-                        onPress={() => run(() => connect("register"))}
+                        onPress={() => run(() => connect("register"), "connect")}
                       />
                       {isAvailable ? (
                         <ActionIcon
@@ -1599,11 +1606,10 @@ function App() {
                   />
                 )}
                 <Panel />
-                <Button
-                  label={t("logout")}
-                  disabled={busy()}
-                  onPress={() => run(logout)}
-                />
+                {(username() || status().saved) && (
+                  <Button label={t("logout")} variant="accent" disabled={busy()}
+                    onPress={() => confirmLogout.set(true)} />
+                )}
               </View>
             )}
           </Scroll>
@@ -1639,9 +1645,11 @@ function App() {
               ? "uninstallHelp"
               : pendingService() === "start"
                 ? "serviceIdle"
-                : "disconnect",
+                : "stopServiceHelp",
         )}
-        confirm={t("confirm")}
+        variant={pendingService() === "stop" || pendingService() === "uninstall" ? "danger" : "confirm"}
+        confirm={t(pendingService() === "uninstall" ? "uninstallAction" :
+          pendingService() === "stop" ? "stopAction" : "confirm")}
         cancel={t("cancel")}
         onCancel={() => pendingService.set(null)}
         onConfirm={() => run(manageService)}
@@ -1669,12 +1677,16 @@ function App() {
         onConfirm={() => run(applyGateway)}
         onCancel={() => confirmGateway.set(false)}
       />
+      <AlertDialog open={confirmLogout()} title={t("logout")} body={t("logoutHelp")}
+        variant="danger" confirm={t("logout")} cancel={t("cancel")}
+        onConfirm={() => { confirmLogout.set(false); void run(logout); }}
+        onCancel={() => confirmLogout.set(false)} />
       <AlertDialog
         open={!!confirm()}
         title={t(confirm()?.action ?? "confirm")}
-        body={confirm()?.label ?? ""}
+        body={confirm() ? confirm()!.label + "\n" + t(confirm()!.action === "delete" ? "deleteHelp" : "removeHelp") : ""}
         variant="danger"
-        confirm={t("confirm")}
+        confirm={t(confirm()?.action ?? "delete")}
         cancel={t("cancel")}
         onConfirm={() => run(remove)}
         onCancel={() => confirm.set(null)}

@@ -127,6 +127,10 @@ try:
     assert cmd("daemon", "stop").returncode == 0
     launch()
     send("1x")
+    assert file.exists()
+    send("\x1b")
+    assert file.exists()
+    send("xy")
     assert not file.exists()
     quit()
     print("language / consent / reconnect / handoff / clear ok")

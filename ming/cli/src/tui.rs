@@ -59,6 +59,20 @@ fn clean(s: &str) -> String {
 fn value(v: &Value, k: &str) -> String {
     clean(v[k].as_str().unwrap_or("—"))
 }
+fn bytes(value: u64) -> String {
+    for (exponent, unit) in [(4, "TiB"), (3, "GiB"), (2, "MiB"), (1, "KiB")] {
+        let divisor = 1024_u64.pow(exponent);
+        if value >= divisor {
+            return format!("{:.1} {unit}", value as f64 / divisor as f64);
+        }
+    }
+    format!("{value} B")
+}
+
+fn latency(value: Option<u64>) -> String {
+    value.map_or_else(|| "—".into(), |us| format!("{:.1} ms", us as f64 / 1000.0))
+}
+
 impl Ui {
     fn body(&self) -> String {
         if self.help {
@@ -209,12 +223,11 @@ impl Ui {
         for row in snapshot.rows {
             let _ = writeln!(
                 text,
-                "IPv4 {}   ↓ {} B  ↑ {} B   {}",
+                "IPv4 {}   ↓ {}  ↑ {}   {}",
                 row.ip.as_deref().unwrap_or("—"),
-                row.rx,
-                row.tx,
-                row.latency
-                    .map_or_else(|| "—".into(), |us| format!("{us} μs"))
+                bytes(row.rx),
+                bytes(row.tx),
+                latency(row.latency)
             );
             for peer in row.routes.into_iter().filter(|peer| peer.ip.is_some()) {
                 let _ = writeln!(
@@ -224,8 +237,7 @@ impl Ui {
                     peer.ip.unwrap_or_default(),
                     t(if peer.direct { "pathDirect" } else { "pathVia" }),
                     peer.protocol.as_deref().unwrap_or("—"),
-                    peer.latency
-                        .map_or_else(|| "—".into(), |us| format!("{us} μs")),
+                    latency(peer.latency),
                     peer.loss
                         .map_or_else(|| "—".into(), |loss| format!("{:.1}%", loss * 100.0)),
                     clean(&peer.subnets.join(", "))
@@ -288,6 +300,7 @@ impl Ui {
                     "handoff" => "handoffHelp",
                     "install" => "installHelp",
                     "uninstall" => "uninstallHelp",
+                    "logout" => "logoutHelp",
                     _ => "confirm",
                 })
             ),
@@ -794,7 +807,7 @@ impl Ui {
                 Char('l') if self.poll.is_none() && self.account.is_empty() => {
                     self.mode = Mode::Login
                 }
-                Char('x') if self.page == 0 => return Some("logout"),
+                Char('x') if self.page == 0 => self.mode = Mode::Ask("logout"),
                 Char('d') if self.page == 0 => return Some("disconnect"),
                 Char('r') if self.page <= 1 => {
                     return Some(if self.page == 1 { "networks" } else { "resume" });

@@ -1,4 +1,10 @@
 {
+  "stopAction": "停止",
+  "uninstallAction": "卸载",
+  "logoutHelp": "退出控制台账号并删除本机保存的接入链接。再次连接时需要重新导入。",
+  "stopServiceHelp": "停止本机系统服务并断开此设备的网络连接。服务和配置会保留。",
+  "deleteHelp": "删除该网络及其配置，网络内的设备将无法继续使用该网络。",
+  "removeHelp": "从该网络移除此节点，并断开它在该网络中的连接。",
   "runMode": "运行方式",
   "foreground": "前台运行",
   "temporaryHint": "本机正在通过 CLI 临时后台进程连接。",

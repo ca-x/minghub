@@ -41,7 +41,9 @@ for (const runtime of ["foreground", "temporary", "systemService"]) {
       state: "running", runtime, name: "Studio-local",
       endpoint: "tcp://example.org:22020",
       rows: [{
-        id: "studio", ip: "10.77.1.2/24", rx: 4096, tx: 8000, latency: 2300,
+        id: "studio", ip: "10.77.1.2/24",
+        rx: runtime === "foreground" ? 1023 : 1024 ** 3,
+        tx: runtime === "foreground" ? 1024 : 1024 ** 4, latency: 2300,
         routes: [
           { host: "Test-peer", ip: "10.77.1.3", direct: true, protocol: "UDP", latency: 1200, loss: 0, subnets: ["192.168.1.0/24"] },
           { host: "Relay-only", ip: null, direct: true, subnets: [] },
@@ -61,6 +63,8 @@ for (const runtime of ["foreground", "temporary", "systemService"]) {
     });
     await app.waitFor("text:10.77.1.2/24");
     expect(app.texts()).toContain("Studio-local");
+    expect(app.texts()).toContain(runtime === "foreground" ? "1023 B" : "1.0 GiB");
+    expect(app.texts()).toContain(runtime === "foreground" ? "1.0 KiB" : "1.0 TiB");
     expect(app.texts().some((text) => text.includes("Test-peer"))).toBe(true);
     expect(app.texts().some((text) => text.includes("Relay-only"))).toBe(false);
   });
@@ -319,7 +323,7 @@ test("desktop service requires consent and prevents duplicate foreground connect
           ? "id:uninstallService"
           : "id:powerService",
     );
-    await app.press("CONFIRM");
+    await app.press(label.startsWith("Stop") ? "STOP" : label.startsWith("Uninstall") ? "UNINSTALL" : "CONFIRM");
     if (label === "Install system service") {
       await app.waitFor("id:powerService");
       expect(app.layout("id:connect")).toBe(null);
