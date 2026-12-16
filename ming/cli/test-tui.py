@@ -62,7 +62,7 @@ url = "tcp://127.0.0.1:29902/dek_hidden"
 try:
     print("initial", status(), flush=True)
     screen = launch()
-    assert "鸣" in screen and os.uname().nodename in screen
+    assert "鸣台" in screen and os.uname().nodename in screen
     assert "语言" in send("3i")
     assert "Language" in send("i")
     send("3")
@@ -117,7 +117,7 @@ try:
     machine = Path(tmp.name, "machine").read_text()
     quit()
     screen = launch()
-    assert "鸣" in screen and re.search(r"鸣\s*Lab\s*01", screen), screen
+    assert "鸣台" in screen and re.search(r"鸣\s*Lab\s*01", screen), screen
     send("r", 1)
     send("by", 2)
     assert "pid" in status()

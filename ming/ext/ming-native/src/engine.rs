@@ -144,6 +144,8 @@ impl State {
                     json!({"enabled":crate::menu::set(args["enabled"].as_bool(),args["zh"]==true)?}),
                 );
             }
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            "openDownloads" => return crate::desktop::open_downloads(),
             "stagePath" => return crate::files::open(args),
             "clearFiles" | "logout" => {
                 crate::files::clear();

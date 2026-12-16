@@ -7,7 +7,7 @@ test("settings and language", async () => {
   await app.press("Settings");
   await app.press("Dark");
   await app.press("简体中文");
-  expect(app.texts()).toContain("鸣");
+  expect(app.texts()).toContain("鸣台");
   await app.press("网络");
   expect(app.texts()).toContain("控制台地址");
 });

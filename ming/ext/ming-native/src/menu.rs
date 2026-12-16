@@ -20,7 +20,7 @@ pub fn set(enabled: Option<bool>, zh: bool) -> Result<bool> {
         key.set_value(
             "",
             &if zh {
-                "通过鸣发送"
+                "通过鸣台发送"
             } else {
                 "Send with ming"
             },
@@ -70,7 +70,7 @@ pub fn set(enabled: Option<bool>, zh: bool) -> Result<bool> {
         path.replace('\'', "'\"'\"'")
     );
     let mut installed = false;
-    for (name, cn) in [("通过鸣发送", true), ("Send with ming", false)] {
+    for (name, cn) in [("通过鸣台发送", true), ("Send with ming", false)] {
         installed |= install(
             &root.join("nautilus/scripts").join(name),
             &script,
@@ -85,7 +85,7 @@ pub fn set(enabled: Option<bool>, zh: bool) -> Result<bool> {
         .replace('%', "%%")
         .replace('\\', "\\\\");
     let service = format!(
-        "[Desktop Entry]\n# app.minghub.ming.send\nType=Service\nMimeType=application/octet-stream;\nActions=mingSend;\nX-KDE-RequiredNumberOfUrls=1\n\n[Desktop Action mingSend]\nName=Send with ming\nName[zh_CN]=通过鸣发送\nExec=\"{escaped}\" --send %f\n"
+        "[Desktop Entry]\n# app.minghub.ming.send\nType=Service\nMimeType=application/octet-stream;\nActions=mingSend;\nX-KDE-RequiredNumberOfUrls=1\n\n[Desktop Action mingSend]\nName=Send with ming\nName[zh_CN]=通过鸣台发送\nExec=\"{escaped}\" --send %f\n"
     );
     let kde = install(
         &root.join("kio/servicemenus/app.minghub.ming.send.desktop"),

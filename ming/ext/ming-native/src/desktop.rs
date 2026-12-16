@@ -99,6 +99,25 @@ pub async fn wifi() -> Result<Value> {
     });
     Ok(json!({"ssid":name.filter(|s|!s.is_empty() && !s.contains("<redacted>"))}))
 }
+pub fn open_downloads() -> Result<Value> {
+    let root = dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|path| path.join("Downloads")))
+        .context("missing downloads directory")?
+        .join("ming");
+    ensure!(root.is_dir(), "missing downloads directory");
+    let viewer = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else if cfg!(windows) {
+        "explorer.exe"
+    } else {
+        "xdg-open"
+    };
+    let mut child = std::process::Command::new(viewer).arg(root).spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(json!({}))
+}
 pub fn remote(args: &Value) -> Result<Value> {
     let ip = field(args, "ip")?.parse::<Ipv4Addr>()?;
     ensure!(ip.is_private(), "invalid");

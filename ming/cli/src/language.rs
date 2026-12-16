@@ -15,9 +15,9 @@ static TEXT: LazyLock<[Value; 2]> = LazyLock::new(|| {
     ]
 });
 pub fn init(args: &mut Vec<String>) -> anyhow::Result<()> {
-    let tag = if args.first().is_some_and(|v| v == "--lang") {
-        anyhow::ensure!(args.len() > 1, "--lang zh-CN | en");
-        args.drain(..2).nth(1).unwrap()
+    let tag = if let Some(index) = args.iter().position(|v| v == "--lang") {
+        anyhow::ensure!(index + 1 < args.len(), "--lang zh-CN | en");
+        args.drain(index..index + 2).nth(1).unwrap()
     } else {
         env::var("MING_LANG")
             .ok()

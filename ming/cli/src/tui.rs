@@ -37,8 +37,12 @@ struct Ui {
     page: usize,
     mode: Mode,
     input: String,
+    cursor: usize,
     name: String,
     notice: String,
+    notice_kind: Notice,
+    notice_until: Option<Instant>,
+    no_color: bool,
     account: String,
     rows: Vec<Value>,
     selected: usize,
@@ -57,6 +61,13 @@ struct Ui {
     peer_selection: usize,
     show_peer: bool,
     working: Option<(&'static str, Instant)>,
+}
+#[derive(Clone, Copy, Default)]
+enum Notice {
+    #[default]
+    Info,
+    Success,
+    Error,
 }
 #[derive(Clone, Copy)]
 enum Intent {
@@ -269,6 +280,13 @@ impl Ui {
         }
     }
     fn render(&mut self, f: &mut Frame) {
+        if self
+            .notice_until
+            .is_some_and(|until| until <= Instant::now())
+        {
+            self.notice.clear();
+            self.notice_until = None;
+        }
         let width = f.area().width;
         let compact = width < 66;
         if width < 32 || f.area().height < 11 {
@@ -278,7 +296,18 @@ impl Ui {
             );
             return;
         }
-        let pages = [t("statusPage"), t("networks"), t("settings")];
+        let pages = ["statusPage", "networks", "settings"]
+            .iter()
+            .enumerate()
+            .map(|(index, key)| {
+                let label = format!("{} {}", index + 1, t(key));
+                if index == self.page {
+                    format!("[{label}]")
+                } else {
+                    label
+                }
+            })
+            .collect::<Vec<_>>();
         let heading = " 鸣台 ";
         let modal = matches!(
             self.mode,
@@ -301,25 +330,40 @@ impl Ui {
         f.render_widget(
             Tabs::new(pages)
                 .select(self.page)
-                .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan).bold())
+                .highlight_style(if self.no_color {
+                    Style::new().bold()
+                } else {
+                    Style::new().fg(Color::Black).bg(Color::Cyan).bold()
+                })
                 .block(Block::default().title(heading)),
             top,
         );
         let hint = match self.mode {
-            Mode::Home => self.working.map_or_else(
-                || self.notice.clone(),
-                |(action, since)| {
-                    if action == "status" {
-                        return self.notice.clone();
-                    }
-                    format!(
-                        "{} · {} · {} s",
-                        t("working"),
-                        t(action_label(action)),
-                        since.elapsed().as_secs()
-                    )
-                },
-            ),
+            Mode::Home => self
+                .working
+                .filter(|(action, _)| *action != "status")
+                .map_or_else(
+                    || {
+                        let label = match self.notice_kind {
+                            Notice::Info => "noticeInfo",
+                            Notice::Success => "noticeSuccess",
+                            Notice::Error => "noticeError",
+                        };
+                        if self.notice.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{} · {}", t(label), self.notice)
+                        }
+                    },
+                    |(action, since)| {
+                        format!(
+                            "{} · {} · {} s",
+                            t("working"),
+                            t(action_label(action)),
+                            since.elapsed().as_secs()
+                        )
+                    },
+                ),
             Mode::Ask(action) => format!(
                 "{}\n{}",
                 t(if action == "install" {
@@ -348,24 +392,34 @@ impl Ui {
                     "Paste a ming:// or tcp:// link"
                 ),
                 tr("预览", "Preview"),
-                "•".repeat(self.input.len().min(32))
+                self.masked_input()
             ),
             Mode::InstallLink => format!(
                 "{}\n{}   [Enter] {}\n{}",
                 t("installService"),
                 tr("粘贴可复用的 TCP 接入链接", "Paste a reusable TCP link"),
                 tr("预览", "Preview"),
-                "•".repeat(self.input.len().min(32))
+                self.masked_input()
             ),
             Mode::Confirm => format!(
                 "{} ?\n{}",
                 t("connect"),
                 link::parse(&self.input).map(|p| p.0).unwrap_or_default()
             ),
-            Mode::Filter => format!("{}\n{}▏", t("findPeer"), self.input),
-            Mode::Name => format!("{}    {}\n{}▏", t("name"), self.name, self.input),
-            Mode::Login => format!("{}   [Enter] {}\n{}", t("hub"), t("login"), self.input),
-            Mode::Network => format!("{}   [Enter] {}\n{}", t("network"), t("create"), self.input),
+            Mode::Filter => format!("{}\n{}▏", t("findPeer"), self.visible_input()),
+            Mode::Name => format!("{}    {}\n{}▏", t("name"), self.name, self.visible_input()),
+            Mode::Login => format!(
+                "{}   [Enter] {}\n{}",
+                t("hub"),
+                t("login"),
+                self.visible_input()
+            ),
+            Mode::Network => format!(
+                "{}   [Enter] {}\n{}",
+                t("network"),
+                t("create"),
+                self.visible_input()
+            ),
             Mode::Delete => format!(
                 "{} ?\n{}",
                 t("delete"),
@@ -382,9 +436,13 @@ impl Ui {
         } else {
             (self.body(), hint)
         };
-        let paragraph = Paragraph::new(content)
-            .wrap(Wrap { trim: false })
-            .block(Block::bordered().border_style(Style::new().fg(Color::DarkGray)));
+        let paragraph = Paragraph::new(content).wrap(Wrap { trim: false }).block(
+            Block::bordered().border_style(if self.no_color {
+                Style::new()
+            } else {
+                Style::new().fg(Color::DarkGray)
+            }),
+        );
         let end = paragraph
             .line_count(body.width)
             .saturating_sub(body.height as usize)
@@ -400,10 +458,13 @@ impl Ui {
             && !self.help
             && !self.show_peer
             && !peers.is_empty()
-            && body.height >= 6
+            && body.height >= 5
         {
-            let [local, list] =
-                Layout::vertical([Constraint::Length(4), Constraint::Min(2)]).areas(body);
+            let [local, list] = Layout::vertical([
+                Constraint::Length(if body.height <= 6 { 3 } else { 4 }),
+                Constraint::Min(2),
+            ])
+            .areas(body);
             f.render_widget(Paragraph::new(self.body()).wrap(Wrap { trim: true }), local);
             let wide = body.width >= 66;
             let titles = if wide {
@@ -461,7 +522,19 @@ impl Ui {
         } else {
             f.render_widget(paragraph.scroll((self.scroll, 0)), body);
         }
-        f.render_widget(Paragraph::new(hint).wrap(Wrap { trim: false }), prompt);
+        let tone = if self.no_color || self.mode != Mode::Home {
+            Style::new()
+        } else {
+            Style::new().fg(match self.notice_kind {
+                Notice::Info => Color::Cyan,
+                Notice::Success => Color::Green,
+                Notice::Error => Color::Red,
+            })
+        };
+        f.render_widget(
+            Paragraph::new(hint).wrap(Wrap { trim: false }).style(tone),
+            prompt,
+        );
         let mut keys = self
             .bindings()
             .iter()
@@ -476,11 +549,30 @@ impl Ui {
             footer,
         );
     }
-    fn log(&mut self, message: String) {
-        self.notice = message.clone();
+    fn visible_input(&self) -> String {
+        let (start, end) = self.input.split_at(self.cursor.min(self.input.len()));
+        format!("{start}▏{end}")
     }
+
+    fn masked_input(&self) -> String {
+        let count = self.input.chars().count();
+        format!("{}  {} {count}", "•".repeat(count.min(6)), t("inputCount"))
+    }
+
+    fn log(&mut self, message: String) {
+        self.notice = message;
+        self.notice_kind = Notice::Info;
+        self.notice_until = None;
+    }
+
     fn record(&mut self, key: &str) {
         self.notice = t(key).into();
+        self.notice_kind = Notice::Success;
+        self.notice_until = Some(Instant::now() + Duration::from_secs(4));
+        self.event(key);
+    }
+
+    fn event(&mut self, key: &str) {
         self.events.insert(0, key.into());
         self.events.truncate(100);
     }
@@ -692,7 +784,7 @@ impl Ui {
             }
             "connect" | "resume" | "register" | "disconnect" | "status" | "authorizeTun" => {
                 if action != "status" || result["state"] != self.status["state"] {
-                    self.record(&value(&result, "state"))
+                    self.event(&value(&result, "state"))
                 }
                 self.status = result;
                 return Ok(());
@@ -874,6 +966,7 @@ impl Ui {
         let key = if self.mode == Mode::Home {
             match key {
                 Char(c) => Char(c.to_ascii_lowercase()),
+                F(1) => Char('?'),
                 k => k,
             }
         } else {
@@ -886,6 +979,19 @@ impl Ui {
             return None;
         }
         if matches!(key, PageUp | PageDown) {
+            if self.page == 0
+                && self.mode == Mode::Home
+                && !self.help
+                && !self.show_peer
+                && !self.peers().is_empty()
+            {
+                self.peer_selection = if key == PageDown {
+                    self.peer_selection.saturating_add(5)
+                } else {
+                    self.peer_selection.saturating_sub(5)
+                };
+                return None;
+            }
             self.scroll = if key == PageDown {
                 self.scroll.saturating_add(3)
             } else {
@@ -996,6 +1102,7 @@ impl Ui {
                                 } else {
                                     String::new()
                                 };
+                                self.cursor = self.input.len();
                                 self.mode = mode;
                             }
                             Intent::Help => self.help = true,
@@ -1055,6 +1162,7 @@ pub async fn run() -> Result<()> {
         daemon: daemon::managed_status()?,
         status: json!({"state":"offline"}),
         saved: root()?.join("connection").is_file(),
+        no_color: env::var_os("NO_COLOR").is_some(),
         telemetry: fs::read_to_string(root()?.join("telemetry")).is_ok_and(|v| v == "1"),
         ..Default::default()
     };
@@ -1143,7 +1251,24 @@ pub async fn run() -> Result<()> {
                     if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
                         break;
                     }
-                    ui.key(k.code)
+                    if k.code == KeyCode::Char('u')
+                        && k.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(
+                            ui.mode,
+                            Mode::Link
+                                | Mode::InstallLink
+                                | Mode::Login
+                                | Mode::Network
+                                | Mode::Name
+                                | Mode::Filter
+                        )
+                    {
+                        ui.input.clear();
+                        ui.cursor = 0;
+                        None
+                    } else {
+                        ui.key(k.code)
+                    }
                 }
                 Event::Paste(s)
                     if matches!(
@@ -1158,6 +1283,7 @@ pub async fn run() -> Result<()> {
                 {
                     if s.len() <= 4096 {
                         ui.input = s.trim().chars().filter(|c| !c.is_control()).collect();
+                        ui.cursor = ui.input.len();
                     }
                     None
                 }
@@ -1310,7 +1436,8 @@ fn complete(
                 ),
             }
             .into(),
-        )
+        );
+        ui.notice_kind = Notice::Error;
     }
 
     Ok(())

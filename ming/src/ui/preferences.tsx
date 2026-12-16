@@ -21,7 +21,7 @@ async function menu(enabled?: boolean) {
     const state = JSON.parse(
       await Ming.command(
         "menu",
-        JSON.stringify({ enabled, zh: t("brand") === "鸣" }),
+        JSON.stringify({ enabled, zh: t("brand") === "鸣台" }),
       ),
     );
     if (state.error) throw new Error();
@@ -34,6 +34,9 @@ async function menu(enabled?: boolean) {
   }
 }
 export const tray = signal(false);
+export const trayConnection = signal<{
+  state: string; ip: string | null; active: boolean; copy?: () => void; change?: () => void;
+}>({ state: "", ip: null, active: false });
 export let main: WindowRef | undefined;
 export function remember(win: WindowRef) {
   main = win;
@@ -100,11 +103,15 @@ export function preferences() {
       Tray.set(null);
       return;
     }
+    const connection = trayConnection();
     Tray.set({
       icon: mark,
       tooltip: t("brand"),
       onClick: restore,
       menu: [
+        !!connection.state && { label: connection.state, disabled: true },
+        !!connection.ip && { label: connection.ip, onSelect: connection.copy },
+        !!connection.change && { label: t(connection.active ? "disconnect" : "connect"), onSelect: connection.change },
         { label: t("restore"), onSelect: restore },
         {
           label: t("findPeer"),
@@ -130,7 +137,7 @@ export function Preferences() {
         disabled={applying()}
         items={palettes.map((item) => ({
           value: item.id,
-          title: t("brand") === "鸣" ? item.zh : item.name,
+          title: t("brand") === "鸣台" ? item.zh : item.name,
         }))}
         onChange={({ value }) => applyPalette(value || "cyanotype")}
       />

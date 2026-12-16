@@ -186,13 +186,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         ["help" | "-h" | "--help"] => {
-            println!(
-                "ming-cli [--name NAME] [--lang zh-CN|en] [tui|check-update]\nming-cli daemon start|run [--config FILE]\nming-cli daemon install [--config FILE]\nming-cli daemon uninstall|status|stop\n\n{}",
-                tr(
-                    "从标准输入或私有文件读取接入链接，服务管理器请用 run。",
-                    "Supply a setup URL via stdin or a private file. Use run under a service manager."
-                )
-            );
+            println!("{}", t("cliHelp"));
             Ok(())
         }
         ["daemon" | "deamon", action, rest @ ..] => daemon::command(action, rest).await,

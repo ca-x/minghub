@@ -3,7 +3,7 @@ import { t } from "nsh/i18n";
 import { Application, isAvailable } from "nsh/desktop";
 import { Ming } from "ming-native";
 import { Share } from "nsh-extra";
-import { Button, Card, Select } from "ely/ui";
+import { Button, Card, ProgressBar, Select } from "ely/ui";
 import { restore } from "./preferences";
 
 type Draft = { name: string; size: number; digest: string };
@@ -33,7 +33,7 @@ export function transfers(
     saved = signal(""),
     failed = signal(false),
     sending = signal(""),
-    working = signal(false);
+    downloading = signal<{ id: string; offset: number } | null>(null);
   const mobile = platform.os === "android" || platform.os === "ios";
   const recipients = () =>
     peers()
@@ -104,7 +104,6 @@ export function transfers(
         clear();
       }
       if (outbound?.accepted && outbound.offset < outbound.size) {
-        working.set(true);
         let offset = outbound.offset;
         while (
           node === local() &&
@@ -118,12 +117,12 @@ export function transfers(
           });
           if (next.offset <= offset) throw "failed";
           offset = next.offset;
+          items.set(items().map((item) => item.id === outbound.id ? { ...item, offset } : item));
         }
       }
     } catch {
       failed.set(true);
     } finally {
-      working.set(false);
       polling = false;
     }
   }
@@ -142,14 +141,20 @@ export function transfers(
   async function receive(item: Item) {
     let offset = 0;
     const node = local();
+    downloading.set({ id: item.id, offset });
+    try {
     while (node === local() && offset < item.size) {
       const result = await request("take", { ...item, save: true, offset });
       if (result.offset <= offset) throw "failed";
       offset = result.offset;
+      downloading.set({ id: item.id, offset });
       if (result.path) {
         saved.set(result.path);
         if (mobile) await Share.show({ files: [result.path] });
       }
+    }
+    } finally {
+      downloading.set(null);
     }
     await poll();
   }
@@ -243,10 +248,16 @@ export function transfers(
                     })
                   }
                 />
+                {item.accepted && item.size > 0 && (
+                  <ProgressBar label={item.name}
+                    value={100 * (downloading()?.id === item.id ? downloading()!.offset : item.offset) / item.size}
+                    format={bytes(downloading()?.id === item.id ? downloading()!.offset : item.offset) + " / " + bytes(item.size)} />
+                )}
                 {item.to === local() &&
                   (!item.accepted || item.offset === item.size) && (
                     <Button
                       label={t(item.accepted ? "saveFile" : "acceptFile")}
+                      disabled={!!downloading()}
                       onPress={() =>
                         run(async () => {
                           if (item.accepted) await receive(item);
@@ -260,9 +271,12 @@ export function transfers(
                   )}
               </View>
             ))}
-            {working() && <Text>{t("uploadFile")}</Text>}
             {!!saved() && (
-              <Text class="text-sm text-foreground">{saved()}</Text>
+              <View class="gap-1">
+                <Text class="text-sm text-foreground">{saved()}</Text>
+                {isAvailable && <Button size="small" label={t("openFolder")}
+                  onPress={() => run(async () => { await call("openDownloads"); })} />}
+              </View>
             )}
           </View>
         )}

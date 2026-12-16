@@ -23,7 +23,7 @@ public final class MingVpn extends VpnService {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
-        String title = Locale.getDefault().getLanguage().equals("zh") ? "鸣" : "ming";
+        String title = Locale.getDefault().getLanguage().equals("zh") ? "鸣台" : "ming";
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, title, NotificationManager.IMPORTANCE_LOW));
         startForeground(33, new Notification.Builder(this, CHANNEL)

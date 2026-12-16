@@ -1,8 +1,8 @@
 {
   "name": "ming",
   "id": "app.minghub.ming",
-  "version": "0.1.6",
-  "build": 4,
+  "version": "0.1.7",
+  "build": 5,
   "theme": "theme.json",
   "schemes": [
     "ming"

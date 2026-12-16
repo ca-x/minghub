@@ -2,7 +2,7 @@
 
 参考 easytier-pro-app 的 fc61a5c 版本。图形版由 NSH、ELY 和 Rust 实现，CLI 使用 Ratatui，共享嵌入式 EasyTier 与 MingHub 接口。
 
-| 参考源码 | 鸣的实现 |
+| 参考源码 | 鸣台的实现 |
 | --- | --- |
 | auth/console_auth_http_service.dart | 浏览器设备码授权、待批准状态、刷新凭据、网络及受管设备操作。MingHub 只提供 local 区域，可自动分配或指定私有 IPv4 /24 |
 | auth/token_connection_profile_store.dart | 导入 tcp 地址和 ming 协议。用户选择记住后，图形版使用系统密钥库。短期授权码及访问令牌排除在序列化之外 |

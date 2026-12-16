@@ -1,10 +1,10 @@
-# 鸣 · ming
+# 鸣台 · ming
 
-鸣是 MingHub 的图形客户端，使用 NSH、ELY 和 EasyTier。终端客户端 `ming-cli` 与图形版共享 Rust 连接核心和中英文词典。
+鸣台是 MingHub 的图形客户端，使用 NSH、ELY 和 EasyTier。终端客户端 `ming-cli` 与图形版共享 Rust 连接核心和中英文词典。
 
-[下载鸣 0.1.6](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.6) · [平台验证范围](REVIEW.md)
+[下载鸣台 0.1.7](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.7) · [平台验证范围](REVIEW.md)
 
-推荐配合 MingHub 0.3.12 或更新版本使用。Android 包使用调试签名，iOS 包未签名，两者仅供测试。
+推荐配合 MingHub 0.3.25 或更新版本使用。Android 包使用调试签名，iOS 包未签名，两者仅供测试。
 
 | 查看实时速率、延迟和连接路径 | 查找在线设备与子网路由 |
 | --- | --- |
@@ -13,19 +13,19 @@
 ## 接入一台设备
 
 1. 配置设备可访问的 `MINGHUB_HOST` 和 TCP 配置端口（默认 22020）。Web 可留在内网。仅开放配置端口支持注册和心跳，无法直连时还需转发中继端口。
-2. 将 `MINGHUB_PUBLIC_URL` 配置为设备可访问的 HTTPS 控制台地址。在新版控制台的「接入设备 → 鸣」点「生成鸣链接」。用鸣扫码，或复制链接粘贴到桌面端的「连接 → 接入链接」或 CLI 的「连接 → [C] 导入接入链接」。已安装桌面端的电脑也可直接点「打开鸣」。
+2. 将 `MINGHUB_PUBLIC_URL` 配置为设备可访问的 HTTPS 控制台地址。在新版控制台的「接入设备 → 鸣台」点「生成鸣台链接」。用鸣台扫码，或复制链接粘贴到桌面端的「连接 → 接入链接」或 CLI 的「连接 → [C] 导入接入链接」。已安装桌面端的电脑也可直接点「打开鸣台」。
 3. 核对服务器地址和本机名称，再点「连接」。首次使用移动 VPN 需要系统授权。等待接入时，在控制台批准设备。
 4. 打开连接页查看虚拟地址、最近的收发速率、流量和延迟。实例运行仅表示本地实例已启动，实际可达性还取决于对端和路由。
 
-鸣链接使用 `ming://`，有效期 120 秒，只能兑换一次。同一账号为同一网络重新生成会撤销旧码。服务端重启会清空内存中的接入码。多实例部署需把签发和兑换路由到同一进程。二维码也可用于加入，请勿公开分享。设备只能访问配置端口时，可展开「TCP 接入」。
+鸣台链接使用 `ming://`，有效期 120 秒，只能兑换一次。默认兑换出的密钥可在 10 分钟内登记设备，已登记的设备可继续连接。同一账号为同一网络重新生成会撤销旧码。服务端重启会清空内存中的接入码。多实例部署需把签发和兑换路由到同一进程。二维码也可用于加入，请勿公开分享。设备只能访问配置端口时，可展开「TCP 接入」。
 
-macOS 的 `Ming.app` 和 Windows 安装器声明了 `ming://`。Linux 解压后，将包内的 `app.minghub.ming.desktop` 放到 `${XDG_DATA_HOME:-$HOME/.local/share}/applications/`，将其中的 `Exec=ming %u` 改为指向解压目录中的鸣程序并保留 `%u`，再运行 `xdg-mime default app.minghub.ming.desktop x-scheme-handler/ming`。
+macOS 的 `Ming.app` 和 Windows 安装器声明了 `ming://`。Linux 解压后，将包内的 `app.minghub.ming.desktop` 放到 `${XDG_DATA_HOME:-$HOME/.local/share}/applications/`，将其中的 `Exec=ming %u` 改为指向解压目录中的鸣台程序并保留 `%u`，再运行 `xdg-mime default app.minghub.ming.desktop x-scheme-handler/ming`。
 
 TCP 链接 `tcp://host:22020/token` 和对应二维码包含长期凭据，请勿粘贴到聊天、日志、命令行参数或公开截图。
 
 ## 中继传输
 
-从 0.1.1 开始，鸣和 ming-cli 会在连接心跳里报告 WG、WS、WSS 和 QUIC 支持。Linux 构建还会在进程具备 `CAP_NET_RAW` 时报告 FakeTCP。这项兼容性信息用于配置下发，独立于可选的使用统计。控制台授权和接入链接继续使用原来的配置服务地址。连接页在直连对端旁显示当前连接的协议。
+从 0.1.1 开始，鸣台和 ming-cli 会在连接心跳里报告 WG、WS、WSS 和 QUIC 支持。Linux 构建还会在进程具备 `CAP_NET_RAW` 时报告 FakeTCP。这项兼容性信息用于配置下发，独立于可选的使用统计。控制台授权和接入链接继续使用原来的配置服务地址。连接页在直连对端旁显示当前连接的协议。
 
 ## 账号与桌面设置
 
@@ -39,29 +39,28 @@ TCP 链接 `tcp://host:22020/token` 和对应二维码包含长期凭据，请�
 
 ### 后台连接
 
-- 只在登录后连接时，打开「登录时启动」，在安全保存凭据后选「打开鸣时恢复连接」。打开托盘后，最小化或关闭窗口可保留会话，从托盘退出会断开前台连接。
+- 只在登录后连接时，打开「登录时启动」，在安全保存凭据后选「打开鸣台时恢复连接」。打开托盘后，最小化或关闭窗口可保留会话，从托盘退出会断开前台连接。
 - 需要重启后自动接入时，连接一次，在「系统服务」点加号安装并批准系统授权。服务接管同一设备，应用退出后会继续运行。服务运行状态与网络连通性分开判断。停止服务后可以手动连接。卸载会删除服务的程序副本和独立凭据，退出账号只清除当前用户的登录信息。更新服务程序或更换接入链接时请卸载再安装。
 - Linux 需要 TUN 时可选「授权并重连」，由 systemd 和 Polkit 为本次网络进程授予 CAP_NET_ADMIN。请确认系统存在 /dev/net/tun，桌面会话有授权代理。图形版安装服务需要 pkexec。
 
 ## 终端
 
-直接运行 `ming-cli`。按 1–4 直达页面，Tab、Shift+Tab 或左右键切页，? 或 F1 查看帮助，I 切换并记住语言，Esc 取消，Q 退出。PgUp 和 PgDn 滚动。建议终端至少 32 列 11 行。
+直接运行 `ming-cli`。按 1–3 直达页面，Tab、Shift+Tab 或左右键切页，? 查看当前可用快捷键，Esc 返回，Q 退出。PgUp 和 PgDn 滚动。输入时按左右键移动，Ctrl+U 清空。建议终端至少 32 列 11 行。
 
-![在 ming-cli 中查看和管理后台服务](../docs/screenshots/ming-daemon.png)
+![在 ming-cli 中查看本机和同网络设备](../docs/screenshots/ming-daemon.png)
 
 | 页面 | 操作 |
 | --- | --- |
-| 连接 | E 输入设备名并按 Enter 保存，C 粘贴接入链接，Enter 预览，Y 确认。L 登录，D 断开，R 重连，A 请求网络授权，S 保存，B 转到后台，F 安装系统服务，X 退出账号并删除已保存链接 |
-| 网络 | B 注册本机，N 创建网络，上下选中，Enter 查看详情，J 加入，Delete 确认删除 |
-| 后台服务 | F 安装系统服务，优先使用前台连接或已保存的链接，也可粘贴新的 TCP 接入链接。S 启动临时后台进程，R 刷新，D 停止，U 卸载 |
-| 连接记录 | U 检查更新，T 开关使用统计 |
+| 1 状态 | C 导入链接，Y 确认，D 断开，R 重连，A 请求网络权限。S 保存前台连接，B 转到临时后台。上下键选设备，Enter 查看详情，/ 按名称或 IP 过滤 |
+| 2 网络 | L 登录，R 刷新，B 注册本机，N 创建网络，上下键选择，Enter 查看详情，J 加入，Delete 删除。X 退出并忘记连接，Y 确认 |
+| 3 设置 | E 修改设备名，I 切换语言，U 检查更新，T 切换使用统计。F 安装或卸载系统服务，S 启动临时进程或已安装的系统服务 |
 
 ```sh
 ming-cli --lang zh-CN --name "办公电脑"
 ming-cli --lang en check-update
 ming-cli daemon start --config /path/to/private-link
 ming-cli daemon install --config /path/to/private-link
-ming-cli daemon status
+ming-cli daemon status --json
 ming-cli daemon stop
 ming-cli daemon uninstall
 ming-cli daemon run --config /path/to/private-link
@@ -73,11 +72,11 @@ ming-cli daemon run --config /path/to/private-link
 
 设备名可包含中文和空格，最多 100 个 UTF-8 字节。优先使用 `--name`，其次使用 `MING_DEVICE_NAME`，再读取 TUI 保存的名称。未设置时使用系统主机名。更改前请先断开连接。系统服务沿用安装时的名称。
 
-`MING_LANG` 设置语言，`MING_DEVICE_NAME` 设置设备名，`MING_CLI_HOME` 指定应用的私有数据目录。状态文件包含配置服务器地址、网络地址和路由，请限制目录访问权限。
+`MING_LANG` 设置语言，`MING_DEVICE_NAME` 设置设备名，`MING_CLI_HOME` 指定应用的私有数据目录。系统服务的网络状态只提供给安装者及本机管理员。旧服务需要重新安装一次才能查看详情。终端中的 `daemon status` 为可读文本，管道中或带 `--json` 时仍输出 JSON。
 
 ## 使用统计和更新
 
-- 使用统计默认关闭。图形版在「设置」关闭，终端在「连接记录」按 T 关闭。仅登录账号后才向当前 MingHub 发送，独立链接模式和后台服务不主动报告。关闭后停止后续报告，正在发送的请求可能已到达。
+- 使用统计默认关闭。图形版在「设置」关闭，终端在「设置」按 T 关闭。仅登录账号后才向当前 MingHub 发送，独立链接模式和后台服务不主动报告。关闭后停止后续报告，正在发送的请求可能已到达。
 - 报告仅含客户端类型、版本、操作系统和 CPU 架构。请求使用现有登录会话认证，服务器可以识别请求账号，接入层也可能记录来源 IP。统计内容不含安装 ID、设备名、节点、地址、网络配置、密钥和流量。客户端成功上报后间隔至少 24 小时。
 - 管理员通过 `GET /api/v1/ming/telemetry` 查看本工作区当天汇总，数据是报告次数。服务端只在内存中累计，按 UTC 日切换，重启清空，无数据库迁移。
 - 自动检查更新独立控制，默认关闭。开启后每天查询 GitHub Releases。图形版与 CLI 均只识别本仓库已公开的稳定 `ming-vX.Y.Z` 版本。CLI 和未配置签名的版本提供发布页链接。可安装的桌面包经 NSH 验证并由用户确认下载后，在退出时安装。

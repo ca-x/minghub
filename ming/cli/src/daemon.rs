@@ -232,26 +232,42 @@ pub async fn command(action: &str, rest: &[&str]) -> Result<()> {
         }
         ("uninstall", []) => service::control(action)?,
         ("start" | "stop", []) if service::installed() && !running()? => service::control(action)?,
-        ("status", []) if service::installed() && !running()? => {
-            let mut snapshot = service::snapshot()?;
-            if snapshot["state"] != "stopped" {
-                snapshot["connectionState"] = snapshot["state"].clone();
-                snapshot["state"] = json!("running");
+        ("status", [] | ["--json"]) => {
+            let mut snapshot = managed_status()?;
+            if !io::stdout().is_terminal() || rest == ["--json"] {
+                if snapshot["system"] == true && snapshot["state"] != "stopped" {
+                    snapshot["connectionState"] = snapshot["state"].clone();
+                    snapshot["state"] = json!("running");
+                }
+                println!("{snapshot}");
+            } else {
+                println!("{}", t(snapshot["state"].as_str().unwrap_or("unknown")));
+                if let Some(name) = snapshot["name"].as_str() {
+                    println!("{} · {name}", t("name"));
+                }
+                for row in snapshot["rows"].as_array().into_iter().flatten() {
+                    if let Some(ip) = row["ip"].as_str() {
+                        println!("IPv4 · {ip}");
+                    }
+                }
+                if let Some(endpoint) = snapshot["endpoint"].as_str() {
+                    println!("{} · {endpoint}", t("configServer"));
+                }
+                if snapshot["legacy"] == true {
+                    println!("{}", t("serviceReinstallStatus"));
+                }
             }
-            println!("{snapshot}");
         }
-
-        ("status", []) => println!("{}", status()?),
         ("stop", []) => {
             if running()? {
                 fs::write(root()?.join("stop"), "")?;
                 for _ in 0..100 {
                     if !running()? {
-                        return Ok(());
+                        break;
                     }
                     sleep(Duration::from_millis(100)).await
                 }
-                bail!(tr("未确认停止", "shutdown not confirmed"))
+                ensure!(!running()?, "{}", t("stopUnconfirmed"));
             }
         }
         ("start" | "run", _) => {
@@ -268,6 +284,16 @@ pub async fn command(action: &str, rest: &[&str]) -> Result<()> {
             }
         }
         _ => bail!(tr("请查看 ming-cli --help", "see ming-cli --help")),
+    }
+    if io::stdout().is_terminal() {
+        if let Some(result) = match action {
+            "install" => Some("installedService"),
+            "stop" => Some("daemonStopped"),
+            "uninstall" => Some("uninstalledService"),
+            _ => None,
+        } {
+            println!("{}", t(result));
+        }
     }
     Ok(())
 }
