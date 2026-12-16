@@ -1,5 +1,6 @@
 //! System services are explicit. Never launch a user-writable executable at boot.
 use super::*;
+use ming_native::snapshot::{Runtime, Snapshot};
 use service_manager::ServiceStatus;
 use std::{path::Path, sync::OnceLock, time::Duration};
 #[cfg(windows)]
@@ -62,7 +63,7 @@ NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_ADMIN
 ProtectSystem=strict
-ReadWritePaths=/var/lib/ming-cli-service/state
+ReadWritePaths=/var/lib/ming-cli-service/state /var/lib/ming-cli-service/runtime
 ProtectHome=yes
 
 [Install]
@@ -171,11 +172,15 @@ fn cleanup() -> Result<()> {
     if state.try_exists()? {
         fs::remove_dir_all(state)?;
     }
+    let runtime = dir().join("runtime");
+    if runtime.try_exists()? {
+        fs::remove_dir_all(runtime)?;
+    }
     fs::remove_dir(dir())?;
     Ok(())
 }
 
-pub fn install(link: &str, machine: Uuid, name: &str) -> Result<()> {
+pub fn install(link: &str, machine: Uuid, name: &str, status_owner: &str) -> Result<()> {
     ensure!(
         ming_native::link::parse(link)?.0.starts_with("tcp://"),
         tr(
@@ -215,6 +220,11 @@ pub fn install(link: &str, machine: Uuid, name: &str) -> Result<()> {
         "Administrator access required or service already installed",
     ))?;
     let staged = (|| -> Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir(), fs::Permissions::from_mode(0o755))?;
+        }
         let state = dir().join("state");
         fs::create_dir(&state)?;
         #[cfg(unix)]
@@ -227,6 +237,7 @@ pub fn install(link: &str, machine: Uuid, name: &str) -> Result<()> {
         private_write(&state.join("name"), validate_name(name)?.as_bytes())?;
         private_write(&state.join("connection"), link.as_bytes())?;
         private_write(&state.join("machine"), machine.to_string().as_bytes())?;
+        service_status::install(&dir(), status_owner)?;
         fs::copy(env::current_exe()?, program())?;
         #[cfg(unix)]
         {
@@ -310,6 +321,16 @@ async fn serve() -> Result<()> {
         .map_err(|_| anyhow::anyhow!("already started"))?;
     let link = read_link(Some(root()?.join("connection").to_str().context("config")?))?;
     let endpoint = ming_native::link::parse(&link)?.0;
+    let publisher = service_status::Publisher::start(&dir())?;
+    publisher.publish(&Snapshot {
+        runtime: Runtime::SystemService,
+        state: "connecting".into(),
+        name: Some(device_name()?),
+        endpoint: Some(endpoint.clone()),
+        system: true,
+        saved: true,
+        ..Snapshot::default()
+    })?;
     let url = url::Url::parse(&endpoint)?;
     let host = url.host_str().context("host")?.trim_matches(['[', ']']);
     let port = url.port().context("port")?;
@@ -329,7 +350,7 @@ async fn serve() -> Result<()> {
         _=tokio::time::sleep(Duration::from_secs(5))=>{}
         }
     }
-    daemon::serve(link).await
+    daemon::serve(link, Some(publisher)).await
 }
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
@@ -352,11 +373,27 @@ pub static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 
 pub fn snapshot() -> Result<Value> {
     let state = match status()? {
-        ServiceStatus::Running => "running",
+        ServiceStatus::Running => {
+            if let Ok(status) = service_status::read(&dir()) {
+                return Ok(serde_json::to_value(status)?);
+            }
+            "running"
+        }
         ServiceStatus::Stopped(_) => "stopped",
         ServiceStatus::NotInstalled => "notInstalled",
     };
-    Ok(json!({"state":state,"system":state!="notInstalled"}))
+    let system = state != "notInstalled";
+    Ok(serde_json::to_value(Snapshot {
+        runtime: if system {
+            Runtime::SystemService
+        } else {
+            Runtime::Foreground
+        },
+        state: state.into(),
+        system,
+        legacy: system && !dir().join("runtime").is_dir(),
+        ..Snapshot::default()
+    })?)
 }
 
 // Elevation is requested only by an explicit UI action. Never put a link in
@@ -380,6 +417,8 @@ pub fn elevate(action: &str, setup: Option<(&str, Uuid, &str)>, desktop: bool) -
             id.to_string(),
             "--device-hex".into(),
             hex::encode(validate_name(name)?),
+            "--status-owner".into(),
+            service_status::installer()?,
         ]);
         Some(file)
     } else {

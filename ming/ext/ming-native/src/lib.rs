@@ -15,6 +15,7 @@ pub mod engine;
 #[cfg(any(target_os = "ios", all(test, not(feature = "gui"))))]
 mod ios;
 pub mod link;
+pub mod snapshot;
 pub mod update;
 #[cfg(feature = "gui")]
 mod vault;

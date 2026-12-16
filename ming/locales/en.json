@@ -1,4 +1,8 @@
 {
+  "runMode": "Run mode",
+  "foreground": "Foreground",
+  "temporaryHint": "This device is connected through a temporary CLI process.",
+  "serviceReinstallStatus": "Reinstall the system service to view connection details.",
   "installService": "Install system service",
   "serviceActive": "Service running",
   "serviceHint": "Connect once to enable startup after reboot.",

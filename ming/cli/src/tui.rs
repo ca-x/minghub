@@ -6,7 +6,11 @@ use crossterm::{
     },
     execute,
 };
-use ming_native::{engine::State, link};
+use ming_native::{
+    engine::State,
+    link,
+    snapshot::{Runtime, Snapshot},
+};
 use ratatui::{
     prelude::*,
     widgets::{Block, Paragraph, Tabs, Wrap},
@@ -63,12 +67,8 @@ impl Ui {
         let mut text = String::new();
         match self.page {
             0 => {
-                text.push_str(&format!(
-                    "{}   {}\n\n",
-                    t(&value(&self.status, "state")),
-                    value(&self.status, "endpoint")
-                ));
-                text.push_str(&format!("[E] {}    {}\n", t("name"), self.name));
+                self.local_status(&mut text, &self.status);
+                text.push_str(&format!("[E] {}\n", t("name")));
                 if self.status["state"] == "tunRequired" {
                     if self.status["tunMissing"] == true {
                         text.push_str(t("tunMissing"));
@@ -89,26 +89,6 @@ impl Ui {
                 } else if self.saved {
                     text.push_str(t("savedLink"));
                     text.push('\n');
-                }
-                for row in self.status["rows"].as_array().into_iter().flatten() {
-                    text.push_str(&format!(
-                        "IPv4  {}     ↓ {} B   ↑ {} B     {}\n",
-                        value(row, "ip"),
-                        row["rx"],
-                        row["tx"],
-                        row["latency"]
-                            .as_u64()
-                            .map_or_else(|| "—".into(), |v| format!("{v} μs"))
-                    ));
-                    for route in row["routes"].as_array().into_iter().flatten() {
-                        text.push_str(&format!(
-                            "  {}   {}   {}   {}\n",
-                            value(route, "host"),
-                            value(route, "ip"),
-                            route["protocol"].as_str().unwrap_or(""),
-                            route["subnets"]
-                        ));
-                    }
                 }
                 text.push_str(
                     tr("\n[C] 导入接入链接   [D] 断开   [R] 重连\n[L] 登录控制台    [X] 退出账号","\n[C] Import link   [D] Disconnect   [R] Reconnect\n[L] Sign in   [X] Sign out"),
@@ -151,15 +131,7 @@ impl Ui {
                 }
             }
             2 => {
-                text.push_str(&format!(
-                    "{}    {}\n\n",
-                    t("daemon"),
-                    if self.daemon["system"] == true && self.daemon["state"] == "running" {
-                        t("serviceActive")
-                    } else {
-                        t(self.daemon["state"].as_str().unwrap_or("unknown"))
-                    }
-                ));
+                self.local_status(&mut text, &self.daemon);
                 if self.daemon["system"] == true {
                     text.push_str(&format!(
                         "{}\n{}   [U] {}\n",
@@ -175,19 +147,6 @@ impl Ui {
                     text.push_str(&format!("[F] {}\n", t("installService")));
                     text.push_str(tr("[S] 启动临时后台进程", "[S] Start a temporary daemon"))
                 } else {
-                    text.push_str(&format!(
-                        "PID  {}   {}\n",
-                        self.daemon["pid"],
-                        value(&self.daemon, "endpoint")
-                    ));
-                    for row in self.daemon["rows"].as_array().into_iter().flatten() {
-                        text.push_str(&format!(
-                            "{}   ↓ {} B   ↑ {} B\n",
-                            value(row, "ip"),
-                            row["rx"],
-                            row["tx"]
-                        ));
-                    }
                     text.push_str(tr(
                         "\n[D] 停止服务    [R] 刷新\n退出界面后，后台服务继续运行。",
                         "\n[D] Stop    [R] Refresh\nThe daemon keeps running after you quit.",
@@ -219,6 +178,60 @@ impl Ui {
             ))
         }
         text
+    }
+    fn local_status(&self, text: &mut String, value: &Value) {
+        use std::fmt::Write as _;
+        let Ok(snapshot) = serde_json::from_value::<Snapshot>(value.clone()) else {
+            return;
+        };
+        let mode = match snapshot.runtime {
+            Runtime::Foreground => "foreground",
+            Runtime::Temporary => "localDaemon",
+            Runtime::SystemService => "systemService",
+        };
+        let name = snapshot.name.as_deref().unwrap_or(&self.name);
+        let _ = writeln!(
+            text,
+            "{} · {}   {}",
+            t(&snapshot.state),
+            t(mode),
+            clean(name)
+        );
+        if let Some(pid) = snapshot.pid {
+            let _ = writeln!(text, "PID {pid}");
+        }
+        if let Some(endpoint) = snapshot.endpoint {
+            let _ = writeln!(text, "{}", clean(&endpoint));
+        }
+        if snapshot.legacy {
+            let _ = writeln!(text, "{}", t("serviceReinstallStatus"));
+        }
+        for row in snapshot.rows {
+            let _ = writeln!(
+                text,
+                "IPv4 {}   ↓ {} B  ↑ {} B   {}",
+                row.ip.as_deref().unwrap_or("—"),
+                row.rx,
+                row.tx,
+                row.latency
+                    .map_or_else(|| "—".into(), |us| format!("{us} μs"))
+            );
+            for peer in row.routes.into_iter().filter(|peer| peer.ip.is_some()) {
+                let _ = writeln!(
+                    text,
+                    "  {}  {}  {}  {}  {}  {}  {}",
+                    clean(&peer.host),
+                    peer.ip.unwrap_or_default(),
+                    t(if peer.direct { "pathDirect" } else { "pathVia" }),
+                    peer.protocol.as_deref().unwrap_or("—"),
+                    peer.latency
+                        .map_or_else(|| "—".into(), |us| format!("{us} μs")),
+                    peer.loss
+                        .map_or_else(|| "—".into(), |loss| format!("{:.1}%", loss * 100.0)),
+                    clean(&peer.subnets.join(", "))
+                );
+            }
+        }
     }
     fn render(&mut self, f: &mut Frame) {
         let width = f.area().width;
@@ -513,7 +526,7 @@ impl Ui {
             }
             "connect" | "resume" | "register"
                 if daemon::running()?
-                    || (service::installed() && service::snapshot()?["state"] == "running") =>
+                    || (service::installed() && service::snapshot()?["state"] != "stopped") =>
             {
                 self.input.clear();
                 self.record("stopFirst");
@@ -832,6 +845,7 @@ pub async fn run() -> Result<()> {
     let mut ui = Ui {
         name: value(&args, "name"),
         daemon: daemon::managed_status()?,
+        status: json!({"state":"offline"}),
         saved: root()?.join("connection").is_file(),
         telemetry: fs::read_to_string(root()?.join("telemetry")).is_ok_and(|v| v == "1"),
         ..Default::default()

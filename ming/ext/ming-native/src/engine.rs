@@ -1,4 +1,8 @@
-use crate::{console::Console, link};
+use crate::{
+    console::Console,
+    link,
+    snapshot::{Instance, Peer, Snapshot},
+};
 use anyhow::{Context, Result, ensure};
 use easytier::{
     common::os_info::collect_device_os_info,
@@ -379,13 +383,43 @@ impl State {
                 .my_node_info
                 .and_then(|n| n.virtual_ipv4)
                 .map(|ip| ip.to_string());
-            let routes=info.routes.into_iter().map(|r|{
-                let direct=info.peers.iter().find(|p|p.peer_id==r.peer_id).and_then(|p|{
-                    let primary=p.default_conn_id.as_ref().map(ToString::to_string);
-                    p.conns.iter().filter(|c|!c.is_closed).max_by_key(|c|primary.as_ref()==Some(&c.conn_id))
-                });
-                json!({"protocol":direct.and_then(|c|c.tunnel.as_ref()).map(|t|t.tunnel_type.to_uppercase()),"direct":direct.is_some(),"loss":direct.map(|c|c.loss_rate),"latency":direct.and_then(|c|c.stats.as_ref()).map(|s|s.latency_us),"host":r.hostname,"ip":r.ipv4_addr.map(|ip|ip.to_string()),"subnets":r.proxy_cidrs})}).collect::<Vec<_>>();
-            rows.push(json!({"id":id.to_string(),"ip":ip,"running":info.running && info.error_msg.is_none(),"rx":rx,"tx":tx,"latency":latency,"routes":routes}));
+            let routes = info
+                .routes
+                .into_iter()
+                .map(|route| {
+                    let direct = info
+                        .peers
+                        .iter()
+                        .find(|p| p.peer_id == route.peer_id)
+                        .and_then(|p| {
+                            let primary = p.default_conn_id.as_ref().map(ToString::to_string);
+                            p.conns
+                                .iter()
+                                .filter(|c| !c.is_closed)
+                                .max_by_key(|c| primary.as_ref() == Some(&c.conn_id))
+                        });
+                    Peer {
+                        protocol: direct
+                            .and_then(|c| c.tunnel.as_ref())
+                            .map(|t| t.tunnel_type.to_uppercase()),
+                        direct: direct.is_some(),
+                        loss: direct.map(|c| f64::from(c.loss_rate)),
+                        latency: direct.and_then(|c| c.stats.as_ref()).map(|s| s.latency_us),
+                        host: route.hostname,
+                        ip: route.ipv4_addr.map(|ip| ip.to_string()),
+                        subnets: route.proxy_cidrs,
+                    }
+                })
+                .collect();
+            rows.push(Instance {
+                id: id.to_string(),
+                ip,
+                running: info.running && info.error_msg.is_none(),
+                rx,
+                tx,
+                latency,
+                routes,
+            });
         }
         #[cfg(target_os = "linux")]
         {
@@ -400,7 +434,7 @@ impl State {
                 active.needs_tun =
                     crate::linux::needs_permission() && configs.any(|c| !c.get_flags().no_tun);
             }
-            if active.needs_tun && connected && !rows.iter().any(|r| r["running"] == true) {
+            if active.needs_tun && connected && !rows.iter().any(|r| r.running) {
                 return Ok(
                     json!({"state":"tunRequired","saved":true,"endpoint":active.endpoint,"rows":rows,"tunMissing":!std::path::Path::new("/dev/net/tun").exists()}),
                 );
@@ -410,12 +444,18 @@ impl State {
             "connecting"
         } else if rows.is_empty() {
             "waiting"
-        } else if rows.iter().all(|r| r["running"] == true) {
+        } else if rows.iter().all(|r| r.running) {
             "running"
         } else {
             "fault"
         };
-        let result = json!({"state":state,"saved":true,"endpoint":active.endpoint,"rows":rows});
+        let result = serde_json::to_value(Snapshot {
+            state: state.into(),
+            saved: true,
+            endpoint: Some(active.endpoint.clone()),
+            rows,
+            ..Snapshot::default()
+        })?;
         #[cfg(feature = "gui")]
         let result = {
             let mut r = result;
@@ -517,7 +557,10 @@ impl State {
             }
             _ => {
                 let result = self.console.call(action, args).await;
-                if result.as_ref().is_err_and(|error| error.to_string() == "sessionExpired") {
+                if result
+                    .as_ref()
+                    .is_err_and(|error| error.to_string() == "sessionExpired")
+                {
                     self.console = Console::default();
                 }
                 result

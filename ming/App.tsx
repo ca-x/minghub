@@ -65,22 +65,25 @@ import {
 
 type Route = {
   direct?: boolean;
-  protocol?: string;
-  loss?: number;
-  latency?: number;
+  protocol?: string | null;
+  loss?: number | null;
+  latency?: number | null;
   host: string;
-  ip: string;
+  ip: string | null;
   subnets: string[];
 };
 type Instance = {
   id: string;
-  ip: string;
+  ip: string | null;
   rx: number;
   tx: number;
   latency: number | null;
   routes: Route[];
 };
 type Status = {
+  runtime?: "foreground" | "temporary" | "systemService";
+  name?: string;
+  legacy?: boolean;
   tunMissing?: boolean;
   errorHint?: TranslationKey;
   state: TranslationKey;
@@ -184,6 +187,49 @@ function ActionIcon(props: IconButtonProps) {
   );
 }
 
+function LocalConnection(props: { snapshot: Status; fallbackName?: string }) {
+  const rows = () => props.snapshot.rows ?? [];
+  const peers = () => rows().flatMap((row) => row.routes).filter((peer) => peer.ip);
+  const latency = (value: number | null | undefined) =>
+    value == null ? "—" : (value / 1000).toFixed(1) + " ms";
+  return (
+    <View class="gap-3" testID="localConnection">
+      <DescriptionList variant="cells"
+        terms={[t("name"), t("runMode"), t("hub")]}
+        details={[
+          props.snapshot.name ?? props.fallbackName ?? "—",
+          t(props.snapshot.runtime === "temporary" ? "localDaemon" :
+            props.snapshot.runtime === "systemService" || !props.fallbackName ? "systemService" : "foreground"),
+          props.snapshot.endpoint ?? "—",
+        ]} />
+      {props.snapshot.legacy && (
+        <Banner message={t("serviceReinstallStatus")} />
+      )}
+      <List
+        each={rows()}
+        style={{ height: Math.min(440, rows().length * 126 + peers().length * 54) }}
+        keyExtractor={(row) => row.id}
+      >
+        {(row) => (
+          <View class="gap-2 py-2">
+            <DescriptionList variant="cells"
+              terms={["IPv4", t("latency"), t("received"), t("sent")]}
+              details={[row().ip || "—", latency(row().latency), bytes(row().rx), bytes(row().tx)]} />
+            <Text class="text-muted-foreground text-sm">
+              {row().routes.filter((peer) => peer.ip).map((peer) => [
+                peer.host, peer.ip, t(peer.direct ? "pathDirect" : "pathVia"),
+                peer.protocol, latency(peer.latency),
+                peer.loss == null ? "" : t("packetLoss") + " " + (peer.loss * 100).toFixed(1) + "%",
+                peer.subnets.join(", "),
+              ].filter(Boolean).join("  ")).join("\n")}
+            </Text>
+          </View>
+        )}
+      </List>
+    </View>
+  );
+}
+
 function App() {
   const desktop = () => !mobile && windowSize().width >= 760;
   const split = () => desktop() && windowSize().width >= 960;
@@ -216,6 +262,10 @@ function App() {
   type ServiceAction = "install" | "start" | "stop" | "uninstall";
   const serviceState = signal<ServiceState>("unknown");
   const serviceActive = () => serviceState() === "running";
+  const background = signal<Status | null>(null);
+  const backgroundActive = () => background() !== null;
+  const displayed = () => online() ? status() : background() ?? status();
+
   const pendingService = signal<ServiceAction | null>(null);
   const resumeStartup = signal(false);
   const recent = () => history().slice(0, 5).reverse();
@@ -248,7 +298,7 @@ function App() {
     effect(() => {
       const timer = setInterval(() => {
         if (!busy()) void readService();
-      }, 15000);
+      }, 4000);
       return () => clearInterval(timer);
     });
     Storage.getItem("wifi").then((v) => wifi.set(v ?? ""));
@@ -277,8 +327,7 @@ function App() {
   }
   const endpoints = () =>
     (status().rows ?? [])
-      .filter((r) => !!r.ip)
-      .map((r) => ({ value: r.ip.split("/")[0], title: r.ip }));
+      .flatMap(({ ip }) => ip ? [{ value: ip.split("/")[0], title: ip }] : []);
   const query = signal(""),
     editing = signal(false),
     confirmGateway = signal(false),
@@ -477,8 +526,14 @@ function App() {
     const request = ++serviceRequest;
     try {
       const result = await call("daemon", { op: "status" });
-      if (request === serviceRequest)
-        serviceState.set(result?.state ?? "unknown");
+      if (request !== serviceRequest) return;
+      const temporary = result?.runtime === "temporary";
+      const stopped = ["notInstalled", "stopped"].includes(result?.state);
+      serviceState.set(
+        temporary ? "notInstalled" : !result?.state ? "unknown" :
+        stopped ? result.state : "running",
+      );
+      background.set(result?.state && !stopped ? result : null);
     } catch {
       if (request === serviceRequest) serviceState.set("unknown");
     }
@@ -499,7 +554,7 @@ function App() {
   async function connect(action: string) {
     if (isAvailable && ["connect", "resume", "register"].includes(action)) {
       await readService();
-      if (serviceActive()) throw "serviceMode";
+      if (backgroundActive()) throw "stopFirst";
     }
     if (action === "disconnect") {
       lastWifi = wifi();
@@ -534,7 +589,7 @@ function App() {
         resumeStartup() &&
         status().saved &&
         !online() &&
-        !serviceActive() &&
+        !backgroundActive() &&
         serviceState() !== "unknown"
       )
         await connect("resume");
@@ -730,16 +785,16 @@ function App() {
             </Text>
             <StatusDot
               variant={
-                status().state === "running" || serviceActive()
+                displayed().state === "running"
                   ? "online"
-                  : status().state === "fault"
+                  : displayed().state === "fault"
                     ? "busy"
-                    : online()
+                    : online() || backgroundActive()
                       ? "idle"
                       : "offline"
               }
               label={t(
-                serviceActive() && !online() ? "serviceActive" : status().state,
+                displayed().state,
               )}
             />
           </View>
@@ -776,14 +831,14 @@ function App() {
                 style={{ flexDirection: split() ? "row" : "column" }}
               >
                 <View class="gap-4" style={{ width: split() ? "58%" : "100%" }}>
-                  {serviceActive() && !online() && (
+                  {backgroundActive() && !online() && (
                     <Card
-                      title={t("serviceActive")}
-                      body={t("serviceMode")}
+                      title={t(displayed().runtime === "temporary" ? "localDaemon" : "systemService")}
+                      body={t(displayed().runtime === "temporary" ? "temporaryHint" : "serviceMode")}
                       variant="rail"
                     />
                   )}
-                  {!online() && !serviceActive() && (
+                  {!online() && !backgroundActive() && (
                     <View class="gap-4">
                       <TextField
                         label={t("name")}
@@ -989,68 +1044,10 @@ function App() {
                           values={rates()}
                         />
                       )}
-                      <List
-                        each={status().rows ?? []}
-                        style={{
-                          height: Math.min(
-                            440,
-                            (status().rows ?? []).reduce(
-                              (n, row) => n + 126 + row.routes.length * 54,
-                              0,
-                            ),
-                          ),
-                        }}
-                        keyExtractor={(row) => row.id}
-                      >
-                        {(row) => (
-                          <View class="gap-2 py-2">
-                            <DescriptionList
-                              variant="cells"
-                              terms={[
-                                "IPv4",
-                                t("latency"),
-                                t("received"),
-                                t("sent"),
-                              ]}
-                              details={[
-                                row().ip || "—",
-                                row().latency
-                                  ? (row().latency! / 1000).toFixed(1) + " ms"
-                                  : "—",
-                                bytes(row().rx),
-                                bytes(row().tx),
-                              ]}
-                            />
-                            <Text class="text-muted-foreground text-sm">
-                              {row()
-                                .routes.map((r) =>
-                                  [
-                                    r.host,
-                                    r.ip,
-                                    r.direct == null
-                                      ? ""
-                                      : t(r.direct ? "pathDirect" : "pathVia"),
-                                    r.protocol ?? "",
-                                    r.latency
-                                      ? (r.latency / 1000).toFixed(1) + " ms"
-                                      : "",
-                                    r.loss != null
-                                      ? t("packetLoss") +
-                                        " " +
-                                        (r.loss * 100).toFixed(1) +
-                                        "%"
-                                      : "",
-                                    ...r.subnets,
-                                  ]
-                                    .filter(Boolean)
-                                    .join("  "),
-                                )
-                                .join("\n")}
-                            </Text>
-                          </View>
-                        )}
-                      </List>
                     </View>
+                  )}
+                  {(online() || backgroundActive()) && (
+                    <LocalConnection snapshot={displayed()} fallbackName={online() ? name() : undefined} />
                   )}
                 </View>
                 <View class={split() ? "flex-1 gap-4" : "gap-3"}>
@@ -1085,7 +1082,7 @@ function App() {
                               glyph="plus"
                               testID="installService"
                               label={t("installService")}
-                              disabled={busy() || !status().saved}
+                              disabled={busy() || !status().saved || backgroundActive()}
                               onPress={() => pendingService.set("install")}
                             />
                           ) : (
@@ -1099,7 +1096,7 @@ function App() {
                                     : "startService",
                                 )}
                                 disabled={
-                                  busy() || (!serviceActive() && online())
+                                  busy() || (!serviceActive() && (online() || backgroundActive()))
                                 }
                                 onPress={() =>
                                   pendingService.set(
@@ -1217,7 +1214,7 @@ function App() {
                         class={isAvailable ? "flex-1" : ""}
                         label={t("register")}
                         disabled={
-                          busy() || online() || serviceActive() || invalidName()
+                          busy() || online() || backgroundActive() || invalidName()
                         }
                         onPress={() => run(() => connect("register"))}
                       />

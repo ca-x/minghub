@@ -1,5 +1,8 @@
 use super::*;
-use ming_native::engine::State;
+use ming_native::{
+    engine::State,
+    snapshot::{Runtime, Snapshot},
+};
 use std::{
     fs::OpenOptions,
     process::{Command, Stdio},
@@ -46,10 +49,16 @@ pub fn status() -> Result<Value> {
     }
     let file = root()?.join("status.json");
     match fs::read(file) {
-        Ok(data) => Ok(serde_json::from_slice(&data)?),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            Ok(json!({"state":if running()? {"starting"} else {"stopped"}}))
+        Ok(data) => {
+            let mut snapshot: Snapshot = serde_json::from_slice(&data)?;
+            snapshot.runtime = Runtime::Temporary;
+            Ok(serde_json::to_value(snapshot)?)
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(if running()? {
+            json!({"state":"starting","runtime":"temporary"})
+        } else {
+            json!({"state":"stopped"})
+        }),
         Err(e) => Err(e.into()),
     }
 }
@@ -131,7 +140,7 @@ pub async fn shutdown() {
     }
     let _ = tokio::signal::ctrl_c().await;
 }
-pub async fn serve(link: String) -> Result<()> {
+pub async fn serve(link: String, publisher: Option<service_status::Publisher>) -> Result<()> {
     let _connection = connection_lock()?;
     let guard = lock()?;
     guard
@@ -165,12 +174,19 @@ pub async fn serve(link: String) -> Result<()> {
             if stop.exists() {
                 break;
             }
-            let mut info = state.run("status", &args).await?;
-            info["name"] = args["name"].clone();
-            info["pid"] = json!(std::process::id());
-            let tmp = root.join("next.json");
-            fs::write(&tmp, serde_json::to_vec(&info)?)?;
-            fs::rename(tmp, &status)?;
+            let mut snapshot: Snapshot = serde_json::from_value(state.run("status", &args).await?)?;
+            snapshot.name = args["name"].as_str().map(str::to_owned);
+            if let Some(publisher) = &publisher {
+                snapshot.runtime = Runtime::SystemService;
+                snapshot.system = true;
+                if let Err(error) = publisher.publish(&snapshot) {
+                    eprintln!("service status unavailable: {error}");
+                }
+            } else {
+                snapshot.runtime = Runtime::Temporary;
+                snapshot.pid = Some(std::process::id());
+                service::private_write(&status, &serde_json::to_vec(&snapshot)?)?;
+            }
         }
         Ok(())
     }
@@ -184,25 +200,45 @@ pub async fn command(action: &str, rest: &[&str]) -> Result<()> {
     match (action, rest) {
         ("install", _) => {
             ensure!(!running()?, "stop daemon first");
-            let (config, machine, name) = match rest {
-                ["--config", path, "--machine", id, "--device-hex", encoded] => {
+            let (config, machine, name, owner) = match rest {
+                [
+                    "--config",
+                    path,
+                    "--machine",
+                    id,
+                    "--device-hex",
+                    encoded,
+                    "--status-owner",
+                    owner,
+                ] => {
                     ensure!(encoded.len() <= 200, "invalidName");
                     let raw = hex::decode(encoded)?;
-                    (Some(*path), Uuid::parse_str(id)?, String::from_utf8(raw)?)
+                    (
+                        Some(*path),
+                        Uuid::parse_str(id)?,
+                        String::from_utf8(raw)?,
+                        (*owner).to_owned(),
+                    )
                 }
                 [] | ["--config", _] => (
                     rest.get(1).copied(),
                     Uuid::parse_str(identity()?["machine"].as_str().context("machine")?)?,
                     device_name()?,
+                    service_status::installer()?,
                 ),
                 _ => bail!("--config FILE"),
             };
-            service::install(&read_link(config)?, machine, &name)?;
+            service::install(&read_link(config)?, machine, &name, &owner)?;
         }
         ("uninstall", []) => service::control(action)?,
         ("start" | "stop", []) if service::installed() && !running()? => service::control(action)?,
         ("status", []) if service::installed() && !running()? => {
-            println!("{}", service::snapshot()?)
+            let mut snapshot = service::snapshot()?;
+            if snapshot["state"] != "stopped" {
+                snapshot["connectionState"] = snapshot["state"].clone();
+                snapshot["state"] = json!("running");
+            }
+            println!("{snapshot}");
         }
 
         ("status", []) => println!("{}", status()?),
@@ -226,7 +262,7 @@ pub async fn command(action: &str, rest: &[&str]) -> Result<()> {
                 _ => bail!(tr("请使用 --config FILE", "expected --config FILE")),
             })?;
             if action == "run" {
-                serve(link).await?
+                serve(link, None).await?
             } else {
                 println!("{}", start(link, &device_name()?).await?)
             }

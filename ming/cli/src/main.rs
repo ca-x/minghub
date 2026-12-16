@@ -3,6 +3,7 @@ mod session;
 use language::{message as tr, t};
 mod daemon;
 mod service;
+mod service_status;
 mod tui;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -164,7 +165,12 @@ async fn main() -> Result<()> {
             } else if *op != "status" {
                 service::elevate(op, None, true)?;
             }
-            println!("{}", service::snapshot()?);
+            let status = if *op == "status" && daemon::running()? {
+                daemon::status()?
+            } else {
+                service::snapshot()?
+            };
+            println!("{status}");
             Ok(())
         }
         ["--system-service"] => service::run().await,

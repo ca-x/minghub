@@ -35,6 +35,36 @@ test("desktop can paste a Ming link without redeeming it", async () => {
   await app.waitFor("text:https://example.org");
   expect(app.texts().join(" ")).not.toContain("0023f975");
 });
+for (const runtime of ["foreground", "temporary", "systemService"]) {
+  test(`shows local routes in ${runtime} mode`, async () => {
+    const connected = {
+      state: "running", runtime, name: "Studio-local",
+      endpoint: "tcp://example.org:22020",
+      rows: [{
+        id: "studio", ip: "10.77.1.2/24", rx: 4096, tx: 8000, latency: 2300,
+        routes: [
+          { host: "Test-peer", ip: "10.77.1.3", direct: true, protocol: "UDP", latency: 1200, loss: 0, subnets: ["192.168.1.0/24"] },
+          { host: "Relay-only", ip: null, direct: true, subnets: [] },
+        ],
+      }],
+    };
+    const app = await open("./App.tsx", {
+      width: 760, height: 1000, platform: "linux", locale: "en-US",
+      modules: {
+        "ming-native": {
+          "Ming.command": (action: string) => JSON.stringify(
+            (action === "status" && runtime === "foreground") ||
+            (action === "daemon" && runtime !== "foreground") ? connected :
+            { state: action === "daemon" ? "notInstalled" : "offline" }),
+        },
+      },
+    });
+    await app.waitFor("text:10.77.1.2/24");
+    expect(app.texts()).toContain("Studio-local");
+    expect(app.texts().some((text) => text.includes("Test-peer"))).toBe(true);
+    expect(app.texts().some((text) => text.includes("Relay-only"))).toBe(false);
+  });
+}
 test("ELY palette and stored preferences at compact width", async () => {
   const app = await open("./App.tsx", {
     width: 350,

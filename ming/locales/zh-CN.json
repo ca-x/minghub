@@ -1,4 +1,8 @@
 {
+  "runMode": "运行方式",
+  "foreground": "前台运行",
+  "temporaryHint": "本机正在通过 CLI 临时后台进程连接。",
+  "serviceReinstallStatus": "重新安装系统服务后可查看连接详情。",
   "installService": "安装系统服务",
   "serviceActive": "服务运行中",
   "serviceHint": "先连接一次，即可设置开机后自动连接。",
