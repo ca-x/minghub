@@ -1288,23 +1288,42 @@ async fn dedicated_relay_is_bound_and_rotatable() -> Result<()> {
     let mut headers = HeaderMap::new();
     headers.insert("authorization", "Bearer test".parse()?);
 
-    let Json(result) = change(
-        state.clone(),
-        headers.clone(),
-        Json(Change::Create {
-            network_name: String::new(),
-            network_secret: String::new(),
-            name: "sites".into(),
-            shared: false,
-            peer: "tcp://relay.example.org:11010".into(),
-            no_tun: false,
-            disable_p2p: false,
-            ipv4_cidr: None,
-        }),
-    )
-    .await
-    .unwrap();
+    let create = |name: &str, shared| {
+        change(
+            state.clone(),
+            headers.clone(),
+            Json(Change::Create {
+                network_name: String::new(),
+                network_secret: String::new(),
+                name: name.into(),
+                shared,
+                peer: String::new(),
+                no_tun: false,
+                disable_p2p: false,
+                ipv4_cidr: None,
+            }),
+        )
+    };
+    let Json(shared) = create("shared", true).await.unwrap();
+    let Json(result) = create("sites", false).await.unwrap();
     let network = result["created"].clone();
+    let Json(data) = overview(state.clone(), headers.clone()).await.unwrap();
+    let relay = &data["peers"][network.to_string()];
+    assert_eq!(relay["connections"], json!([]));
+    let listeners = relay["listeners"].as_array().unwrap();
+    let shared_listeners = data["peers"][shared["created"].to_string()]["listeners"]
+        .as_array()
+        .unwrap();
+    let dedicated = network::Entity::find_by_id(network.as_i64().unwrap() as i32)
+        .one(&db)
+        .await?
+        .unwrap();
+    let dedicated_port = port(&dedicated.peer)?;
+    assert_ne!(base, dedicated_port);
+    for scheme in ["tcp", "udp"] {
+        assert!(listeners.contains(&json!(format!("{scheme}://0.0.0.0:{dedicated_port}"))));
+        assert!(shared_listeners.contains(&json!(format!("{scheme}://0.0.0.0:{base}"))));
+    }
     let edit = |body: Value| {
         sites::manage(
             state.clone(),

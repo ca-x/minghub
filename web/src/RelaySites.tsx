@@ -130,6 +130,9 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
   const admin = data.user.role === 'admin'
   const host = data.host
   const port = net.embedded ? new URL(net.peer).port : ''
+  const liveListeners = data.peers[net.id]?.listeners
+  const status = liveListeners == null ? 'unknown' : liveListeners.length ? 'listening' : 'unbound'
+  const statusLabel = t(status === 'listening' ? '监听中' : status === 'unbound' ? '未检测到监听' : '运行状态未知')
   const builtin: Endpoint[] = net.embedded
     ? basic.map((protocol) => ({
         ...defaults(protocol),
@@ -198,9 +201,13 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
       {net.embedded && (
         <>
           <div className="row spread">
-            <strong>
-              {t('内置中继')} · {net.shared ? t('共享端口') : t('独立端口')}
-            </strong>
+            <div className="row">
+              <span className="relay-status" data-state={status} role="img" aria-label={statusLabel} title={statusLabel}>
+                <span aria-hidden="true">{status === 'unknown' ? '?' : status === 'unbound' ? '−' : ''}</span>
+              </span>
+              <strong>{t('内置中继')} · {net.shared ? t('共享端口') : t('独立端口')}</strong>
+              <Tag>{t('IPv6 未启用')}</Tag>
+            </div>
             {admin && host && (
               <div className="row">
                 <Button disabled={busy} onClick={() => begin(null, true)}>
@@ -213,7 +220,7 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
             key={net.revision + JSON.stringify(builtin)}
             saved={data.checks?.[net.id]?.builtin}
             endpoints={builtin}
-            listeners={data.peers[net.id]?.listeners}
+            listeners={liveListeners}
             control={data.port}
             check={
               host && data.user.role !== 'viewer'

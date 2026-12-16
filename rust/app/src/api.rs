@@ -416,9 +416,28 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
                 .filter(|conn| !conn.is_closed)
                 .map(|conn| {
                     let stats = conn.stats.as_ref();
+                    let address_family = conn.tunnel.as_ref().and_then(|tunnel| {
+                        [&tunnel.resolved_remote_addr, &tunnel.remote_addr]
+                            .into_iter()
+                            .flatten()
+                            .find_map(|addr| {
+                                let url = url::Url::parse(&addr.url).ok()?;
+                                let ip = url
+                                    .host_str()?
+                                    .trim_matches(['[', ']'])
+                                    .parse::<std::net::IpAddr>()
+                                    .ok()?;
+                                Some(if ip.to_canonical().is_ipv4() {
+                                    "IPv4"
+                                } else {
+                                    "IPv6"
+                                })
+                            })
+                    });
                     json!({
                         "id":conn.conn_id, "peer":conn.peer_id, "ip":addresses.get(&conn.peer_id),
                         "protocol":conn.tunnel.as_ref().map(|t|&t.tunnel_type),
+                        "addressFamily":address_family,
                         "rx":stats.map(|s|s.rx_bytes),"tx":stats.map(|s|s.tx_bytes),
                         "latency":stats.map(|s|s.latency_us)
                     })

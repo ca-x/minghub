@@ -9,6 +9,7 @@ import type { Overview, Snapshot } from './main'
 export type RelayConnection = Omit<Snapshot['links'][number], 'loss'> & {
   ip?: string | null
   loss?: number | null
+  addressFamily?: 'IPv4' | 'IPv6' | null
 }
 type Props = {
   network: number
@@ -161,6 +162,7 @@ export function RelayTraffic({ network, devices, links, routes, count, time }: P
               protocol: (
                 <div className="traffic-path">
                   <Tag>{link.protocol?.toUpperCase() || t('未知协议')}</Tag>
+                  {link.addressFamily !== undefined && <small>{link.addressFamily ?? t('地址族未知')}</small>}
                   {link.primary && <small>{t('当前路径')}</small>}
                 </div>
               ),

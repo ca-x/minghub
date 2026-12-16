@@ -80,7 +80,7 @@ export function RelayEndpoints({
     <div className="stack relay-endpoints">
       <div className="row spread">
         <small>
-          {t('控制台自检')} · {t('心跳与公网可达性分别判断')}
+          {t('监听状态与控制台自检独立。公网可达性需从外网验证。')}
         </small>
         {check && (
           <Button disabled={!!pending} onClick={() => probe(endpoints)}>
@@ -101,6 +101,7 @@ export function RelayEndpoints({
               ? 'ok'
               : 'failed'
         const live = (listeners ?? snapshot?.listeners)?.filter((l) => l.startsWith(p + '://'))
+        const actual = <>{t('实际监听')} · {live?.length ? <Address>{live.join(' · ')}</Address> : t(live ? '未检测到监听' : '未知')}</>
         return (
           <details key={p} className="endpoint">
             <summary>
@@ -114,28 +115,13 @@ export function RelayEndpoints({
                       ? (r.error || results[r.status] || t('未知')) + ' · ' + time
                       : t('未知')}
               </small>
+              {control !== undefined && ep.enabled && <small>{actual}</small>}
             </summary>
             <div className="stack">
               <div>
                 {t('监听地址')} · <Address>{ep.listen}</Address>
               </div>
-              <div>
-                {t('实际监听')} ·{' '}
-                {control ? (
-                  listeners ? (
-                    <Address>{live?.join(' · ') || t('未检测到监听')}</Address>
-                  ) : (
-                    t('未知')
-                  )
-                ) : snapshot ? (
-                  <>
-                    <Address>{live?.join(' · ') || t('未检测到监听')}</Address> ·{' '}
-                    {new Date(snapshot.time * 1000).toLocaleString()}
-                  </>
-                ) : (
-                  t('未知')
-                )}
-              </div>
+              {control === undefined && <div>{actual}{snapshot && ' · ' + new Date(snapshot.time * 1000).toLocaleString()}</div>}
               <div>
                 {t('公网映射')} · <Address>{ep.public}</Address>
               </div>
