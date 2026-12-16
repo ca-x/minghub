@@ -81,13 +81,13 @@ Network administrators can search Deleted devices by name or ID and permanently 
 ## Connect two devices
 
 1. Select **New network**. Name the network. If using an external shared peer, enter its URL, for example `tcp://relay.example.org:11010`. To join an existing network, enter the supplied EasyTier network name and password separately from the local display name. For a new network, the EasyTier network name and password are optional. Blank fields are generated automatically. Keep the defaults for regular devices. No TUN skips the system virtual adapter.
-2. Select **Connect device**. For ming, choose **ming → Copy TCP link** and paste it under **Connect**, or scan the QR code. The configuration port must be reachable. The web console can stay private. Devices that can reach the console can also use a one-time code. For EasyTier Pro, select **EasyTier Pro** and copy the server address and token separately. For Core or the official GUI, copy the URL or select **Show QR code** and scan it on your phone. Paste the URL into the configuration server field of the official GUI, or copy the CLI command. The QR code contains your access key. Do not share screenshots. Verify the hostname is reachable from the device, especially when using an SSH tunnel.
+2. Select **Connect device → ming → Create Ming link**. If the device can reach the console, scan the QR code, paste the `ming://` link into the CLI or desktop app, or select **Open ming** to launch the installed desktop app. If only the configuration port is reachable, expand **Connect over TCP** and use the link or its QR code. For EasyTier Pro, select **EasyTier Pro** and copy the server address and token separately. Core and official GUI users can use the configuration link or command under **Core / GUI**. Keep setup QR codes private.
 
    ```sh
    easytier-core --config-server 'tcp://et.example.org:22020/dek_REPLACE_WITH_YOUR_KEY'
    ```
 
-3. Check each machine ID, OS and hostname before approval. Select **Assign fixed IP** to reserve an address from `.2` to `.254` on the network's `10.77.N.0/24` subnet. Give cloned machines distinct IDs.
+3. Check each machine ID, OS and hostname before approval. Select **Assign address** in device details to reserve an address from `.2` to `.254` on the network's `10.77.N.0/24` subnet. Give cloned machines distinct IDs.
 4. Approve both devices. Wait until they report running, then access a service on the other device's virtual IP. Heartbeats arrive roughly every five seconds. After 20 seconds without one, the device appears offline.
 
 | [Sign in](docs/screenshots/login.png) | [Create a network](docs/screenshots/create.png) | [Device approval](docs/screenshots/devices.png) |

@@ -33,9 +33,9 @@ TCP 链接 `tcp://host:22020/token` 和对应二维码包含长期凭据，请�
 
 桌面端默认通过系统密钥库保存登录，可在「设置」关闭。Linux 桌面需要 Secret Service。移动端可手动启用保存，Android 通过 Keystore 加密。CLI 保存到当前用户的配置目录，Linux 默认为 `~/.config/ming/console-session.json`，也支持 `MING_CLI_HOME`。升级后如果旧会话失效，重新登录一次即可。桌面支持登录时启动和最小化到托盘。使用系统 TUN 需要相应网络权限，Windows 还需要同架构 Wintun。
 
-| 确认接收同账号设备发来的文件 | 设置主题、托盘与右键菜单 |
+| 查看同账号设备的文件传输进度 | 设置主题、托盘与右键菜单 |
 | --- | --- |
-| ![确认接收同账号设备发来的文件](../docs/screenshots/ming-receive.png) | ![设置主题、托盘与右键菜单](../docs/screenshots/ming-settings.png) |
+| ![查看同账号设备的文件传输进度](../docs/screenshots/ming-receive.png) | ![设置主题、托盘与右键菜单](../docs/screenshots/ming-settings.png) |
 
 ### 后台连接
 

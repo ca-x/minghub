@@ -2,13 +2,13 @@
 
 # 鸣枢 · MingHub
 
-[English](README.en.md) · [下载 Linux 版与离线镜像](https://github.com/ca-x/minghub/releases/latest) · [懒猫微服与公网中继](https://github.com/lazycat-contrib/minghub-lzcapp) · [安全部署](SECURITY.md) · [源码构建](docs/build.md) · [鸣客户端与 ming-cli](ming/README.md)
+[English](README.en.md) · [下载 Linux 版与离线镜像](https://github.com/ca-x/minghub/releases/latest) · [懒猫微服与公网中继](https://github.com/lazycat-contrib/minghub-lzcapp) · [安全部署](SECURITY.md) · [源码构建](docs/build.md) · [鸣台客户端与 ming-cli](ming/README.md)
 
 用一台服务器管理家里、办公室和随身设备上的 EasyTier。你可以在网页上批准设备、分配固定 IP，让家里的小主机共享局域网，再从笔记本访问 NAS。两台设备无法直连时，可以用 MingHub 自带的中继。
 
 ![从 Studio-Mini 查看经过中继到达 Office-NAS 的路径和实时收发速率](docs/screenshots/overview.png)
 
-## 鸣客户端与 ming-cli
+## 鸣台客户端与 ming-cli
 
 [下载鸣台 0.1.7](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.7) · [客户端使用指南](ming/README.md)
 
@@ -16,11 +16,11 @@
 
 桌面端连接与服务管理，使用示例数据
 
-![ming](docs/screenshots/ming-overview.png)
+![鸣台连接页](docs/screenshots/ming-overview.png)
 
 | 桌面设置 | 设备与路由 |
 | --- | --- |
-| ![Settings](docs/screenshots/ming-settings.png) | ![Devices](docs/screenshots/ming-list.png) |
+| ![鸣台设置](docs/screenshots/ming-settings.png) | ![鸣台的设备与路由](docs/screenshots/ming-list.png) |
 
 <details><summary>用 ming-cli 管理后台服务</summary>
 
@@ -30,7 +30,7 @@
 
 ## 启动控制台
 
-服务器运行 Linux amd64 或 arm64。设备端可使用鸣，或支持加密配置服务的 EasyTier 官方客户端（建议 2.7.1 或更新版本）。管理页、配置服务和中继都在同一个程序里。
+服务器运行 Linux amd64 或 arm64。设备端可使用鸣台，或支持加密配置服务的 EasyTier 官方客户端（建议 2.7.1 或更新版本）。管理页、配置服务和中继都在同一个程序里。
 
 ### Docker Compose
 
@@ -72,7 +72,7 @@ export MINGHUB_HOST=et.example.org
 - **加入截止时间**限制新设备首次登记。截止前已登记的设备可继续使用原凭据重连。
 - **设备自动失效**到点撤销设备，停止在线网络实例，拒绝旧凭据重连。比如今天 18 点停止登记，明天 18 点统一断开，就分别设置这两个时间。设备失效后请重新签发链接并审批。
 
-两项都以服务端时间为准。请同步服务器和设备时钟。鸣和 ming-cli 从 0.1.4 起也在本机执行设备失效时间。官方 EasyTier 通过配置服务器接入时，控制连接中断会延迟停用，恢复后再撤回实例。已知晓底层组网密钥的客户端仍可能自行组网，详见 [安全说明](SECURITY.md)。
+两项都以服务端时间为准。请同步服务器和设备时钟。鸣台和 ming-cli 从 0.1.4 起也在本机执行设备失效时间。官方 EasyTier 通过配置服务器接入时，控制连接中断会延迟停用，恢复后再撤回实例。已知晓底层组网密钥的客户端仍可能自行组网，详见 [安全说明](SECURITY.md)。
 
 撤销并删除设备后，用仍有效的接入链接重新连接。后台会显示新的待审批申请。链接已过期时，请生成新的接入链接。
 
@@ -81,13 +81,13 @@ export MINGHUB_HOST=et.example.org
 ## 接入两台设备
 
 1. 选择「新建网络」，输入名称。使用外部共享节点时填写它的地址，例如 `tcp://relay.example.org:11010`。接入已有网络时，另填对方提供的 EasyTier 网络名和网络密码，顶部名称仅用于本地显示。新建网络时可以分别填写 EasyTier 网络名和网络密码，留空则自动生成。普通客户端保留默认设置。无 TUN 模式不创建系统虚拟网卡。
-2. 点「接入设备」。选择「鸣」，复制 TCP 接入链接粘贴到鸣的「连接 → 接入链接」，或点「显示二维码」扫码。配置端口可达即可，Web 可以留在内网。设备能访问控制台时也可生成一次性接入码。EasyTier Pro 用户切换到「EasyTier Pro」，分别复制配置服务器地址和 Token。Core 或官方 GUI 用户复制配置服务器地址，或点「显示二维码」用手机扫码获取同一地址。把它粘贴到官方 GUI 的「配置服务器」栏，或复制控制台给出的完整命令。二维码含接入密钥，请勿分享截图。通过 SSH 管理时，检查地址中的主机名是否能从客户端访问。
+2. 点「接入设备 → 鸣台 → 生成鸣台链接」。客户端能访问控制台时，可扫码、把 `ming://` 链接粘贴到 CLI 或桌面端，或点「打开鸣台」唤起已安装的桌面端。客户端只能访问配置端口时，展开「TCP 接入」，复制链接或使用对应的二维码。EasyTier Pro 用户切换到「EasyTier Pro」，分别复制配置服务器地址和 Token。Core 或官方 GUI 用户使用「Core / GUI」给出的配置服务器链接或命令。二维码含接入凭据，请勿公开分享。
 
    ```sh
    easytier-core --config-server 'tcp://et.example.org:22020/dek_替换成实际密钥'
    ```
 
-3. 在设备列表核对机器 ID、系统和主机名。需要固定 IP 时在批准前选择「分配固定 IP」。网络使用 `10.77.N.0/24`，可选 `.2` 至 `.254`。每台设备须有独立的机器 ID。
+3. 在设备列表核对机器 ID、系统和主机名。需要固定 IP 时，在设备详情中点「指定地址」后再批准。网络使用 `10.77.N.0/24`，可选 `.2` 至 `.254`。每台设备须有独立的机器 ID。
 4. 批准两台设备，等客户端上报运行状态。从一台设备访问另一台设备虚拟 IP 上已开启的服务。客户端约每 5 秒发送心跳，20 秒未收到心跳会显示离线。
 
 | [登录](docs/screenshots/login.png) | [创建网络](docs/screenshots/create.png) | [审批与固定 IP](docs/screenshots/devices.png) |
@@ -270,10 +270,10 @@ HTTP 和 HTTPS 的打开按钮指向来源设备的回环地址，RDP 下载 `.r
 | --- | --- | --- |
 | TCP、WS、WSS | 各用独立 TCP 端口 | WS、WSS 需要两端的 WebSocket 支持 |
 | UDP、WG、QUIC | 各用独立 UDP 端口 | WG 用于 EasyTier 节点间传输，与 WireGuard 客户端接入分开 |
-| FakeTCP | 专用 TCP 端口 | 鸣和内置中继只在 Linux 检测到 `CAP_NET_RAW` 时启用支持，仍取决于驱动和网络环境 |
+| FakeTCP | 专用 TCP 端口 | 鸣台和内置中继只在 Linux 检测到 `CAP_NET_RAW` 时启用支持，仍取决于驱动和网络环境 |
 
-例如 `tcp://relay.example.org:43111` 可以映射到主机 `192.168.1.10:11010` 的 TCP 监听。UDP 需另建转发规则。Docker 还需要发布对应协议的端口。鸣 0.1.1 和 ming-cli 0.1.1 通过心跳报告可用协议。其他客户端需要管理员核对编译特性后逐项勾选，否则只接收基础协议和原始节点。协议握手成功只说明控制台能建立该连接，实际选路请查看「核对下发与实际路径」。
+例如 `tcp://relay.example.org:43111` 可以映射到主机 `192.168.1.10:11010` 的 TCP 监听。UDP 需另建转发规则。Docker 还需要发布对应协议的端口。鸣台 0.1.1 和 ming-cli 0.1.1 通过心跳报告可用协议。其他客户端需要管理员核对编译特性后逐项勾选，否则只接收基础协议和原始节点。协议握手成功只说明控制台能建立该连接，实际选路请查看「核对下发与实际路径」。
 
-### 鸣文件中转
+### 鸣台文件中转
 
-管理员在「工作区成员 → 鸣文件中转」设置单文件上限，默认 8 MiB，可选 1–64 MiB，填 0 关闭。保存立即生效，超限传输会取消。全局最多 32 个请求、128 MiB 文件数据，每个工作区最多占用单文件上限的四倍。重启会清空待领取文件，设置保留。仅允许同一账号、同一网络的已批准设备，接收方同意后才上传。5 分钟内完成领取。请使用可信任的 HTTPS 服务器，中转服务可见文件内容。
+管理员在「工作区成员 → 鸣台文件中转」设置单文件上限，默认 8 MiB，可选 1–64 MiB，填 0 关闭。保存立即生效，超限传输会取消。全局最多 32 个请求、128 MiB 文件数据，每个工作区最多占用单文件上限的四倍。重启会清空待领取文件，设置保留。仅允许同一账号、同一网络的已批准设备，接收方同意后才上传。5 分钟内完成领取。请使用可信任的 HTTPS 服务器，中转服务可见文件内容。
