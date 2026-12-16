@@ -1,4 +1,5 @@
-import { PurchasePanel } from "@lib-x/cherrystore-sdk";
+import { Button, Card } from "animal-island-ui";
+import { PurchasePanel, type ConfirmationProps } from "@lib-x/cherrystore-sdk";
 export function CherryPurchase(props: {
   install: (file: string) => Promise<void>;
   owner?: string;
@@ -10,6 +11,7 @@ export function CherryPurchase(props: {
   return (
     <PurchasePanel
       {...props}
+      Confirmation={PurchaseConfirmation}
       gateway="https://store.czyt.eu.org"
       product="720c5505-1636-4263-b218-f66a8863851a"
       en={en}
@@ -26,5 +28,24 @@ export function CherryPurchase(props: {
         )
       }
     />
+  );
+}
+
+// Keep confirmation inside the upgrade dialog's top layer.
+function PurchaseConfirmation({ title, message, back, accept, dismiss }: ConfirmationProps) {
+  return (
+    <Card>
+      <div className="cherry-confirm" role="group" aria-label={title} onKeyDown={event => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          event.preventDefault();
+          dismiss();
+        }
+      }}>
+        <p>{message}</p>
+        <Button htmlType="button" autoFocus onClick={dismiss}>{back}</Button>
+        <Button htmlType="button" danger onClick={accept}>{title}</Button>
+      </div>
+    </Card>
   );
 }

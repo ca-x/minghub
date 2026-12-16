@@ -6,7 +6,7 @@
     "build": "tsc --noEmit && vite build --base=./"
   },
   "dependencies": {
-    "@lib-x/cherrystore-sdk": "https://codeload.github.com/lib-x/cherrystore-sdk/tar.gz/18576c2804f60d0010290c7874f36435086d8849",
+    "@lib-x/cherrystore-sdk": "https://codeload.github.com/lib-x/cherrystore-sdk/tar.gz/9856baf63d1549642ad2e51ad9f82fd97a9bd575",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "animal-island-ui": "4.1.0",
