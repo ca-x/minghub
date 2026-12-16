@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
+mod cross_network;
 mod login;
 mod ming;
 mod pending;
@@ -431,28 +432,10 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
                 .filter(|conn| !conn.is_closed)
                 .map(|conn| {
                     let stats = conn.stats.as_ref();
-                    let address_family = conn.tunnel.as_ref().and_then(|tunnel| {
-                        [&tunnel.resolved_remote_addr, &tunnel.remote_addr]
-                            .into_iter()
-                            .flatten()
-                            .find_map(|addr| {
-                                let url = url::Url::parse(&addr.url).ok()?;
-                                let ip = url
-                                    .host_str()?
-                                    .trim_matches(['[', ']'])
-                                    .parse::<std::net::IpAddr>()
-                                    .ok()?;
-                                Some(if ip.to_canonical().is_ipv4() {
-                                    "IPv4"
-                                } else {
-                                    "IPv6"
-                                })
-                            })
-                    });
                     json!({
                         "id":conn.conn_id, "peer":conn.peer_id, "ip":addresses.get(&conn.peer_id),
                         "protocol":conn.tunnel.as_ref().map(|t|&t.tunnel_type),
-                        "addressFamily":address_family,
+                        "addressFamily":conn.tunnel.as_ref().and_then(relay::address_family),
                         "rx":stats.map(|s|s.rx_bytes),"tx":stats.map(|s|s.tx_bytes),
                         "latency":stats.map(|s|s.latency_us)
                     })
@@ -1140,6 +1123,19 @@ async fn apply_change(
                 return Err(StatusCode::CONFLICT);
             }
             store::access::invalidate(&tx, id, true)
+                .await
+                .map_err(internal)?;
+            store::cross_network_rule::Entity::delete_many()
+                .filter(
+                    sea_orm::Condition::any()
+                        .add(store::cross_network_rule::Column::LeftNetwork.eq(id))
+                        .add(store::cross_network_rule::Column::RightNetwork.eq(id))
+                        .add(
+                            store::cross_network_rule::Column::Relay
+                                .is_in(nodes.iter().map(|node| &node.id)),
+                        ),
+                )
+                .exec(&tx)
                 .await
                 .map_err(internal)?;
             address_hold::Entity::delete_many()
@@ -1849,6 +1845,26 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/password", post(update_password))
         .route("/api/license/renewal", post(renewal))
         .route("/api/overview", get(overview))
+        .route(
+            "/api/cross-network-rules",
+            get(cross_network::list).post(cross_network::apply),
+        )
+        .route(
+            "/api/cross-network-rules/preview",
+            post(cross_network::preview),
+        )
+        .route(
+            "/api/cross-network-rules/{id}/delete",
+            post(cross_network::delete),
+        )
+        .route(
+            "/api/cross-network-rules/{id}/enable",
+            post(cross_network::enable),
+        )
+        .route(
+            "/api/cross-network-rules/{id}/devices/{node}",
+            get(cross_network::status),
+        )
         .route("/api/address-privacy", post(settings::address_privacy))
         .route("/api/profile", post(settings::profile))
         .route(

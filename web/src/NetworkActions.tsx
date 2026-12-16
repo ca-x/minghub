@@ -7,7 +7,8 @@ import { Address } from './Address'
 export const results = {
   ok: t('EasyTier 握手成功'),
   dns: t('域名解析失败'),
-  restricted: t('未找到可检查的公网 IPv4 地址'),
+  restricted: t('未找到可检查的地址'),
+  missing_family: t('没有此地址类型的记录'),
   refused: t('节点拒绝连接'),
   unreachable: t('无法连接节点，请检查地址和端口'),
   timeout: t('节点连接超时'),
@@ -15,7 +16,21 @@ export const results = {
   unsupported: t('未知 · 控制台不支持此协议的握手'),
 }
 
-type Check = { status: keyof typeof results; elapsedMs?: number }
+type AddressCheck = { status: keyof typeof results; elapsedMs?: number; ip?: string }
+type Check = AddressCheck & { families?: { ipv4: AddressCheck; ipv6: AddressCheck } }
+
+export function AddressChecks({ families }: { families: NonNullable<Check['families']> }) {
+  return <div className="stack">
+    {(['ipv4', 'ipv6'] as const).map((family) => {
+      const check = families[family]
+      return <small key={family}>
+        {family === 'ipv4' ? 'IPv4' : 'IPv6'} · {results[check.status]}
+        {check.ip && <> · <Address>{check.ip}</Address></>}
+        {check.elapsedMs != null && ` · ${check.elapsedMs} ms`}
+      </small>
+    })}
+  </div>
+}
 
 export function DeviceAddress({ address, subnet, editable, online, running, pending, requiresApply, save }: {
   address: string
@@ -97,6 +112,7 @@ export function PeerCheck({ check }: { check: () => Promise<Check> }) {
     {error || (result && <>
       <Tag color={result.status === 'ok' ? 'app-green' : 'app-orange'}>{results[result.status]}</Tag>
       <small>{t('服务器侧检查')} · {time}{result.elapsedMs != null && ` · ${result.elapsedMs} ms`}</small>
+      {result.families && <AddressChecks families={result.families} />}
     </>)}
   </div>
 }

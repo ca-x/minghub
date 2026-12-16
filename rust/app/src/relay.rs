@@ -158,6 +158,27 @@ pub fn fake_tcp_available() -> bool {
             .is_some_and(|v| v & (1 << 13) != 0)
 }
 
+pub(crate) fn address_family(
+    tunnel: &easytier_proto::proto::common::TunnelInfo,
+) -> Option<&'static str> {
+    [&tunnel.resolved_remote_addr, &tunnel.remote_addr]
+        .into_iter()
+        .flatten()
+        .find_map(|address| {
+            let url = url::Url::parse(&address.url).ok()?;
+            let ip = url
+                .host_str()?
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .ok()?;
+            Some(if ip.to_canonical().is_ipv4() {
+                "IPv4"
+            } else {
+                "IPv6"
+            })
+        })
+}
+
 pub async fn start(network: &network::Model, port: u16) -> Result<Arc<NativeCoreInstance>> {
     let config = TomlConfigLoader::default();
     config.set_inst_name(network.mesh.clone());
@@ -189,6 +210,7 @@ pub async fn start(network: &network::Model, port: u16) -> Result<Arc<NativeCore
     flags.private_mode = true;
     flags.relay_network_whitelist.clear();
     flags.bind_device = false;
+    // Bind only configured addresses. EasyTier's IPv6 flag also opens shadow listeners.
     flags.enable_ipv6 = false;
     config.set_flags(flags);
     let instance = create_native_instance(config)?;
@@ -198,6 +220,7 @@ pub async fn start(network: &network::Model, port: u16) -> Result<Arc<NativeCore
         listeners.iter().any(|url| {
             url.scheme() == endpoint.scheme()
                 && url.port_or_known_default() == endpoint.port_or_known_default()
+                && url.host_str() == endpoint.host_str()
         })
     }) {
         instance.stop().await;
@@ -298,9 +321,9 @@ pub async fn check_peer(net: &network::Model, target: url::Url) -> Result<&'stat
     Ok(if connected { "ok" } else { "handshake" })
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn optional_relay_transports() -> Result<()> {
-    let net = network::Model {
+#[cfg(test)]
+fn relay_fixture() -> network::Model {
+    network::Model {
         id: 1,
         workspace: "test".into(),
         name: "relay".into(),
@@ -315,7 +338,12 @@ async fn optional_relay_transports() -> Result<()> {
         no_tun: true,
         disable_p2p: true,
         revision: 1,
-    };
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn optional_relay_transports() -> Result<()> {
+    let net = relay_fixture();
     let config = TomlConfigLoader::default();
     config.set_network_identity(NetworkIdentity::new(net.mesh.clone(), net.secret.clone()));
     config.set_dhcp(false);
@@ -348,5 +376,26 @@ async fn optional_relay_transports() -> Result<()> {
         results.iter().all(|r| matches!(r, Ok("ok"))),
         "{listeners:?} {results:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn ipv6_listener_can_be_checked_without_an_ipv4_shadow() -> Result<()> {
+    let port = std::net::TcpListener::bind("[::1]:0")?.local_addr()?.port();
+    let endpoint = format!("tcp://[::1]:{port}");
+    let config = TomlConfigLoader::default();
+    let net = relay_fixture();
+    config.set_network_identity(NetworkIdentity::new(net.mesh.clone(), net.secret.clone()));
+    let mut flags = config.get_flags();
+    flags.no_tun = true;
+    flags.enable_ipv6 = false;
+    flags.private_mode = true;
+    config.set_flags(flags);
+    config.set_listeners(vec![endpoint.parse()?]);
+    let relay = create_native_instance(config)?;
+    relay.start().await?;
+    let result = check_peer(&net, endpoint.parse()?).await;
+    relay.stop().await;
+    assert_eq!(result?, "ok");
     Ok(())
 }

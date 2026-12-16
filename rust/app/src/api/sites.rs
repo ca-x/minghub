@@ -96,9 +96,21 @@ fn valid(raw: &str, scheme: &str, listen: bool) -> bool {
         && raw.eq_ignore_ascii_case(&format!("{scheme}://{host}:{port}"))
         && raw.starts_with(&format!("{scheme}://"))
         && if listen {
-            host.parse::<std::net::Ipv4Addr>().is_ok()
+            host.trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok()
+                && (scheme != "faketcp" || !host.starts_with('['))
         } else {
             settings::valid_host(host)
+                || (host.starts_with('[')
+                    && host
+                        .trim_matches(['[', ']'])
+                        .parse::<std::net::Ipv6Addr>()
+                        .is_ok_and(|ip| {
+                            !ip.is_unspecified()
+                                && !ip.is_multicast()
+                                && !ip.is_unicast_link_local()
+                        }))
         }
 }
 
@@ -130,7 +142,10 @@ fn validate(endpoints: &[Endpoint]) -> bool {
                         socket(&a.public) == socket(&e.public)
                             || (udp == udp2
                                 && port == port2
-                                && (host == host2 || host == "0.0.0.0" || host2 == "0.0.0.0"))
+                                && host.starts_with('[') == host2.starts_with('[')
+                                && (host == host2
+                                    || matches!(host.as_str(), "0.0.0.0" | "[::]")
+                                    || matches!(host2.as_str(), "0.0.0.0" | "[::]")))
                     }))
         })
 }
@@ -460,7 +475,7 @@ async fn reconfigure(hub: Shared, actor: account::Model, edit: Builtin) -> Reply
         .map_err(internal)?;
     for ep in &edit.endpoints {
         let (_, ip, local) = socket(&ep.listen).ok_or(bad)?;
-        if ip != "0.0.0.0"
+        if !matches!(ip.as_str(), "0.0.0.0" | "[::]")
             || local < 1024
             || socket(&ep.public).ok_or(bad)?.1 != host.to_ascii_lowercase()
             || ep

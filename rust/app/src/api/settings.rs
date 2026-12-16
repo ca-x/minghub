@@ -3,7 +3,10 @@ use crate::store::{enrollment, relay_address};
 use easytier::proto::rpc::standalone::runtime_udp_tunnel_dialer;
 use easytier_core::connectivity::protocol::raw::TunnelDialer;
 use sea_orm::sea_query::Expr;
-use std::{net::Ipv4Addr, time::Duration};
+use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    time::Duration,
+};
 use tokio::{net::TcpStream, time::timeout};
 
 pub(super) fn valid_name(name: &str) -> bool {
@@ -253,6 +256,108 @@ fn public_v4(ip: Ipv4Addr) -> bool {
     )
 }
 
+fn public_v6(ip: Ipv6Addr) -> bool {
+    let segments = ip.segments();
+    // Require global unicast and exclude translation, transition and documentation ranges.
+    segments[0] & 0xe000 == 0x2000
+        && segments[0] != 0x2002
+        && segments[0] != 0x3fff
+        && !(segments[0] == 0x2001 && (segments[1] < 0x200 || segments[1] == 0xdb8))
+}
+
+#[derive(Clone, Copy)]
+enum ProbeScope {
+    Public,
+    Builtin,
+}
+
+fn probe_target(
+    addresses: &[SocketAddr],
+    ipv6: bool,
+    scope: ProbeScope,
+) -> Result<SocketAddr, &'static str> {
+    let mut present = false;
+    for address in addresses {
+        let ip = address.ip().to_canonical();
+        if ip.is_ipv6() != ipv6 {
+            continue;
+        }
+        present = true;
+        let allowed = match (scope, ip) {
+            (ProbeScope::Public, IpAddr::V4(ip)) => public_v4(ip),
+            (ProbeScope::Public, IpAddr::V6(ip)) => public_v6(ip),
+            (ProbeScope::Builtin, IpAddr::V4(ip)) => {
+                !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast()
+            }
+            (ProbeScope::Builtin, IpAddr::V6(ip)) => {
+                !ip.is_unspecified() && !ip.is_multicast() && !ip.is_unicast_link_local()
+            }
+        };
+        if allowed {
+            return Ok(SocketAddr::new(ip, address.port()));
+        }
+    }
+    Err(if present {
+        "restricted"
+    } else {
+        "missing_family"
+    })
+}
+
+async fn probe_family(
+    net: &network::Model,
+    protocol: &str,
+    address: Result<SocketAddr, &'static str>,
+) -> Value {
+    let addr = match address {
+        Ok(addr) => addr,
+        Err(reason) => return json!({"status":reason}),
+    };
+    let start = std::time::Instant::now();
+    let status = match format!("{protocol}://{addr}").parse() {
+        Ok(target) => relay::check_peer(net, target)
+            .await
+            .unwrap_or("unreachable"),
+        Err(_) => "unsupported",
+    };
+    json!({"status":status,"ip":addr.ip(),"elapsedMs":start.elapsed().as_millis()})
+}
+
+async fn probe_endpoint(
+    net: &network::Model,
+    protocol: &str,
+    host: &str,
+    port: u16,
+    scope: ProbeScope,
+) -> Value {
+    let start = std::time::Instant::now();
+    let host = host.trim_matches(['[', ']']);
+    let resolved = timeout(DEADLINE, tokio::net::lookup_host((host, port))).await;
+    let (v4, v6) = match resolved {
+        Ok(Ok(addresses)) => {
+            let addresses: Vec<_> = addresses.take(64).collect();
+            (
+                probe_target(&addresses, false, scope),
+                probe_target(&addresses, true, scope),
+            )
+        }
+        _ => (Err("dns"), Err("dns")),
+    };
+    let (ipv4, ipv6) = tokio::join!(
+        probe_family(net, protocol, v4),
+        probe_family(net, protocol, v6),
+    );
+    let primary = if ipv6["status"] == "ok"
+        || ipv4["status"] == "missing_family" && ipv6["status"] != "missing_family"
+    {
+        &ipv6
+    } else {
+        &ipv4
+    };
+    json!({"status":primary["status"],"ip":primary["ip"],
+        "elapsedMs":start.elapsed().as_millis(),"families":{"ipv4":ipv4,"ipv6":ipv6}})
+}
+
 pub(super) async fn external_check(net: &network::Model) -> Reply {
     let url = url::Url::parse(&net.peer).map_err(internal)?;
     if !matches!(
@@ -263,22 +368,8 @@ pub(super) async fn external_check(net: &network::Model) -> Reply {
     }
     let port = port(&net.peer).map_err(internal)?;
     let host = url.host_str().ok_or(StatusCode::BAD_REQUEST)?;
-    let start = std::time::Instant::now();
-    let Ok(Ok(mut addresses)) = timeout(DEADLINE, tokio::net::lookup_host((host, port))).await
-    else {
-        return Ok(Json(json!({"status":"dns"})));
-    };
-    let Some(addr) =
-        addresses.find(|addr| matches!(addr.ip(), std::net::IpAddr::V4(ip) if public_v4(ip)))
-    else {
-        return Ok(Json(json!({"status":"restricted"})));
-    };
-    let target = format!("{}://{addr}", url.scheme())
-        .parse()
-        .map_err(internal)?;
-    let status = relay::check_peer(net, target).await.map_err(internal)?;
     Ok(Json(
-        json!({"status":status,"elapsedMs":start.elapsed().as_millis()}),
+        probe_endpoint(net, url.scheme(), host, port, ProbeScope::Public).await,
     ))
 }
 
@@ -354,12 +445,29 @@ async fn check_inner(hub: Shared, headers: HeaderMap, id: i32, scheme: Option<St
     if net.shared == Some(true) {
         listeners.extend(hub.ingress.lock().await.running_listeners());
     }
-    let bound = |scheme| {
+    let bound = |scheme: &str| {
         listeners
             .iter()
             .any(|url| url.scheme() == scheme && url.port_or_known_default() == Some(listen_port))
     };
-    let start = std::time::Instant::now();
+    if let Some(protocol) = scheme {
+        let mut result = probe_endpoint(&net, &protocol, &host, port, ProbeScope::Builtin).await;
+        result["bound"] = json!(bound(&protocol));
+        result["tcpBound"] = json!(bound("tcp"));
+        result["udpBound"] = json!(bound("udp"));
+        result["port"] = json!(port);
+        if let Some(ip) = result["families"]["ipv4"]["ip"]
+            .as_str()
+            .and_then(|ip| ip.parse().ok())
+        {
+            result["control"] = json!(tcp(ip, hub.config_port).await);
+        }
+        return Ok(hub
+            .checks
+            .lock()
+            .await
+            .record(&net, "builtin", &protocol, result));
+    }
     let ip = timeout(DEADLINE, tokio::net::lookup_host((host.as_str(), port)))
         .await
         .ok()
@@ -375,25 +483,6 @@ async fn check_inner(hub: Shared, headers: HeaderMap, id: i32, scheme: Option<St
             })
         });
     let mut result = json!({"ip":ip,"tcpBound":bound("tcp"),"udpBound":bound("udp"),"port":port});
-    if let Some(protocol) = scheme {
-        result["bound"] = json!(bound(&protocol));
-        result["status"] = json!("dns");
-        if let Some(ip) = ip {
-            let target = format!("{protocol}://{ip}:{port}")
-                .parse()
-                .map_err(internal)?;
-            let (status, control) =
-                tokio::join!(relay::check_peer(&net, target), tcp(ip, hub.config_port));
-            result["status"] = json!(status.map_err(internal)?);
-            result["control"] = json!(control);
-        }
-        result["elapsedMs"] = json!(start.elapsed().as_millis());
-        return Ok(hub
-            .checks
-            .lock()
-            .await
-            .record(&net, "builtin", &protocol, result));
-    }
     if let Some(ip) = ip {
         let dialer =
             runtime_udp_tunnel_dialer(format!("udp://{ip}:{port}").parse().map_err(internal)?);
@@ -407,4 +496,31 @@ async fn check_inner(hub: Shared, headers: HeaderMap, id: i32, scheme: Option<St
         result["udp"] = json!(matches!(udp, Ok(Ok(_))));
     }
     Ok(Json(result))
+}
+
+#[test]
+fn dual_stack_targets_preserve_public_probe_restrictions() {
+    let addresses = [
+        "[::ffff:127.0.0.1]:5000".parse().unwrap(),
+        "[fc00::1]:5000".parse().unwrap(),
+        "[2001:db8::1]:5000".parse().unwrap(),
+        "8.8.8.8:5000".parse().unwrap(),
+        "[2001:4860::1]:5000".parse().unwrap(),
+    ];
+    assert_eq!(
+        probe_target(&addresses, false, ProbeScope::Public),
+        Ok(addresses[3])
+    );
+    assert_eq!(
+        probe_target(&addresses, true, ProbeScope::Public),
+        Ok(addresses[4])
+    );
+    assert_eq!(
+        probe_target(&addresses[..3], true, ProbeScope::Public),
+        Err("restricted")
+    );
+    assert_eq!(
+        probe_target(&addresses[3..4], true, ProbeScope::Public),
+        Err("missing_family")
+    );
 }

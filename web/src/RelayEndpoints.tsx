@@ -1,7 +1,7 @@
 import { Button, Tag } from 'animal-island-ui'
 import { useState } from 'react'
 import { Address } from './Address'
-import { results } from './NetworkActions'
+import { AddressChecks, results } from './NetworkActions'
 import { t } from './locale'
 import type { Snapshot } from './main'
 
@@ -23,6 +23,7 @@ type Result = {
   control?: boolean
   ip?: string
   error?: string
+  families?: Parameters<typeof AddressChecks>[0]['families']
 }
 
 export function RelayEndpoints({
@@ -112,7 +113,9 @@ export function RelayEndpoints({
                   : pending === p
                     ? t('检测中')
                     : r
-                      ? (r.error || results[r.status] || t('未知')) + ' · ' + time
+                      ? (r.families
+                          ? `IPv4 ${results[r.families.ipv4.status]} · IPv6 ${results[r.families.ipv6.status]}`
+                          : r.error || results[r.status] || t('未知')) + ' · ' + time
                       : t('未知')}
               </small>
               {control !== undefined && ep.enabled && <small>{actual}</small>}
@@ -131,6 +134,7 @@ export function RelayEndpoints({
                   {r.ip && <Address>{r.ip}</Address>}
                 </small>
               )}
+              {r?.families && <AddressChecks families={r.families} />}
               {control && (
                 <small>
                   {t('配置回连')} · TCP {control} ·{' '}

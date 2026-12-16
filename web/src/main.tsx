@@ -1,5 +1,6 @@
 import { useConfirmation, Confirmations } from './Confirmation'
 import { RelayTraffic, type RelayConnection } from './RelayTraffic'
+import { CrossNetworks } from './CrossNetworks'
 import { RelaySites,type Site } from "./RelaySites"
 import { t, Preferences, brand } from './locale'
 import { AccessOptions } from './AccessOptions'
@@ -120,8 +121,8 @@ const relativeTime = (seconds: number, now: number) => {
   if (diff < 86400) return relativeFormat.format(-Math.round(diff / 3600), 'hour')
   return relativeFormat.format(-Math.round(diff / 86400), 'day')
 }
-const pages = [t('网络与设备'), t('中继监控'), t('工作区成员'), t('审计日志'), t('关于'), t('个人设置'), t('服务穿透')]
-const navigation = [[0, RouterIcon], [1, RadioTowerIcon], [6, TerminalIcon], [2, UsersIcon], [3, AuditIcon], [4, InfoIcon]] as const
+const pages = [t('网络与设备'), t('中继监控'), t('工作区成员'), t('审计日志'), t('关于'), t('个人设置'), t('服务穿透'), t('跨网互通')]
+const navigation = [[0, RouterIcon], [1, RadioTowerIcon], [7, RouterIcon], [6, TerminalIcon], [2, UsersIcon], [3, AuditIcon], [4, InfoIcon]] as const
 const online = (data: Overview, node: Device) => data.now - node.seen < 20
 
 function dnsName(data: Overview, net: Network, node: Device) {
@@ -209,6 +210,8 @@ function AccessCode({ endpoint }: { endpoint: string }) {
 export type Snapshot = {
   listeners?:string[]
   addresses?:string[]
+  virtualIpv6?: string | null
+  publicIpv6?: string | null
   peer: number
   time: number
   running: boolean
@@ -227,6 +230,7 @@ export type Snapshot = {
     id: string
     peer: number
     primary?:boolean
+    addressFamily?: 'IPv4' | 'IPv6' | null
     protocol: string | null
     latency: number | null
     rx: number | null
@@ -270,12 +274,14 @@ function Diagnostics({ load, revision }: { load: () => Promise<Snapshot>; revisi
             {t('最近下发版本')} {snapshot.revision ?? '—'} {t('/ 目标版本')} {revision} · UDP NAT{' '}
             {snapshot.udp} · TCP NAT {snapshot.tcp}
           </small>
+          <small>{t('虚拟 IPv6 地址')} · <Address>{snapshot.virtualIpv6 || t('未知')}</Address></small>
+          <small>{t('探测到的公网 IPv6')} · <Address>{snapshot.publicIpv6 || t('未知')}</Address></small>
           <strong>
             {t('活动连接 ·')} {snapshot.links.length}
           </strong>
           {snapshot.links.map((link, index) => (
             <div key={index}>
-              <Tag color="app-green">{link.protocol || t('未知协议')}</Tag> Peer {link.peer} ·{' '}
+              <Tag color="app-green">{link.protocol || t('未知协议')}</Tag> Peer {link.peer} · {link.addressFamily ?? t('地址族未知')} ·{' '}
               {link.latency ? `${(link.latency / 1000).toFixed(1)} ms` : t('延迟未知')} {t('· 丢包')}{' '}
               {link.loss == null ? '—' : `${(link.loss * 100).toFixed(1)}%`}
               <br />
@@ -667,6 +673,7 @@ function App() {
   const [relayOnly, setRelayOnly] = useState(false)
   const [client, setClient] = useState('ming')
   const [mode, setMode] = useState('shared')
+  const [configureSite, setConfigureSite] = useState(false)
   const [pendingSelection, setPendingSelection] = useState<string[]>([])
   const [section, setSection] = useState<string>(view?.section ?? 'devices')
   useEffect(() => {
@@ -834,11 +841,11 @@ function App() {
       clearInterval(timer)
     }
   }, [token])
-  function change(body: object, success?: () => void) {
+  function change(body: object, success?: (created?: number) => void) {
     run(async () => {
       const { created } = await request('change', body)
       if (created) { select(created); showDevices() }
-      success?.()
+      success?.(created)
       setData(await request('overview'))
       notify(t('已保存，在线设备将在下次心跳同步'))
     })
@@ -936,6 +943,7 @@ function App() {
     )
   })
   const editable = data.user.role !== 'viewer'
+  const canManageCrossNetworks = data.user.role === 'admin' || data.user.role === 'owner'
   const canInvite = ['admin', 'owner'].includes(data.user.role)
   const key = access && access.network === net?.id ? access.key : ''
   const server = `tcp://${data.host || location.hostname}:${data.port}`
@@ -1007,7 +1015,7 @@ function App() {
         <div className="nav-glass" aria-hidden="true">
           <span /><span /><span /><span />
         </div>
-        {navigation.map(([index, Icon]) => index === 6 && !editable ? null : (
+        {navigation.map(([index, Icon]) => (index === 6 && !editable) || (index === 7 && !canManageCrossNetworks) ? null : (
           <Button
             key={pages[index]}
             icon={<Icon color="currentColor" />}
@@ -1016,7 +1024,9 @@ function App() {
             type={page === pages[index] ? 'primary' : 'text'}
             onClick={() => navigate(pages[index])}
           >
-            {index === 0 ? <><span className="wide-name">{pages[index]}</span><span className="compact-name">{t('虚拟网络')}</span></> : pages[index]}
+            {index === 0 || index === 7
+              ? <><span className="wide-name">{pages[index]}</span><span className="compact-name">{t(index === 0 ? '虚拟网络' : '跨网')}</span></>
+              : pages[index]}
           </Button>
         ))}
       </nav>
@@ -1090,6 +1100,7 @@ function App() {
                     onClick={() => {
                       setCreate(true)
                       setMode('shared')
+                      setConfigureSite(false)
                       hideAccess()
                     }}
                   >
@@ -1107,7 +1118,14 @@ function App() {
                     const values = form(event)
                     change(
                       { action: 'create', peer: '', ...values, shared: !!data.host && mode === 'shared', no_tun: noTun, disable_p2p: relayOnly },
-                      () => setCreate(false),
+                      (created) => {
+                        setCreate(false)
+                        if (created && configureSite) {
+                          filterRelays(String(values.name).trim())
+                          navigate(pages[1])
+                        }
+                        setConfigureSite(false)
+                      },
                     )
                   }}
                 >
@@ -1122,6 +1140,11 @@ function App() {
                       <Select aria-label={t('中继模式')} value={mode} onChange={setMode} options={[
                         { key: 'shared', label: t('共享中继') }, { key: 'dedicated', label: t('独立中继') }, { key: 'external', label: t('外部中继') },
                       ]} />
+                      {data.user.role === 'admin' && (
+                        <Checkbox value={configureSite ? ['site'] : []}
+                          options={[{ value: 'site', label: t('创建后配置自建中继') }]}
+                          onChange={(values) => setConfigureSite(values.length > 0)} />
+                      )}
                     </div>
                   )}
                   {mode === 'external' || !data.host ? (
@@ -1154,6 +1177,9 @@ function App() {
                     <strong>{t('在线')} {devices.filter(node => online(data,node)).length} / {devices.length}</strong>
                   </div>
                   <div>{net.embedded ? net.shared ? t('共享中继') : t('独立中继') : t('外部中继')} · <Address>{net.peer}</Address></div>
+                  <Button htmlType="button" onClick={() => { filterRelays(net.name); navigate(pages[1]) }}>
+                    {t('查看此网络的中继')}
+                  </Button>
                   {!net.embedded && canInvite && (
                     <PeerCheck check={() => request(`check/${net.id}`, {}, AbortSignal.timeout(16000))} />
                   )}
@@ -1553,6 +1579,7 @@ function App() {
           )}
         </section>
       )}
+      {page === pages[7] && canManageCrossNetworks && <CrossNetworks request={request} />}
       {page === pages[6] && editable && <ServiceTunnels data={data} copy={copy}
         open={row => run(async () => {
           await request(`ssh/${row.id}/request`, { revision: row.revision })

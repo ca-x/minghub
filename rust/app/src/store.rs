@@ -256,6 +256,33 @@ pub mod network {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod cross_network_rule {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, DeriveEntityModel, Debug, PartialEq, serde::Serialize)]
+    #[sea_orm(table_name = "cross_network_rules")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        #[sea_orm(unique)]
+        pub slot: i32,
+        pub workspace: String,
+        pub left_network: i32,
+        pub right_network: i32,
+        pub relay: String,
+        pub port: i32,
+        pub revision: i32,
+        pub enabled: bool,
+        pub settings: Json,
+        #[serde(skip)]
+        pub secret: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod portal {
     use sea_orm::entity::prelude::*;
 
@@ -512,6 +539,7 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
     let tx = db.begin().await?;
     for mut table in [
         schema.create_table_from_entity(network::Entity),
+        schema.create_table_from_entity(cross_network_rule::Entity),
         schema.create_table_from_entity(access::pass::Entity),
         schema.create_table_from_entity(access::binding::Entity),
         schema.create_table_from_entity(site::Entity),

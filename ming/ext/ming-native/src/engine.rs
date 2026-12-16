@@ -14,15 +14,28 @@ use easytier::{
     web_client::DefaultHooks,
 };
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
+use tokio::time::Instant;
 use uuid::Uuid;
 
+use easytier_core::config::toml::ConfigLoader as _;
 use easytier_core::management::{UnsupportedConfigFileStorage, WebClient, WebClientConfig};
+
+const CROSS_NETWORK_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn is_cross_network(id: Uuid, name: &str) -> bool {
+    id.get_version() == Some(uuid::Version::Custom)
+        && id.as_bytes().starts_with(b"mhcx")
+        && name.starts_with("mh_cross_")
+}
 
 // EasyTier 2.7.1 has no heartbeat field for transport features. The version
 // suffix is informational to older servers and never grants access.
 fn client_version() -> String {
-    let mut version = format!("2.7.1 ming/{}+wg,ws,wss,quic", env!("CARGO_PKG_VERSION"));
+    let mut version = format!(
+        "2.7.1 ming/{}+wg,ws,wss,quic,cross-network",
+        env!("CARGO_PKG_VERSION")
+    );
     if cfg!(target_os = "linux")
         && std::fs::read_to_string("/proc/self/status")
             .ok()
@@ -55,7 +68,7 @@ struct Active {
     #[cfg(target_os = "linux")]
     needs_tun: bool,
     client: Arc<tokio::sync::Mutex<Option<WebClient<NativeInstanceFactory>>>>,
-    expiry: Option<tokio::task::JoinHandle<()>>,
+    connection_watch: tokio::task::JoinHandle<()>,
     manager: Arc<NativeInstanceManager>,
     endpoint: String,
     #[cfg(target_os = "android")]
@@ -230,9 +243,7 @@ impl State {
             worker.stop().await;
         }
         if let Some(active) = self.active.take() {
-            if let Some(task) = active.expiry {
-                task.abort();
-            }
+            active.connection_watch.abort();
             active.client.lock().await.take();
             #[cfg(target_os = "android")]
             let _ = crate::android::stop();
@@ -280,27 +291,62 @@ impl State {
             // A partition can leave the overlay running after the control
             // channel is gone. Enforce the device deadline without UI polling.
             let client = Arc::new(tokio::sync::Mutex::new(Some(client)));
-            let expiry = expires.map(|end| {
+            let connection_watch = {
                 let weak = Arc::downgrade(&client);
                 let networks = Arc::downgrade(&manager);
                 tokio::spawn(async move {
-                    while weak.strong_count() > 0 && unix_seconds() < end {
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    }
-                    if let Some(client) = weak.upgrade() {
-                        client.lock().await.take();
-                        if let Some(manager) = networks.upgrade() {
+                    let mut disconnected_since = None;
+                    loop {
+                        let (Some(client), Some(manager)) = (weak.upgrade(), networks.upgrade())
+                        else {
+                            break;
+                        };
+                        let mut current = client.lock().await;
+                        if expires.is_some_and(|end| unix_seconds() >= end) {
+                            current.take();
+                            drop(current);
                             let _ = manager.retain_network_instances(&[]).await;
+                            break;
                         }
+                        let Some(current_client) = current.as_ref() else {
+                            break;
+                        };
+                        let connected = current_client.is_connected();
+                        drop(current);
+                        if connected {
+                            disconnected_since = None;
+                        } else if disconnected_since
+                            .get_or_insert_with(Instant::now)
+                            .elapsed()
+                            >= CROSS_NETWORK_TIMEOUT
+                        {
+                            let expired: Vec<_> = manager
+                                .instance_ids()
+                                .into_iter()
+                                .filter(|&id| {
+                                    manager.config(id).is_some_and(|config| {
+                                        is_cross_network(
+                                            id,
+                                            &config.get_network_identity().network_name,
+                                        )
+                                    })
+                                })
+                                .collect();
+                            if !expired.is_empty() {
+                                let _ = manager.delete_network_instances(expired).await;
+                            }
+                        }
+                        drop((client, manager));
+                        tokio::time::sleep(Duration::from_secs(1)).await;
                     }
                 })
-            });
+            };
             self.saved = Some((endpoint.clone(), token));
             self.active = Some(Active {
                 #[cfg(target_os = "linux")]
                 needs_tun: false,
                 client,
-                expiry,
+                connection_watch,
                 manager,
                 endpoint,
                 #[cfg(target_os = "android")]
@@ -378,6 +424,11 @@ impl State {
         };
         let mut rows = vec![];
         for (id, info) in infos {
+            if active.manager.config(id).is_some_and(|config| {
+                is_cross_network(id, &config.get_network_identity().network_name)
+            }) {
+                continue;
+            }
             let (mut rx, mut tx, mut latency) = (0u64, 0u64, None::<u64>);
             for stats in info
                 .peers

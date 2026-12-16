@@ -10,7 +10,7 @@
 
 ## 鸣台客户端与 ming-cli
 
-[下载鸣台 0.1.7](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.7) · [客户端使用指南](ming/README.md)
+[下载鸣台 0.1.8](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.8) · [客户端使用指南](ming/README.md)
 
 在「连接」里查看延迟和直连、中继状态，在「网络」里查找设备。没有桌面的服务器可以用 `ming-cli` 启停后台服务，退出终端界面后连接仍可保持。
 

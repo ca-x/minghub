@@ -206,7 +206,7 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
                 <span aria-hidden="true">{status === 'unknown' ? '?' : status === 'unbound' ? '−' : ''}</span>
               </span>
               <strong>{t('内置中继')} · {net.shared ? t('共享端口') : t('独立端口')}</strong>
-              <Tag>{t('IPv6 未启用')}</Tag>
+              <Tag>{t(liveListeners == null ? 'IPv6 状态未知' : liveListeners.some((url) => url.includes('://[')) ? 'IPv6 已监听' : 'IPv6 未启用')}</Tag>
             </div>
             {admin && host && (
               <div className="row">
@@ -286,6 +286,8 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
               })
               return
             }
+            const name = nodes.find((device) => device.id === target)?.hostname ?? t('部署新中继 · Linux')
+            if (!await ask(t('保存设置'), t('确认更新此节点的中继监听和公网映射。'), net.name + ' · ' + name, false)) return
             act(edit ? 'update' : 'add', edit?.node ?? (node === 'new' ? '' : node), {
               endpoints,
               priority: Number(fields.priority),
@@ -447,6 +449,16 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
               />
             </label>
           )}
+          <div className="stack">
+            <strong>{t('待放行或映射的端口')}</strong>
+            {draft.filter((ep) => ep.enabled).map((ep) => (
+              <small key={ep.protocol}>
+                {ep.protocol.toUpperCase()}{['wg', 'quic'].includes(ep.protocol) ? ' (UDP)' : ['ws', 'wss'].includes(ep.protocol) ? ' (TCP)' : ''}
+                {' · '}<Address>{ep.listen}</Address>
+                {ep.public && <> · {t('公网映射')} <Address>{ep.public}</Address></>}
+              </small>
+            ))}
+          </div>
           <div className="row">
             <Button
               type="primary"
@@ -585,6 +597,8 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
                   {new Date(snapshot.time * 1000).toLocaleTimeString()}
                 </strong>
                 <Address>{snapshot.addresses?.join(' · ') || '—'}</Address>
+                <small>{t('虚拟 IPv6 地址')} · <Address>{snapshot.virtualIpv6 || t('未知')}</Address></small>
+                <small>{t('探测到的公网 IPv6')} · <Address>{snapshot.publicIpv6 || t('未知')}</Address></small>
                 <div>
                   {t('实际监听')} · <Address>{snapshot.listeners?.join(' · ') || '—'}</Address>
                 </div>

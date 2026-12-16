@@ -7,7 +7,7 @@ use std::{
 
 use crate::{
     admission::{LIMITS, Registrations},
-    store, wire,
+    cross_network, store, wire,
 };
 use anyhow::{Result, ensure};
 use easytier::proto::{
@@ -73,17 +73,16 @@ impl Clients {
             return;
         };
         let _ = tokio::time::timeout(Duration::from_secs(3), async {
-            session
-                .lock()
-                .await
-                .client
-                .delete_network_instance(
-                    BaseController::default(),
-                    manage::DeleteNetworkInstanceRequest {
-                        inst_ids: vec![inst.into()],
-                    },
-                )
-                .await
+            let mut remote = session.lock().await;
+            let mut instances = vec![inst];
+            instances.extend(
+                remote
+                    .cross_networks
+                    .iter()
+                    .filter(|(_, (owner, _))| owner == id)
+                    .map(|(id, _)| *id),
+            );
+            remote.delete_cross_instances(&instances).await
         })
         .await;
     }
@@ -110,6 +109,17 @@ impl Clients {
         *self.plan.lock().await = plan;
     }
     pub async fn inspect(&self, id: &str, token: &str) -> Result<Value> {
+        self.inspect_instance(id, token, Uuid::parse_str(id)?, None)
+            .await
+    }
+
+    pub(crate) async fn inspect_instance(
+        &self,
+        id: &str,
+        token: &str,
+        instance: Uuid,
+        expected: Option<&manage::NetworkConfig>,
+    ) -> Result<Value> {
         let session = self
             .sessions
             .lock()
@@ -125,21 +135,40 @@ impl Clients {
                 .is_some_and(|current| current == token),
             "stale session"
         );
+        if let Some(expected) = expected {
+            ensure!(
+                remote
+                    .cross_networks
+                    .get(&instance)
+                    .is_some_and(|(owner, deployed)| owner == id && deployed == expected),
+                "pending configuration"
+            );
+        }
         let response = tokio::time::timeout(
             Duration::from_secs(3),
             remote.client.collect_network_info(
                 BaseController::default(),
                 manage::CollectNetworkInfoRequest {
-                    inst_ids: vec![Uuid::parse_str(id)?.into()],
+                    inst_ids: vec![instance.into()],
                 },
             ),
         )
         .await??;
         let info = response
             .info
-            .and_then(|mut data| data.map.remove(id))
+            .and_then(|mut data| data.map.remove(&instance.to_string()))
             .ok_or_else(|| anyhow::anyhow!("instance unavailable"))?;
         let node = info.my_node_info.unwrap_or_default();
+        let virtual_ipv6 = node
+            .virtual_ipv6
+            .as_ref()
+            .filter(|address| address.address.is_some() && address.network_length <= 128)
+            .map(ToString::to_string);
+        let public_ipv6 = node
+            .ips
+            .as_ref()
+            .and_then(|ips| ips.public_ipv6.as_ref())
+            .map(ToString::to_string);
         let stun = node.stun_info.unwrap_or_default();
         let routes: Vec<_> = info
             .routes
@@ -160,6 +189,7 @@ impl Clients {
             .filter(|(conn,_)| !conn.is_closed).take(512).map(|(conn,primary)| json!({
                 "primary":primary,
                 "id": conn.conn_id, "peer": conn.peer_id, "protocol": conn.tunnel.as_ref().map(|tunnel| &tunnel.tunnel_type),
+                "addressFamily": conn.tunnel.as_ref().and_then(crate::relay::address_family),
                 "latency": conn.stats.as_ref().map(|stats| stats.latency_us),
                 "rx": conn.stats.as_ref().map(|stats| stats.rx_bytes),
                 "tx": conn.stats.as_ref().map(|stats| stats.tx_bytes),
@@ -168,7 +198,8 @@ impl Clients {
         Ok(
             json!({"time":store::now(), "peer":node.peer_id, "running":info.running,
             "listeners":node.listeners.iter().map(|l|l.url.as_str()).collect::<Vec<_>>(),"udp":stun.udp_nat_type().as_str_name(), "tcp":stun.tcp_nat_type().as_str_name(),
-            "routes":routes, "links":links, "revision":remote.applied.get(id),"addresses":remote.addresses.get(id)}),
+            "routes":routes, "links":links, "revision":remote.applied.get(id),"addresses":remote.addresses.get(id),
+            "virtualIpv6":virtual_ipv6,"publicIpv6":public_ipv6}),
         )
     }
 }
@@ -182,9 +213,74 @@ struct Remote {
     forwards: HashMap<String, Vec<manage::PortForwardConfig>>,
     tokens: HashMap<String, String>,
     addresses: HashMap<String, Vec<String>>,
+    cross_networks: HashMap<Uuid, (String, manage::NetworkConfig)>,
 }
 
 impl Remote {
+    async fn delete_cross_instances(&mut self, ids: &[Uuid]) -> Result<()> {
+        self.client
+            .delete_network_instance(
+                BaseController::default(),
+                manage::DeleteNetworkInstanceRequest {
+                    inst_ids: ids.iter().copied().map(Into::into).collect(),
+                },
+            )
+            .await?;
+        for id in ids {
+            self.cross_networks.remove(id);
+        }
+        Ok(())
+    }
+
+    async fn reconcile_cross_networks(
+        &mut self,
+        desired: HashMap<Uuid, (String, manage::NetworkConfig)>,
+        running: &[String],
+    ) -> Result<()> {
+        let mut removed: Vec<_> = self
+            .cross_networks
+            .keys()
+            .filter(|id| !desired.contains_key(id))
+            .copied()
+            .collect();
+        removed.extend(
+            running
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .filter(|id| {
+                    cross_network::managed_instance(*id)
+                        && !self.cross_networks.contains_key(id)
+                        && !desired.contains_key(id)
+                }),
+        );
+        if !removed.is_empty() {
+            self.delete_cross_instances(&removed).await?;
+        }
+        for (id, (owner, config)) in desired {
+            if self
+                .cross_networks
+                .get(&id)
+                .is_some_and(|(_, previous)| previous == &config)
+                && running.contains(&id.to_string())
+            {
+                continue;
+            }
+            self.client
+                .run_network_instance(
+                    BaseController::default(),
+                    manage::RunNetworkInstanceRequest {
+                        inst_id: Some(id.into()),
+                        config: Some(config.clone()),
+                        overwrite: true,
+                        source: manage::ConfigSource::Web as i32,
+                    },
+                )
+                .await?;
+            self.cross_networks.insert(id, (owner, config));
+        }
+        Ok(())
+    }
+
     async fn reconcile(
         &mut self,
         db: &DatabaseConnection,
@@ -428,12 +524,37 @@ impl WebServerService for Session {
             .await
             .as_ref()
             .map_or(1, |plan| plan.active_tier());
+        let mut desired = HashMap::new();
         for (network, device) in pairs {
             ids.push(device.id.clone());
+            match cross_network::desired(&self.db, &network, &device).await {
+                Ok(configs) => desired.extend(
+                    configs
+                        .into_iter()
+                        .map(|(id, config)| (id, (device.id.clone(), config))),
+                ),
+                Err(error) => eprintln!(
+                    "cross-network planning for device {} failed: {error}",
+                    device.id
+                ),
+            }
             remote
                 .reconcile(&self.db, network, device, tier, &self.clients.relays)
                 .await
                 .map_err(|_| error::Error::Shutdown)?;
+        }
+        let running: Vec<_> = request
+            .running_network_instances
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        if let Ok(Err(_)) = tokio::time::timeout(
+            Duration::from_secs(3),
+            remote.reconcile_cross_networks(desired, &running),
+        )
+        .await
+        {
+            eprintln!("cross-network configuration failed");
         }
         let mut clients = self.clients.sessions.lock().await;
         clients.retain(|_, client| client.strong_count() > 0);
@@ -513,6 +634,7 @@ async fn session(
         forwards: HashMap::new(),
         tokens: HashMap::new(),
         addresses: HashMap::new(),
+        cross_networks: HashMap::new(),
     });
     let (auth, mut accepted) = watch::channel(Authentication::Pending);
     rpc.rpc_server().registry().register(

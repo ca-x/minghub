@@ -1742,6 +1742,7 @@ main input[class]::placeholder { color: color-mix(in srgb, var(--animal-text-col
 }
 .relay-site { border-top: 1px solid var(--animal-border-color-light); padding-top: 12px; }
 .relay-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+.relay-fields fieldset { min-width: 0; }
 .relay-guide { margin: 0; padding-inline-start: 1.5em; line-height: 1.7; font-size: 0.9rem; }
 .relay-guide li + li { margin-top: 6px; }
 .relay-protocol, .relay-sites .endpoint { min-width: 0; padding: 10px 12px; border: 1px solid var(--animal-border-color-light); border-radius: 12px; }
