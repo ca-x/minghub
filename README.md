@@ -16,15 +16,15 @@
 
 桌面端连接与服务管理，使用示例数据
 
-![鸣台连接页](docs/screenshots/ming-overview.png)
+![鸣台连接页](docs/screenshots/ming-overview-v0.1.7.png)
 
 | 桌面设置 | 设备与路由 |
 | --- | --- |
-| ![鸣台设置](docs/screenshots/ming-settings.png) | ![鸣台的设备与路由](docs/screenshots/ming-list.png) |
+| ![鸣台设置](docs/screenshots/ming-settings-v0.1.7.png) | ![鸣台的设备与路由](docs/screenshots/ming-list-v0.1.7.png) |
 
 <details><summary>用 ming-cli 管理后台服务</summary>
 
-![ming-cli 显示后台服务运行状态、虚拟地址和收发流量](docs/screenshots/ming-daemon.png)
+![ming-cli 显示后台服务运行状态、虚拟地址和收发流量](docs/screenshots/ming-daemon-v0.1.7.png)
 
 </details>
 

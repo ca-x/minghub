@@ -16,15 +16,15 @@ Use ming to check latency, see which peers connect directly and find devices on 
 
 Desktop connection and service controls with sample data
 
-![ming](docs/screenshots/ming-overview-en.png)
+![ming](docs/screenshots/ming-overview-en-v0.1.7.png)
 
 | Desktop settings | Devices and routes |
 | --- | --- |
-| ![Settings](docs/screenshots/ming-settings-en.png) | ![Devices](docs/screenshots/ming-list-en.png) |
+| ![Settings](docs/screenshots/ming-settings-en-v0.1.7.png) | ![Devices](docs/screenshots/ming-list-en-v0.1.7.png) |
 
 <details><summary>Manage the daemon with ming-cli</summary>
 
-![ming-cli showing the running daemon and traffic counters](docs/screenshots/ming-daemon-en.png)
+![ming-cli showing the running daemon and traffic counters](docs/screenshots/ming-daemon-en-v0.1.7.png)
 
 </details>
 

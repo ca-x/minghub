@@ -8,7 +8,7 @@
 
 | 查看实时速率、延迟和连接路径 | 查找在线设备与子网路由 |
 | --- | --- |
-| ![查看实时速率、延迟和连接路径](../docs/screenshots/ming-overview.png) | ![查找在线设备与子网路由](../docs/screenshots/ming-list.png) |
+| ![查看实时速率、延迟和连接路径](../docs/screenshots/ming-overview-v0.1.7.png) | ![查找在线设备与子网路由](../docs/screenshots/ming-list-v0.1.7.png) |
 
 ## 接入一台设备
 
@@ -35,7 +35,7 @@ TCP 链接 `tcp://host:22020/token` 和对应二维码包含长期凭据，请�
 
 | 查看同账号设备的文件传输进度 | 设置主题、托盘与右键菜单 |
 | --- | --- |
-| ![查看同账号设备的文件传输进度](../docs/screenshots/ming-receive.png) | ![设置主题、托盘与右键菜单](../docs/screenshots/ming-settings.png) |
+| ![查看同账号设备的文件传输进度](../docs/screenshots/ming-receive-v0.1.7.png) | ![设置主题、托盘与右键菜单](../docs/screenshots/ming-settings-v0.1.7.png) |
 
 ### 后台连接
 
@@ -47,7 +47,7 @@ TCP 链接 `tcp://host:22020/token` 和对应二维码包含长期凭据，请�
 
 直接运行 `ming-cli`。按 1–3 直达页面，Tab、Shift+Tab 或左右键切页，? 查看当前可用快捷键，Esc 返回，Q 退出。PgUp 和 PgDn 滚动。输入时按左右键移动，Ctrl+U 清空。建议终端至少 32 列 11 行。
 
-![在 ming-cli 中查看本机和同网络设备](../docs/screenshots/ming-daemon.png)
+![在 ming-cli 中查看本机和同网络设备](../docs/screenshots/ming-daemon-v0.1.7.png)
 
 | 页面 | 操作 |
 | --- | --- |
