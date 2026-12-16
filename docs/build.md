@@ -44,3 +44,13 @@ Build the image locally with `docker build -t minghub:local .`. CI tests Linux a
 | `MINGHUB_REGISTRATION_BUCKETS` | 8192 | Maximum tracked registration-rate buckets |
 
 The configuration listener uses the transport peer IP. Behind NAT or a TCP forwarder such as Lazycat, several devices can share that address. Adjust the pending, connection and registration limits per IP for the expected number of devices behind the forwarder. Existing devices bypass the new-registration rate and pending quotas. If a leaked key fills the shared network queue, reject the unwanted requests and rotate the key.
+
+| Environment variable | Default | Scope |
+| --- | ---: | --- |
+| `MINGHUB_PRO_REGISTRATIONS_PER_KEY` | 100 | Current Pro device registrations per bootstrap key |
+| `MINGHUB_PRO_UNATTACHED_TTL_SECONDS` | 2592000 | Idle Pro registration lifetime when the device has no network membership |
+| `MINGHUB_AUTH_MAX_CHALLENGES` | 256 | Simultaneous web device-login challenges |
+| `MINGHUB_AUTH_CHALLENGES_PER_IP` | 5 | Simultaneous web device-login challenges per client IP |
+| `MINGHUB_TRUSTED_PROXIES` | empty | Comma-separated HTTP proxy IP addresses or CIDRs |
+
+HTTP login uses the connecting peer IP by default. For device login challenges and sign-in throttling, a peer explicitly trusted by `MINGHUB_TRUSTED_PROXIES` may supply `X-Forwarded-For`. Configure each trusted proxy to overwrite or append the observed peer address. Do not trust arbitrary connecting clients. HTTP proxy settings do not change the configuration socket's source IP.

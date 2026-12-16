@@ -1,7 +1,9 @@
 pub(super) mod sharing;
-use super::*;
+use super::{source::SourceIp, *};
+use crate::admission::LIMITS;
 use crate::store::{enrollment, membership, refresh_grant, registration};
 use axum::{Form, routing::delete};
+use std::net::IpAddr;
 
 #[cfg(test)]
 mod tests {
@@ -88,7 +90,23 @@ mod tests {
                 expires: now() + 600,
             },
         );
-        let Json(info) = start(state.clone()).await.unwrap();
+        let Json(info) = start(state.clone(), SourceIp("192.0.2.1".parse()?))
+            .await
+            .unwrap();
+        for _ in 1..LIMITS.challenges_ip {
+            let _ = start(state.clone(), SourceIp("192.0.2.1".parse()?))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            start(state.clone(), SourceIp("192.0.2.1".parse()?))
+                .await
+                .unwrap_err(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        let _ = start(state.clone(), SourceIp("192.0.2.2".parse()?))
+            .await
+            .unwrap();
         let poll = || {
             Form(Poll {
                 device_code: info["device_code"].as_str().unwrap().into(),
@@ -184,6 +202,16 @@ mod tests {
             .unwrap();
             ids.push(joined["node"]["id"].as_str().unwrap().to_owned());
         }
+        for _ in 1..LIMITS.pro_per_key {
+            let mut candidate = heartbeat.clone();
+            candidate.machine_id = Some(Uuid::new_v4().into());
+            store::pro_heartbeat(&db, &candidate).await?;
+        }
+        let mut over_limit = heartbeat.clone();
+        over_limit.machine_id = Some(Uuid::new_v4().into());
+        assert!(store::pro_heartbeat(&db, &over_limit).await.is_err());
+        store::expire_pro(&db, now() + LIMITS.pro_age + 1).await?;
+        assert_eq!(registration::Entity::find().all(&db).await?.len(), 1);
         assert_eq!(license::seats(&db).await?.len(), 1);
         assert_eq!(store::pro_heartbeat(&db, &heartbeat).await?.len(), 2);
         let _ = detach(state, headers, Path(("home".into(), ids[0].clone())))
@@ -208,6 +236,7 @@ struct Challenge {
     expires: i64,
     grant: Option<Session>,
     denied: bool,
+    source: IpAddr,
 }
 
 pub(super) struct Grants {
@@ -321,7 +350,7 @@ pub(super) fn router() -> Router<Shared> {
         ))
 }
 
-async fn start(State(hub): State<Shared>) -> Reply {
+async fn start(State(hub): State<Shared>, SourceIp(source): SourceIp) -> Reply {
     let origin = hub
         .pro
         .origin
@@ -330,7 +359,13 @@ async fn start(State(hub): State<Shared>) -> Reply {
         .trim_end_matches('/');
     let mut pending = hub.pro.challenges.lock().await;
     pending.retain(|_, challenge| challenge.expires > now());
-    if pending.len() >= 256 {
+    if pending.len() >= LIMITS.challenges
+        || pending
+            .values()
+            .filter(|item| item.source == source)
+            .count()
+            >= LIMITS.challenges_ip
+    {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     let device = Uuid::new_v4().simple().to_string();
@@ -344,6 +379,7 @@ async fn start(State(hub): State<Shared>) -> Reply {
             code: code.clone(),
             grant: None,
             denied: false,
+            source,
             expires: now() + 600,
         },
     );

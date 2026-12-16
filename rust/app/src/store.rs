@@ -6,8 +6,8 @@ use std::{
 use anyhow::{Result, ensure};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection,
-    EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter, QuerySelect, Schema, Set,
-    TransactionTrait,
+    EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter, QuerySelect, QueryTrait, Schema,
+    Set, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -557,6 +557,8 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
     }
     tx.execute_unprepared("CREATE INDEX IF NOT EXISTS devices_pending_scope ON devices(network, source_ip) WHERE status = 'pending'").await?;
     tx.execute_unprepared("CREATE INDEX IF NOT EXISTS devices_pending_age ON devices(created_at) WHERE status = 'pending'").await?;
+    tx.execute_unprepared("CREATE INDEX IF NOT EXISTS pro_registration_age ON pro_devices(seen)")
+        .await?;
     if tx
         .query_one_raw(sea_orm::Statement::from_string(
             db.get_database_backend(),
@@ -714,9 +716,31 @@ pub fn identity(request: &HeartbeatRequest) -> Result<String> {
     Ok(machine)
 }
 
+#[cfg(test)]
 pub async fn pro_heartbeat(
     db: &DatabaseConnection,
     request: &HeartbeatRequest,
+) -> Result<Vec<(network::Model, device::Model)>> {
+    pro_heartbeat_from(db, request, None).await
+}
+
+pub async fn expire_pro(db: &DatabaseConnection, time: i64) -> Result<()> {
+    let joined = membership::Entity::find()
+        .select_only()
+        .column(membership::Column::Registration)
+        .into_query();
+    registration::Entity::delete_many()
+        .filter(registration::Column::Seen.lte(time - LIMITS.pro_age))
+        .filter(registration::Column::Id.not_in_subquery(joined))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn pro_heartbeat_from(
+    db: &DatabaseConnection,
+    request: &HeartbeatRequest,
+    origin: Option<(IpAddr, &Registrations)>,
 ) -> Result<Vec<(network::Model, device::Model)>> {
     let machine = identity(request)?;
     let tx = db.begin().await?;
@@ -730,6 +754,22 @@ pub async fn pro_heartbeat(
         .filter(registration::Column::Machine.eq(&machine))
         .one(&tx)
         .await?;
+    if current.is_none() {
+        ensure!(
+            registration::Entity::find()
+                .filter(registration::Column::Key.eq(&key.id))
+                .count(&tx)
+                .await?
+                < LIMITS.pro_per_key as u64,
+            "Pro registration limit"
+        );
+        if let Some((source, rates)) = origin {
+            ensure!(
+                rates.admit(source, token_digest(&request.user_token), Instant::now()),
+                "registration rate limit"
+            );
+        }
+    }
     let row = registration::ActiveModel {
         id: Set(current
             .as_ref()
@@ -1113,5 +1153,31 @@ async fn pending_enrollment_does_not_reserve_an_address() -> Result<()> {
     for id in [approved.id, fixed.id, revoked.id] {
         assert!(device::Entity::find_by_id(id).one(&db).await?.is_some());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrades_existing_pending_address_without_changing_it() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("minghub-upgrade-{}.db", Uuid::new_v4()));
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let db = open(&url).await?;
+    db.execute_unprepared("DROP INDEX devices_pending_scope")
+        .await?;
+    db.execute_unprepared("DROP INDEX devices_pending_age")
+        .await?;
+    db.execute_unprepared("ALTER TABLE devices DROP COLUMN created_at")
+        .await?;
+    db.execute_unprepared("ALTER TABLE devices DROP COLUMN source_ip")
+        .await?;
+    db.execute_unprepared("INSERT INTO devices (id,network,machine,hostname,version,os,ip,status,seen,running,failed) VALUES ('old',1,'machine','legacy','','','10.77.8.2','pending',1,0,0)").await?;
+    db.close().await?;
+    let db = open(&url).await?;
+    expire_pending(&db, now()).await?;
+    let existing = device::Entity::find_by_id("old").one(&db).await?.unwrap();
+    assert_eq!(existing.ip, "10.77.8.2");
+    assert_eq!(existing.status, "pending");
+    assert!(existing.created_at.is_none() && existing.source_ip.is_none());
+    db.close().await?;
+    std::fs::remove_file(path)?;
     Ok(())
 }

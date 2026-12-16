@@ -142,6 +142,19 @@ pub async fn bind(
     Ok(())
 }
 
+pub async fn expire_unused_keys(db: &DatabaseConnection, time: i64) -> Result<()> {
+    let used = binding::Entity::find()
+        .select_only()
+        .column(binding::Column::Digest)
+        .into_query();
+    pass::Entity::delete_many()
+        .filter(pass::Column::JoinUntil.lte(time))
+        .filter(pass::Column::Digest.not_in_subquery(used))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn expire(db: &DatabaseConnection, time: i64) -> Result<Vec<String>> {
     let tx = db.begin().await?;
     let due = binding::Entity::find()

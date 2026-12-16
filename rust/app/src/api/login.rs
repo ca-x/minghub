@@ -1,9 +1,10 @@
-use super::*;
+use super::{source::SourceIp, *};
 use axum::http::header::{COOKIE, RETRY_AFTER, SET_COOKIE};
+use std::net::IpAddr;
 
 #[derive(Default)]
 pub(super) struct Failures {
-    attempts: HashMap<String, Attempt>,
+    attempts: HashMap<(IpAddr, String), Attempt>,
 }
 
 struct Attempt {
@@ -13,15 +14,15 @@ struct Attempt {
 }
 
 impl Failures {
-    fn wait(&self, name: &str, time: i64) -> i64 {
+    fn wait(&self, key: &(IpAddr, String), time: i64) -> i64 {
         self.attempts
-            .get(name)
+            .get(key)
             .map_or(0, |a| (a.until - time).max(0))
     }
 
-    fn record(&mut self, name: String, time: i64) -> i64 {
+    fn record(&mut self, key: (IpAddr, String), time: i64) -> i64 {
         self.attempts.retain(|_, a| a.last + 900 > time);
-        if self.attempts.len() >= 4096 && !self.attempts.contains_key(&name) {
+        if self.attempts.len() >= 4096 && !self.attempts.contains_key(&key) {
             // Keep active throttles even when flooded with new names.
             if let Some(key) = self
                 .attempts
@@ -32,7 +33,7 @@ impl Failures {
                 self.attempts.remove(&key);
             }
         }
-        let a = self.attempts.entry(name).or_insert(Attempt {
+        let a = self.attempts.entry(key).or_insert(Attempt {
             count: 0,
             until: 0,
             last: time,
@@ -89,13 +90,15 @@ pub(super) struct Credentials {
 pub(super) async fn login(
     State(hub): State<Shared>,
     headers: HeaderMap,
+    SourceIp(source): SourceIp,
     Json(input): Json<Credentials>,
 ) -> Result<Response, StatusCode> {
     let name = input.name;
     if name.len() > 256 {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let wait = hub.failures.lock().await.wait(&name, now());
+    let key = (source, name.clone());
+    let wait = hub.failures.lock().await.wait(&key, now());
     if wait > 0 {
         return Ok(throttled(wait));
     }
@@ -114,14 +117,14 @@ pub(super) async fn login(
     .map_err(internal)?;
     let Some(user) = valid else {
         tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-        let wait = hub.failures.lock().await.record(name, now());
+        let wait = hub.failures.lock().await.record(key, now());
         return if wait > 0 {
             Ok(throttled(wait))
         } else {
             Err(StatusCode::UNAUTHORIZED)
         };
     };
-    hub.failures.lock().await.attempts.remove(&name);
+    hub.failures.lock().await.attempts.remove(&key);
     store::log(&hub.db, &user, "登录".into())
         .await
         .map_err(internal)?;
@@ -183,14 +186,18 @@ pub(super) async fn logout(
 #[test]
 fn backoff_expires_and_isolates_accounts() {
     let mut failures = Failures::default();
+    let alice = ("192.0.2.1".parse().unwrap(), "alice".into());
+    let other_source = ("192.0.2.2".parse().unwrap(), "alice".into());
+    let other_name = ("192.0.2.1".parse().unwrap(), "bob".into());
     for (i, wait) in [0, 0, 5, 10, 20, 40, 60, 60].into_iter().enumerate() {
         let time = i as i64 * 100;
-        assert_eq!(failures.record("alice".into(), time), wait);
-        assert_eq!(failures.wait("alice", time), wait);
-        assert_eq!(failures.wait("alice", time + wait), 0);
-        assert_eq!(failures.wait("bob", time), 0);
+        assert_eq!(failures.record(alice.clone(), time), wait);
+        assert_eq!(failures.wait(&alice, time), wait);
+        assert_eq!(failures.wait(&alice, time + wait), 0);
+        assert_eq!(failures.wait(&other_source, time), 0);
+        assert_eq!(failures.wait(&other_name, time), 0);
     }
-    assert_eq!(failures.record("alice".into(), 1600), 0);
+    assert_eq!(failures.record(alice, 1600), 0);
 }
 
 #[tokio::test]

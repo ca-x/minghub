@@ -136,6 +136,12 @@ pub(super) async fn redeem(State(hub): State<Shared>, Json(claim): Json<Claim>) 
             .await
             .map_err(|_| StatusCode::GONE)?;
     }
+    let token = match i.timed_key {
+        Some(key) => key,
+        None => store::access::issue(&tx, net.id, Some(now() + 600), None)
+            .await
+            .map_err(internal)?,
+    };
     let host = hub
         .relay_host(&tx)
         .await?
@@ -145,7 +151,7 @@ pub(super) async fn redeem(State(hub): State<Shared>, Json(claim): Json<Claim>) 
         .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(
-        json!({"name":net.name,"endpoint":format!("tcp://{host}:{}",hub.config_port),"token":i.timed_key.unwrap_or(net.token)}),
+        json!({"name":net.name,"endpoint":format!("tcp://{host}:{}",hub.config_port),"token":token}),
     ))
 }
 
@@ -211,7 +217,17 @@ async fn ming_single_use_and_revocation() -> Result<()> {
     let id = issue(None).await;
     let (a, b) = tokio::join!(claim(id), claim(id));
     assert_ne!(a.is_ok(), b.is_ok());
-    assert_eq!(a.or(b).unwrap().0["token"], "dek_sensitive");
+    let grant_reply = a.or(b).unwrap().0;
+    let tx = hub.db.begin().await?;
+    let (_, grant) = store::access::resolve(&tx, grant_reply["token"].as_str().unwrap()).await?;
+    let grant = grant.unwrap();
+    assert!(
+        grant
+            .join_until
+            .is_some_and(|deadline| deadline > now() && deadline <= now() + 600)
+    );
+    assert_eq!(grant.expires, None);
+    tx.commit().await?;
     let old = issue(None).await;
     let id = issue(None).await;
     assert_eq!(claim(old).await.unwrap_err(), StatusCode::GONE);

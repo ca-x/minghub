@@ -398,7 +398,12 @@ impl WebServerService for Session {
                 .await
                 .map(|pair| vec![pair])
         } else if request.user_token.starts_with("prok_") {
-            store::pro_heartbeat(&self.db, &request).await
+            store::pro_heartbeat_from(
+                &self.db,
+                &request,
+                Some((self.source, &self.clients.registrations)),
+            )
+            .await
         } else {
             store::heartbeat_from(
                 &self.db,
@@ -460,6 +465,12 @@ pub async fn monitor_access(db: &DatabaseConnection, clients: &Clients) {
         if pending_cleanup <= Instant::now() {
             if let Err(error) = store::expire_pending(db, store::now()).await {
                 eprintln!("pending device cleanup failed: {error}");
+            }
+            if let Err(error) = store::expire_pro(db, store::now()).await {
+                eprintln!("unattached device cleanup failed: {error}");
+            }
+            if let Err(error) = store::access::expire_unused_keys(db, store::now()).await {
+                eprintln!("unused access key cleanup failed: {error}");
             }
             pending_cleanup = Instant::now() + Duration::from_secs(60);
         }

@@ -23,6 +23,10 @@ pub struct Limits {
     pub new_ip: usize,
     pub new_key: usize,
     pub buckets: usize,
+    pub pro_per_key: usize,
+    pub pro_age: i64,
+    pub challenges: usize,
+    pub challenges_ip: usize,
 }
 
 pub static LIMITS: LazyLock<Limits> = LazyLock::new(|| Limits {
@@ -37,6 +41,10 @@ pub static LIMITS: LazyLock<Limits> = LazyLock::new(|| Limits {
     new_ip: limit("MINGHUB_REGISTRATIONS_PER_IP_MINUTE", 5, 10_000),
     new_key: limit("MINGHUB_REGISTRATIONS_PER_KEY_MINUTE", 20, 10_000),
     buckets: limit("MINGHUB_REGISTRATION_BUCKETS", 8192, 131_072),
+    pro_per_key: limit("MINGHUB_PRO_REGISTRATIONS_PER_KEY", 100, 100_000),
+    pro_age: limit("MINGHUB_PRO_UNATTACHED_TTL_SECONDS", 2_592_000, 31_536_000) as i64,
+    challenges: limit("MINGHUB_AUTH_MAX_CHALLENGES", 256, 16_384),
+    challenges_ip: limit("MINGHUB_AUTH_CHALLENGES_PER_IP", 5, 16_384),
 });
 
 #[derive(Eq, Hash, PartialEq)]

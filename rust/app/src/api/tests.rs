@@ -1615,7 +1615,7 @@ async fn approved_device_address_changes_reserve_the_old_ip_until_confirmation()
     };
     let enroll_approved = async || {
         let (_, pending) = store::heartbeat(&db, &request(), None).await?;
-        change(
+        let _ = change(
             state.clone(),
             headers.clone(),
             Json(Change::Approve {
