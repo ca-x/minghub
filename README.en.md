@@ -249,3 +249,7 @@ Stop the service before upgrading. Back up `/data` or the standalone `minghub.db
 <img src="docs/screenshots/mobile-topology.png" width="31%" alt="Topology"> <img src="docs/screenshots/mobile-relay.png" width="31%" alt="Relays"> <img src="docs/screenshots/mobile-members-en.png" width="31%" alt="Members">
 
 </details>
+
+### Online licensing service
+
+Administrators can open About → Upgrade license to purchase, redeem a discount, pay through Alipay or transfer a license using the original purchase email. Set MINGHUB_HOST to the licensed domain or IPv4 and persist minghub-device.key with the database. A transfer retains expiry and revokes the previous grant. Offline imports remain supported. An online grant covers one instance. Daily renewal permits offline operation until the last signed lease expires, up to seven days and never beyond purchase expiry. A verified refund, revocation or transfer notice disables the previous grant. Only manage authorized networks and devices. Purchase and support services do not limit GPLv3 rights.

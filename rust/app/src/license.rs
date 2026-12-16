@@ -1,3 +1,4 @@
+mod online;
 use crate::store::{device, now, wg_client};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -35,6 +36,8 @@ struct Document {
 #[derive(Clone, Serialize, Debug)]
 pub struct Plan {
     pub tier: u8,
+    #[serde(skip)]
+    lease_until: Option<u64>,
     pub limit: Option<usize>,
     expires_at: Option<u64>,
     inactive: bool,
@@ -43,7 +46,9 @@ pub struct Plan {
 
 impl Plan {
     pub fn active_tier(&self) -> u8 {
-        if self.expires_at.is_some_and(|expiry| expiry <= now() as u64) {
+        if self.lease_until.is_some_and(|end| end <= now() as u64)
+            || self.expires_at.is_some_and(|expiry| expiry <= now() as u64)
+        {
             1
         } else {
             self.tier
@@ -58,6 +63,7 @@ impl Plan {
         };
         Ok(Self {
             tier,
+            lease_until: None,
             limit,
             expires_at,
             inactive: false,
@@ -66,7 +72,61 @@ impl Plan {
     }
 }
 
+fn device_key() -> std::path::PathBuf {
+    std::env::var_os("MINGHUB_DEVICE_KEY")
+        .map(Into::into)
+        .unwrap_or_else(|| "minghub-device.key".into())
+}
+fn check_host(domain: &str, host: Option<&str>) -> Result<()> {
+    ensure!(
+        domain == "*" || host.is_some_and(|h| h.trim_end_matches('.').eq_ignore_ascii_case(domain)),
+        "host mismatch"
+    );
+    Ok(())
+}
+pub async fn activate(document: &mut String, host: Option<&str>) -> Result<()> {
+    if let Some(mut p) = online::Purchase::parse(document.as_bytes()) {
+        check_host(&p.domain, host)?;
+        ensure!(p.update(&device_key(), now() as u64).await?, "revoked");
+        *document = serde_json::to_string(&p)?;
+    }
+    Ok(())
+}
+async fn renew(db: &DatabaseConnection, host: Option<&str>) -> Result<bool> {
+    let Some(row) = record::Entity::find_by_id(1).one(db).await? else {
+        return Ok(false);
+    };
+    let Some(mut p) = online::Purchase::parse(row.document.as_bytes()) else {
+        return Ok(false);
+    };
+    check_host(&p.domain, host)?;
+    if !p
+        .watch(&device_key(), now().max(row.watermark).try_into()?)
+        .await?
+    {
+        return Ok(false);
+    }
+    let changed = record::Entity::update_many()
+        .col_expr(
+            record::Column::Document,
+            sea_orm::sea_query::Expr::value(serde_json::to_string(&p)?),
+        )
+        .filter(record::Column::Id.eq(1))
+        .filter(record::Column::Document.eq(row.document))
+        .exec(db)
+        .await?;
+    Ok(changed.rows_affected > 0)
+}
+
 fn verify(document: &str, host: Option<&str>, time: i64) -> Result<Plan> {
+    if let Some(p) = online::Purchase::parse(document.as_bytes()) {
+        check_host(&p.domain, host)?;
+        let g = p.verify(&device_key(), time.try_into()?)?;
+        let mut plan = Plan::new(g.tier, Some(g.paid_until))?;
+        plan.lease_until = Some(g.until);
+        plan.subject = Some(g.subject);
+        return Ok(plan);
+    }
     let file: Document = serde_json::from_str(document)?;
     ensure!(file.format == 1, "unsupported license format");
     let domain = file.domain.as_deref();
@@ -208,18 +268,38 @@ pub async fn reconcile(db: &DatabaseConnection, host: Option<&str>) -> Result<()
 }
 
 pub async fn monitor(hub: &crate::api::Hub) {
-    loop {
-        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-        if let Err(error) = reconcile(&hub.db, hub.host.as_deref()).await {
-            eprintln!("license reconciliation failed: {error}");
+    let changed = tokio::sync::Notify::new();
+    let watch = async {
+        loop {
+            let delay = match renew(&hub.db, hub.host.as_deref()).await {
+                Ok(true) => {
+                    changed.notify_one();
+                    1
+                }
+                Ok(false) => 3,
+                Err(_) => 60,
+            };
+            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
         }
-        if let Err(error) = hub.sync_gateways().await {
-            eprintln!("WireGuard reconciliation failed: {error}");
+    };
+    let enforce = async {
+        loop {
+            if let Err(error) = reconcile(&hub.db, hub.host.as_deref()).await {
+                eprintln!("license reconciliation failed: {error}");
+            }
+            if let Err(error) = hub.sync_gateways().await {
+                eprintln!("WireGuard reconciliation failed: {error}");
+            }
+            hub.clients
+                .set_plan(plan(&hub.db, hub.host.as_deref()).await.ok())
+                .await;
+            tokio::select! {
+                _ = changed.notified() => (),
+                _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => (),
+            }
         }
-        hub.clients
-            .set_plan(plan(&hub.db, hub.host.as_deref()).await.ok())
-            .await;
-    }
+    };
+    tokio::join!(watch, enforce);
 }
 
 pub async fn available(

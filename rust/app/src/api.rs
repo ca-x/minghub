@@ -428,7 +428,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
             crate::policy::visible_policy(&entry.body, plan.active_tier()).map_err(internal)?;
     }
     let subscription = if user.role == "admin" {
-        json!({"plan":plan,"used":license::seats(&hub.db).await.map_err(internal)?.len()})
+        json!({"host":hub.host,"plan":plan,"used":license::seats(&hub.db).await.map_err(internal)?.len()})
     } else {
         Value::Null
     };
@@ -844,7 +844,7 @@ fn apply(
 async fn apply_change(
     hub: Shared,
     headers: HeaderMap,
-    change: Change,
+    mut change: Change,
     identity: Option<pro::sharing::Identity>,
 ) -> Reply {
     let actor = hub.user(&headers).await?;
@@ -852,6 +852,14 @@ async fn apply_change(
         return Err(StatusCode::FORBIDDEN);
     }
     let workspace = &actor.workspace;
+    if let Change::License { document } = &mut change {
+        if actor.role != "admin" {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        license::activate(document, hub.host.as_deref())
+            .await
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    }
     let mut ingress = match &change {
         Change::Create { .. } | Change::DeleteNetwork { .. } => Some(hub.ingress.lock().await),
         _ => None,

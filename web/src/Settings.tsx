@@ -1,3 +1,4 @@
+import { CherryPurchase } from "./CherryPurchase";
 import { useId, useRef, useState } from 'react'
 import { Button, Card, Switch } from 'animal-island-ui'
 import {
@@ -26,6 +27,7 @@ export function NetworkOption({ label, help, value, toggle }: {
 }
 
 export type License = {
+  host: string | null
   used: number
   plan: { tier: number; limit: number | null; expires_at: number | null; inactive: boolean; subject: string | null }
 }
@@ -69,6 +71,7 @@ export function About({ version, license, install }: {
           report('')
           if (picker.current) picker.current.value = ''
         }}>
+          <CherryPurchase host={license.host || location.hostname} install={async body => { await install(body); dialog.current?.close() }} />
           <form onSubmit={async event => {
             event.preventDefault()
             if (!file || busy) return
