@@ -1,5 +1,5 @@
-import { Button, Tag } from 'animal-island-ui'
-import { useState } from 'react'
+import { Button, Collapse, Tag } from 'animal-island-ui'
+import { useRef, useState } from 'react'
 import { Address } from './Address'
 import { AddressChecks, results } from './NetworkActions'
 import { t } from './locale'
@@ -23,6 +23,7 @@ type Result = {
   control?: boolean
   ip?: string
   error?: string
+  reveal?: number
   families?: Parameters<typeof AddressChecks>[0]['families']
 }
 
@@ -43,6 +44,8 @@ export function RelayEndpoints({
   control?: number
   idPrefix?: string
 }) {
+  const cards = useRef<HTMLDivElement>(null)
+  const checkSequence = useRef(0)
   const [reports, setReports] = useState<Reports>({})
   const [pending, setPending] = useState('')
   const [snapshot, setSnapshot] = useState<Snapshot>()
@@ -67,6 +70,10 @@ export function RelayEndpoints({
         const family = ep.listen.includes('://[') ? 'ipv6' : 'ipv4'
         const key = `${p}/${family}`
         setPending(key)
+        cards.current?.querySelector<HTMLButtonElement>(
+          `[data-endpoint="${key}"] .endpoint > button[aria-expanded="false"]`,
+        )?.click()
+        const reveal = ++checkSequence.current
         const start = performance.now()
         const result = await check(p, family).catch((cause) => ({
           error: cause.message,
@@ -75,14 +82,14 @@ export function RelayEndpoints({
         }))
         const checkedAt = 'checkedAt' in result && result.checkedAt ? result.checkedAt : Date.now() / 1000
         const elapsedMs = result.elapsedMs ?? Math.round(performance.now() - start)
-        setReports((old) => ({ ...old, [key]: { ...result, checkedAt, elapsedMs } }))
+        setReports((old) => ({ ...old, [key]: { ...result, checkedAt, elapsedMs, reveal } }))
       }
     } finally {
       setPending('')
     }
   }
   return (
-    <div className="stack relay-endpoints">
+    <div className="stack relay-endpoints" ref={cards}>
       <div className="row spread">
         <small>
           {t('监听状态与控制台自检独立。公网可达性需从外网验证。')}
@@ -109,51 +116,65 @@ export function RelayEndpoints({
               : 'failed'
         const live = (listeners ?? snapshot?.listeners)?.filter((l) => l.startsWith(p + '://'))
         const actual = <>{t('实际监听')} · {live?.length ? <Address>{live.join(' · ')}</Address> : t(live ? '未检测到监听' : '未知')}</>
+        const protocol = p === 'faketcp' ? 'FakeTCP' : p.toUpperCase()
+        const addressFamily = family === 'ipv4' ? 'IPv4' : 'IPv6'
+        const checking = pending === key
         return (
-          <details key={key} className="endpoint" id={idPrefix ? `${idPrefix}-${p}${family === 'ipv6' ? '-ipv6' : ''}` : undefined}>
-            <summary>
-              <Tag>{p === 'faketcp' ? 'FakeTCP' : p.toUpperCase()}</Tag> <Address>{ep.public}</Address>
-              <small aria-live="polite" data-result={outcome}>
-                {!ep.enabled
-                  ? t('已停用')
-                    : pending === key
-                    ? t('检测中')
-                    : r
-                      ? (r.families
-                          ? `IPv4 ${results[r.families.ipv4.status]} · IPv6 ${results[r.families.ipv6.status]}`
-                          : r.error || results[r.status] || t('未知')) + ' · ' + time
-                      : t('未知')}
-              </small>
-              {control !== undefined && ep.enabled && <small>{actual}</small>}
-            </summary>
-            <div className="stack">
-              <div>
-                {t('监听地址')} · <Address>{ep.listen}</Address>
-              </div>
-              {control === undefined && <div>{actual}{snapshot && ' · ' + new Date(snapshot.time * 1000).toLocaleString()}</div>}
-              <div>
-                {t('公网映射')} · <Address>{ep.public}</Address>
-              </div>
-              {r && (
-                <small>
-                  {t('控制台自检')} · {time} · {r.elapsedMs} ms · {r.error || results[r.status]}{' '}
-                  {r.ip && <Address>{r.ip}</Address>}
-                </small>
-              )}
-              {r?.families && <AddressChecks families={r.families} />}
-              {control && (
-                <small>
-                  {t('配置回连')} · TCP {control} ·{' '}
-                  {r?.control == null ? t('未知') : r.control ? t('通过') : t('未通过')}
-                </small>
-              )}
-              {check && ep.enabled && (
-                <Button disabled={!!pending} onClick={() => probe([ep])}>
-                  {t('重新检查')} · {p.toUpperCase()} · {family === 'ipv4' ? 'IPv4' : 'IPv6'}
-                </Button>
-              )}
-            </div>
-          </details>
+          <div key={key} data-endpoint={key} id={idPrefix ? `${idPrefix}-${p}${family === 'ipv6' ? '-ipv6' : ''}` : undefined}>
+            <Collapse
+              className="endpoint"
+              question={
+                <span className="endpoint-summary">
+                  <Tag>{protocol} · {addressFamily}</Tag>
+                  <small aria-live="polite" data-result={checking ? 'unknown' : outcome}>
+                    {!ep.enabled
+                      ? t('已停用')
+                      : checking
+                        ? t('检测中')
+                        : r?.error || (r ? results[r.status] : t('未知'))}
+                  </small>
+                </span>
+              }
+              answer={
+                <div className="stack endpoint-details" aria-busy={checking}>
+                  <div className="stack">
+                    <div>{t('监听地址')} · <Address>{ep.listen}</Address></div>
+                    {ep.enabled && <div>{actual}{snapshot && ' · ' + new Date(snapshot.time * 1000).toLocaleString()}</div>}
+                    <div>{t('公网映射')} · <Address>{ep.public}</Address></div>
+                  </div>
+                  {r && !checking && (
+                    <div className="stack endpoint-results" key={r.reveal ?? r.checkedAt}
+                      data-fresh={r.reveal != null || undefined}>
+                      <small className="endpoint-check-meta">
+                        {t('控制台自检')} · {time}{r.elapsedMs != null && ` · ${r.elapsedMs} ms`}
+                      </small>
+                      {r.bound != null && (
+                        <small className="endpoint-check-bound">{t('监听检查')} · {r.bound ? t('通过') : t('未检测到监听')}</small>
+                      )}
+                      {r.families && !r.error ? <AddressChecks families={r.families} /> : (
+                        <small className="endpoint-check-result">
+                          {r.error || results[r.status]}{r.ip && <> · <Address>{r.ip}</Address></>}
+                        </small>
+                      )}
+                      {control != null && (
+                        <small className="endpoint-check-control">
+                          {t('配置回连')} · TCP {control} ·{' '}
+                          {r.control == null ? t('未知') : r.control ? t('通过') : t('未通过')}
+                        </small>
+                      )}
+                    </div>
+                  )}
+                  {check && ep.enabled && (
+                    <div>
+                      <Button disabled={!!pending} onClick={() => probe([ep])}>
+                        {t('重新检查')} · {protocol} · {addressFamily}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              }
+            />
+          </div>
         )
       })}
       {inspect && (

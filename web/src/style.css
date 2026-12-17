@@ -1916,22 +1916,43 @@ main input[class]::placeholder { color: color-mix(in srgb, var(--animal-text-col
 .relay-fields fieldset { min-width: 0; }
 .relay-guide { margin: 0; padding-inline-start: 1.5em; line-height: 1.7; font-size: 0.9rem; }
 .relay-guide li + li { margin-top: 6px; }
-.relay-protocol, .relay-sites .endpoint { min-width: 0; padding: 10px 12px; border: 1px solid var(--animal-border-color-light); border-radius: 12px; }
-.relay-endpoints .endpoint > summary { cursor: pointer; line-height: 1.7; font-size: 0.92rem; }
-.relay-endpoints .endpoint > summary small { display: block; margin-inline-start: 1.3em; }
-.relay-endpoints .endpoint > .stack { margin-top: 10px; font-size: 0.9rem; align-items: start; }
+.relay-protocol { min-width: 0; padding: 10px 12px; border: 1px solid var(--animal-border-color-light); border-radius: 12px; }
+.relay-endpoints .endpoint { min-width: 0; margin: 0; }
+.relay-endpoints .endpoint > button { padding: 10px 12px; }
+.endpoint-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.endpoint-details { gap: 12px; align-items: start; font-size: .9rem; overflow-wrap: anywhere; }
+.endpoint-details .stack { gap: 6px; }
+.endpoint:has(> button[aria-expanded='false']) .endpoint-details { visibility: hidden; }
+
+.endpoint-check-meta { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: no-preference) {
+  .endpoint-results[data-fresh] > small:not(.endpoint-check-meta),
+  .endpoint-results[data-fresh] > .stack > small {
+    animation: endpoint-check-reveal 150ms cubic-bezier(.23, 1, .32, 1) both;
+  }
+  .endpoint-results[data-fresh] > .stack > small:first-child { animation-delay: 150ms; }
+  .endpoint-results[data-fresh] > .stack > small:nth-child(2) { animation-delay: 300ms; }
+  .endpoint-results[data-fresh] > .endpoint-check-bound + .endpoint-check-result,
+  .endpoint-results[data-fresh] > .endpoint-check-result + .endpoint-check-control { animation-delay: 150ms; }
+  .endpoint-results[data-fresh] > .endpoint-check-bound + .endpoint-check-result + .endpoint-check-control { animation-delay: 300ms; }
+  .endpoint-results[data-fresh] > .stack + .endpoint-check-control { animation-delay: 450ms; }
+  @keyframes endpoint-check-reveal {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: none; }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .relay-endpoints .endpoint > [role='region'],
+  .relay-endpoints .endpoint > [role='region'] > div { transition: none; }
+}
 .relay-sites code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .relay-endpoints, .relay-sites form, .relay-sites .relay-fields label { min-width: 0; }
 article[hidden] { display: none; }
 .relay-sites .relay-endpoints { gap: 8px; }
-.relay-sites .endpoint > .stack { gap: 8px; }
 .relay-endpoints [data-result='ok'] { color: color-mix(in srgb, var(--animal-success-color) 42%, var(--animal-text-color)); }
 .relay-endpoints [data-result='failed'] { color: var(--animal-error-color); }
 .relay-sites form { width: 100%; max-width: 820px; margin: 0; }
 .relay-sites .relay-protocol { gap: 10px; }
-@media (min-width: 920px) {
-  .relay-endpoints .endpoint > summary small[data-result] { float: right; }
-}
 
 .relay-traffic {
   --mh-traffic-rx: #308db9;

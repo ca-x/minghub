@@ -1736,7 +1736,11 @@ function App() {
               const entry = document.getElementById(`relay-entry-${target.network}-${target.node}-${target.protocol}${target.family === 'ipv6' ? '-ipv6' : ''}`)
                 ?? document.getElementById(`relay-entry-${target.network}-${target.node}`)
               if (entry instanceof HTMLDetailsElement) entry.open = true
-              entry?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+              entry?.querySelector<HTMLButtonElement>('.endpoint > button[aria-expanded="false"]')?.click()
+              entry?.scrollIntoView({
+                behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+                block: 'center',
+              })
             }))
           }} />
           <details open={!data.host}>

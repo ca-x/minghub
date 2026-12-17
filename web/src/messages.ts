@@ -194,6 +194,7 @@ export const messages = {
   '撤销中继': 'Revoke relay',
   '核对下发与实际路径': 'Check applied addresses and routes',
   '配置版本': 'Configuration version',
+  '监听检查': 'Listener check',
   '实际监听': 'Active listeners',
   '直连对端': 'Direct peers',
   '发送': 'Sent',
