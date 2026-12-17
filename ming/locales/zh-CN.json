@@ -202,6 +202,8 @@
   "kcpIn": "KCP 入站",
   "quicIn": "QUIC 入站",
   "magicDns": "Magic DNS",
+  "magicDnsAddress": "当前客户端 Magic DNS 地址",
+  "magicDnsWindowsServiceHint": "Windows 需要鸣台系统服务接管 DNS。安装并启动系统服务后，系统应用才能通过 Magic DNS 名称访问设备。",
   "userspace": "用户态协议栈",
   "quicProxy": "QUIC 代理",
   "kcpProxy": "KCP 代理",

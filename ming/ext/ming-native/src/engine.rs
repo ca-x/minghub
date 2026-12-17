@@ -476,9 +476,24 @@ impl State {
                     }
                 })
                 .collect();
+            let magic_dns_name = active.manager.config(id).and_then(|config| {
+                if !config.get_flags().accept_dns {
+                    return None;
+                }
+                let hostname = config.get_hostname();
+                if hostname.trim().is_empty() {
+                    return None;
+                }
+                let domain = config
+                    .get_dns()
+                    .and_then(|dns| dns.domain)
+                    .unwrap_or_else(|| easytier_core::config::toml::DEFAULT_ET_DNS_ZONE.to_owned());
+                Some(format!("{hostname}.{}", domain.trim_matches('.')))
+            });
             rows.push(Instance {
                 id: id.to_string(),
                 ip,
+                magic_dns_name,
                 running: info.running && info.error_msg.is_none(),
                 rx,
                 tx,

@@ -43,6 +43,7 @@ for (const runtime of ["foreground", "temporary", "systemService"]) {
       endpoint: "tcp://example.org:22020",
       rows: [{
         id: "studio", ip: "10.77.1.2/24",
+        magicDnsName: "Studio-local.et.net",
         rx: runtime === "foreground" ? 1023 : 1024 ** 3,
         tx: runtime === "foreground" ? 1024 : 1024 ** 4, latency: 2300,
         routes: [
@@ -52,7 +53,7 @@ for (const runtime of ["foreground", "temporary", "systemService"]) {
       }],
     };
     const app = await open("./App.tsx", {
-      width: 760, height: 1000, platform: "linux", locale: "en-US",
+      width: 760, height: 1000, platform: "windows", locale: "en-US",
       modules: {
         "ming-native": {
           "Ming.command": (action: string) => JSON.stringify(
@@ -65,6 +66,13 @@ for (const runtime of ["foreground", "temporary", "systemService"]) {
     await app.waitFor("text:10.77.1.2");
     expect(app.texts().some((text) => text.includes("10.77.1.2/24"))).toBe(false);
     expect(app.texts()).toContain("Studio-local");
+    expect(app.texts()).toContain("This device's Magic DNS address");
+    expect(app.texts()).toContain("Studio-local.et.net");
+    if (runtime === "systemService") {
+      expect(app.texts()).not.toContain("Windows DNS integration requires the Ming system service. Install and start it so Windows apps can use Magic DNS names.");
+    } else {
+      expect(app.texts()).toContain("Windows DNS integration requires the Ming system service. Install and start it so Windows apps can use Magic DNS names.");
+    }
     expect(app.texts()).toContain(runtime === "foreground" ? "1023 B" : "1.0 GiB");
     expect(app.texts()).toContain(runtime === "foreground" ? "1.0 KiB" : "1.0 TiB");
     expect(app.texts().some((text) => text.includes("Test-peer"))).toBe(true);

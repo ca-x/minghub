@@ -202,6 +202,8 @@
   "kcpIn": "KCP input",
   "quicIn": "QUIC input",
   "magicDns": "Magic DNS",
+  "magicDnsAddress": "This device's Magic DNS address",
+  "magicDnsWindowsServiceHint": "Windows DNS integration requires the Ming system service. Install and start it so Windows apps can use Magic DNS names.",
   "userspace": "Userspace stack",
   "quicProxy": "QUIC proxy",
   "kcpProxy": "KCP proxy",

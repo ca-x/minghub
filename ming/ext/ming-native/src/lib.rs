@@ -29,6 +29,7 @@ mod gui {
 
     #[native_module("ming-native")]
     fn native(registry: &mut Registry) {
+        super::update::install_transport();
         registry.module::<Ming>();
     }
 

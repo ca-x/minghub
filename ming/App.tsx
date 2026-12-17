@@ -60,6 +60,7 @@ type Route = {
 type Instance = {
   id: string;
   ip: string | null;
+  magicDnsName?: string;
   rx: number;
   tx: number;
   latency: number | null;
@@ -193,6 +194,18 @@ function LocalConnection(props: {
           <Button variant="outline" size="sm" onPress={() => props.copy(ipv4Address(row.ip!))}>{t("copyIp")}</Button>
         </View>
       ))}
+      {rows().filter((row) => row.magicDnsName).map((row) => (
+        <View class="gap-1">
+          <Text class="text-sm text-muted-foreground">{t("magicDnsAddress")}</Text>
+          <Button variant="outline" class="self-start" iconEnd="copy"
+            onPress={() => props.copy(row.magicDnsName!)}>{row.magicDnsName}</Button>
+          {row.ip && <Text class="text-sm text-muted-foreground">{t("ipv4")} · {ipv4Address(row.ip)}</Text>}
+        </View>
+      ))}
+      {platform.os === "windows" && props.snapshot.runtime !== "systemService" &&
+        rows().some((row) => row.magicDnsName) && (
+          <Notice message={t("magicDnsWindowsServiceHint")} />
+        )}
       {props.controls}
       {props.traffic}
       <Details columns={2}

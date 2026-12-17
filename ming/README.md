@@ -2,7 +2,7 @@
 
 鸣台是 MingHub 的图形客户端，使用 NSH、nsh-longbridge 和 EasyTier。终端客户端 `ming-cli` 与图形版共享 Rust 连接核心和中英文词典。
 
-[下载鸣台 0.1.12](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.12) · [平台验证范围](REVIEW.md)
+[下载鸣台 0.1.13](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.13) · [平台验证范围](REVIEW.md)
 
 推荐配合 MingHub 0.3.25 或更新版本使用。Android 包使用调试签名，iOS 包未签名，两者仅供测试。
 

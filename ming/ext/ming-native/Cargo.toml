@@ -1,6 +1,6 @@
 [package]
 name = "ming-native"
-version = "0.1.12"
+version = "0.1.13"
 edition = "2024"
 publish = false
 
@@ -17,7 +17,7 @@ dirs = "6"
 base64 = "0.22"
 sha2 = "0.10"
 tempfile = {version="3",optional=true}
-easytier = { path = "../../../.upstream/source/easytier", default-features = false, features = ["management","ring-crypto","zstd","smoltcp","extended-services","wireguard","tun","websocket","quic"] }
+easytier = { path = "../../../.upstream/source/easytier", default-features = true }
 easytier-core = { path = "../../../.upstream/source/easytier-core", default-features = false }
 tokio = { version="1",features=["full"] }
 uuid = { version="1",features=["v4"] }

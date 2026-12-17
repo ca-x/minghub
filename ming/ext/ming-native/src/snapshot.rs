@@ -30,6 +30,8 @@ pub struct Snapshot {
 pub struct Instance {
     pub id: String,
     pub ip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub magic_dns_name: Option<String>,
     pub running: bool,
     pub rx: u64,
     pub tx: u64,
