@@ -1077,10 +1077,13 @@ function App() {
       </section>}
       {page === pages[0] && (
         <section className="layout">
-          <aside className="stack">
+          <aside>
             <Card>
               <div className="stack">
-                <h2>{t('我的网络')}</h2>
+                <div className="client-guide-heading">
+                  <h2>{t('我的网络')}</h2>
+                  <ClientGuide />
+                </div>
                 {data.networks.map((item) => (
                   <Button
                     key={item.id}
@@ -1110,7 +1113,6 @@ function App() {
                 )}
               </div>
             </Card>
-            <ClientGuide />
           </aside>
           {!net || create ? (
             editable ? (
