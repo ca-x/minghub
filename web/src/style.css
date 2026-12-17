@@ -1414,6 +1414,19 @@ dialog {
 dialog::backdrop {
   background: rgb(26 39 34 / 55%);
 }
+.lazycat-license-layer:has(> dialog[open]) {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgb(26 39 34 / 55%);
+}
+.lazycat-license-layer > dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  max-height: 92dvh;
+  overscroll-behavior: contain;
+}
 .policy-entry {
   padding-top: 12px;
   border-top: 1px solid var(--animal-border-color);
