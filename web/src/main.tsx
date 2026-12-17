@@ -9,6 +9,7 @@ import { SubnetMigration } from './SubnetMigration'
 import { useLoginGuard } from './useLoginGuard'
 import { apiUrl, apiBase } from './endpoint'
 import { About, NetworkOption, type License } from './Settings'
+import { ClientGuide } from './ClientGuide'
 import {
   ActivityIcon, AuditIcon, CheckIcon, CopyIcon, EditIcon, FileClockIcon, InfoIcon, KeyIcon,
   LoginIcon, LogoutIcon, PlusIcon, RadioTowerIcon, RefreshIcon, RouterIcon, SaveIcon,
@@ -1076,7 +1077,7 @@ function App() {
       </section>}
       {page === pages[0] && (
         <section className="layout">
-          <aside>
+          <aside className="stack">
             <Card>
               <div className="stack">
                 <h2>{t('我的网络')}</h2>
@@ -1109,6 +1110,7 @@ function App() {
                 )}
               </div>
             </Card>
+            <ClientGuide />
           </aside>
           {!net || create ? (
             editable ? (
