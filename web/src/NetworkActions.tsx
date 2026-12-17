@@ -20,12 +20,12 @@ export const results = {
 type AddressCheck = { status: keyof typeof results; elapsedMs?: number; ip?: string }
 type Check = AddressCheck & { families?: { ipv4: AddressCheck; ipv6: AddressCheck } }
 
-export function AddressChecks({ families }: { families: NonNullable<Check['families']> }) {
+export function AddressChecks({ families, protocol }: { families: NonNullable<Check['families']>; protocol?: string }) {
   return <div className="stack">
     {(['ipv4', 'ipv6'] as const).map((family) => {
       const check = families[family]
       return <small key={family}>
-        {family === 'ipv4' ? 'IPv4' : 'IPv6'} · {results[check.status]}
+        {protocol && protocol + ' · '}{family === 'ipv4' ? 'IPv4' : 'IPv6'} · {results[check.status]}
         {check.ip && <> · <Address>{check.ip}</Address></>}
         {check.elapsedMs != null && ` · ${check.elapsedMs} ms`}
       </small>

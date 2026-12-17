@@ -1925,6 +1925,7 @@ main input[class]::placeholder { color: color-mix(in srgb, var(--animal-text-col
 .endpoint:has(> button[aria-expanded='false']) .endpoint-details { visibility: hidden; }
 
 .endpoint-check-meta { font-variant-numeric: tabular-nums; }
+.endpoint-check-control { border-top: 1px solid var(--animal-border-color-light); padding-top: 6px; }
 @media (prefers-reduced-motion: no-preference) {
   .endpoint-results[data-fresh] > small:not(.endpoint-check-meta),
   .endpoint-results[data-fresh] > .stack > small {

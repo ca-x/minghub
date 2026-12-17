@@ -398,7 +398,7 @@ export const messages = {
   '域名未解析到 IPv4，请检查 A 记录和服务器 DNS。': 'No IPv4 address found. Check the A record and server DNS.',
   '中继地址与当前主机不一致，请核对网络配置。': 'The relay address differs from the current host. Check network settings.',
   本机监听: 'Local listener',
-  配置回连: 'Config connection',
+  '配置服务端口检查': 'Configuration service port check',
   中继回连: 'Relay connection',
   中继握手: 'Relay handshake',
   通过: 'Passed',

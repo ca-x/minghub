@@ -146,20 +146,19 @@ export function RelayEndpoints({
                     <div className="stack endpoint-results" key={r.reveal ?? r.checkedAt}
                       data-fresh={r.reveal != null || undefined}>
                       <small className="endpoint-check-meta">
-                        {t('控制台自检')} · {time}{r.elapsedMs != null && ` · ${r.elapsedMs} ms`}
+                        {protocol} · {t('控制台自检')} · {time}{r.elapsedMs != null && ` · ${r.elapsedMs} ms`}
                       </small>
                       {r.bound != null && (
                         <small className="endpoint-check-bound">{t('监听检查')} · {r.bound ? t('通过') : t('未检测到监听')}</small>
                       )}
-                      {r.families && !r.error ? <AddressChecks families={r.families} /> : (
+                      {r.families && !r.error ? <AddressChecks families={r.families} protocol={protocol} /> : (
                         <small className="endpoint-check-result">
                           {r.error || results[r.status]}{r.ip && <> · <Address>{r.ip}</Address></>}
                         </small>
                       )}
-                      {control != null && (
+                      {p === 'tcp' && control != null && r.control != null && (
                         <small className="endpoint-check-control">
-                          {t('配置回连')} · TCP {control} ·{' '}
-                          {r.control == null ? t('未知') : r.control ? t('通过') : t('未通过')}
+                          {t('配置服务端口检查')} · TCP {control} · {r.control ? t('通过') : t('未通过')}
                         </small>
                       )}
                     </div>
