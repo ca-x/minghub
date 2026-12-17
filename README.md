@@ -220,6 +220,10 @@ HTTP 和 HTTPS 的打开按钮指向来源设备的回环地址，RDP 下载 `.r
 |---|---|---|
 | ![](docs/screenshots/diagnostics.png) | ![](docs/screenshots/relay.png) | ![](docs/screenshots/english.png) |
 
+本地运行的宽屏控制台与中继状态总览
+
+![鸣枢 0.3.35 中继状态总览，展示 IPv4 与 IPv6 监听和一键自检](docs/screenshots/relay-overview-v0.3.35.png)
+
 「活动连接」按同一网络的虚拟 IP 匹配已批准设备，保留 Peer ID。每条连接分别显示协议、延迟和累计收发字节数。蓝色为接收，绿色为发送，条形长度按当前网络最大的单向数值缩放。内置中继可切换到「速率」，按相邻两次采样的字节差和时间差计算。刚建立连接、计数器重置或采样间隔过长时显示「—」。
 
 ![中继活动连接示例](docs/screenshots/relay-traffic.png)

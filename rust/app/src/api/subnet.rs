@@ -365,6 +365,7 @@ mod tests {
             subnet: Set("10.20.0".into()),
             peer: Set("tcp://127.0.0.1:11010".into()),
             embedded: Set(false),
+            ip_mode: Set("ipv4".into()),
             no_tun: Set(true),
             disable_p2p: Set(false),
             revision: Set(1),

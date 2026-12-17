@@ -29,6 +29,7 @@ async fn official_client_lifecycle() -> Result<()> {
         peer: Set(format!("tcp://127.0.0.1:{port}")),
         embedded: Set(true),
         shared: Set(Some(true)),
+        ip_mode: Set("ipv4".into()),
         no_tun: Set(true),
         disable_p2p: Set(true),
         revision: Set(1),

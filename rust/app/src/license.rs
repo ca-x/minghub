@@ -346,6 +346,8 @@ mod tests {
                 note: Set(None),
                 version: Set(String::new()),
                 os: Set(String::new()),
+                os_version: Set(String::new()),
+                os_distribution: Set(String::new()),
                 ip: Set(format!("10.77.1.{}", index + 2)),
                 status: Set("approved".into()),
                 deleted_revision: Set(None),

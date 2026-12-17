@@ -15,6 +15,7 @@ use futures_util::{StreamExt, stream};
 use prost::Message;
 use std::{
     collections::HashMap,
+    net::SocketAddr,
     sync::{Arc, Weak},
 };
 use subtle::ConstantTimeEq;
@@ -45,7 +46,16 @@ impl Ingress {
         self.sockets
             .iter()
             .filter(|(_, task)| !task.is_finished())
-            .filter_map(|(scheme, _)| format!("{scheme}://0.0.0.0:{port}").parse().ok())
+            .filter_map(|(listener, _)| {
+                let (scheme, address) = match *listener {
+                    "tcp4" => ("tcp", format!("0.0.0.0:{port}")),
+                    "udp4" => ("udp", format!("0.0.0.0:{port}")),
+                    "tcp6" => ("tcp", format!("[::]:{port}")),
+                    "udp6" => ("udp", format!("[::]:{port}")),
+                    _ => return None,
+                };
+                format!("{scheme}://{address}").parse().ok()
+            })
             .collect()
     }
 
@@ -57,22 +67,29 @@ impl Ingress {
     ) -> Result<()> {
         if let Some(bound) = self.port {
             ensure!(bound == port, "shared port mismatch");
-        } else {
-            let addr = ([0, 0, 0, 0], port).into();
-            let mut tcp = runtime_rpc_listener(addr);
-            let mut udp = runtime_udp_tunnel_listener(format!("udp://{addr}").parse()?, addr);
-            tcp.listen().await?;
-            udp.listen().await?;
-            self.sockets.insert(
-                "tcp",
-                self.listeners.spawn(accept(tcp, self.routes.clone())),
-            );
-            self.sockets.insert(
-                "udp",
-                self.listeners.spawn(accept(udp, self.routes.clone())),
-            );
-            self.port = Some(port);
         }
+        let added: Result<()> = async {
+            match net.ip_mode.as_str() {
+                "ipv4" => self.add_family(port, false).await?,
+                "ipv6" => self.add_family(port, true).await?,
+                "dual_stack" => {
+                    self.add_family(port, false).await?;
+                    self.add_family(port, true).await?;
+                }
+                _ => anyhow::bail!("invalid relay IP mode"),
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = added {
+            if self.routes.read().await.is_empty() {
+                self.listeners.shutdown().await;
+                self.sockets.clear();
+                self.port = None;
+            }
+            return Err(error);
+        }
+        self.port = Some(port);
         let digest =
             easytier_core::config::NetworkIdentity::new(net.mesh.clone(), net.secret.clone())
                 .secret_digest()
@@ -84,6 +101,43 @@ impl Ingress {
                 instance: Arc::downgrade(instance),
             },
         );
+        Ok(())
+    }
+
+    async fn add_family(&mut self, port: u16, ipv6: bool) -> Result<()> {
+        let (tcp_key, udp_key, addr): (&'static str, &'static str, SocketAddr) = if ipv6 {
+            ("tcp6", "udp6", ([0; 8], port).into())
+        } else {
+            ("tcp4", "udp4", ([0; 4], port).into())
+        };
+        let tcp_missing = !self.sockets.contains_key(tcp_key);
+        let udp_missing = !self.sockets.contains_key(udp_key);
+        let mut tcp = if tcp_missing {
+            let mut tcp = runtime_rpc_listener(addr);
+            tcp.listen().await?;
+            Some(tcp)
+        } else {
+            None
+        };
+        let mut udp = if udp_missing {
+            let mut udp = runtime_udp_tunnel_listener(format!("udp://{addr}").parse()?, addr);
+            udp.listen().await?;
+            Some(udp)
+        } else {
+            None
+        };
+        if let Some(tcp) = tcp.take() {
+            self.sockets.insert(
+                tcp_key,
+                self.listeners.spawn(accept(tcp, self.routes.clone())),
+            );
+        }
+        if let Some(udp) = udp.take() {
+            self.sockets.insert(
+                udp_key,
+                self.listeners.spawn(accept(udp, self.routes.clone())),
+            );
+        }
         Ok(())
     }
 
@@ -192,10 +246,20 @@ pub async fn start(network: &network::Model, port: u16) -> Result<Arc<NativeCore
     let mut requested = if network.shared == Some(true) {
         vec![]
     } else {
-        vec![
-            format!("tcp://0.0.0.0:{port}").parse()?,
-            format!("udp://0.0.0.0:{port}").parse()?,
-        ]
+        let mut defaults = Vec::new();
+        if matches!(network.ip_mode.as_str(), "ipv4" | "dual_stack") {
+            defaults.extend([
+                format!("tcp://0.0.0.0:{port}").parse()?,
+                format!("udp://0.0.0.0:{port}").parse()?,
+            ]);
+        }
+        if matches!(network.ip_mode.as_str(), "ipv6" | "dual_stack") {
+            defaults.extend([
+                format!("tcp://[::]:{port}").parse()?,
+                format!("udp://[::]:{port}").parse()?,
+            ]);
+        }
+        defaults
     };
     for ep in network.extra()?.into_iter().filter(|e| e.enabled) {
         ensure!(
@@ -211,7 +275,11 @@ pub async fn start(network: &network::Model, port: u16) -> Result<Arc<NativeCore
     flags.relay_network_whitelist.clear();
     flags.bind_device = false;
     // Bind only configured addresses. EasyTier's IPv6 flag also opens shadow listeners.
-    flags.enable_ipv6 = false;
+    flags.enable_ipv6 = requested.iter().any(|listener| {
+        listener
+            .host_str()
+            .is_some_and(|host| host.starts_with('['))
+    });
     config.set_flags(flags);
     let instance = create_native_instance(config)?;
     instance.start().await?;
@@ -335,10 +403,32 @@ fn relay_fixture() -> network::Model {
         embedded: false,
         transports: None,
         shared: None,
+        ip_mode: "ipv4".into(),
         no_tun: true,
         disable_p2p: true,
         revision: 1,
     }
+}
+
+#[test]
+fn relay_ip_modes_select_only_requested_default_families() {
+    let requested = |mode: &str| -> Vec<&str> {
+        let mut network = relay_fixture();
+        network.ip_mode = mode.into();
+        let mut requested = Vec::new();
+        if matches!(network.ip_mode.as_str(), "ipv4" | "dual_stack") {
+            requested.extend(["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]);
+        }
+        if matches!(network.ip_mode.as_str(), "ipv6" | "dual_stack") {
+            requested.extend(["tcp://[::]:11010", "udp://[::]:11010"]);
+        }
+        requested
+    };
+    assert_eq!(requested("ipv4").len(), 2);
+    assert!(requested("ipv4").iter().all(|url| !url.contains("[")));
+    assert_eq!(requested("ipv6").len(), 2);
+    assert!(requested("ipv6").iter().all(|url| url.contains("[::]")));
+    assert_eq!(requested("dual_stack").len(), 4);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

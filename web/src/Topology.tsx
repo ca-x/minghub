@@ -4,7 +4,7 @@ import { Button, Card, Select, Tag } from 'animal-island-ui'
 import { useEffect, useEffectEvent, useState } from 'react'
 import type { Snapshot } from './main'
 
-type Device = { id: string; hostname: string; ip: string }
+type Device = { id: string; hostname: string; displayName?: string; ip: string }
 type Link = Snapshot['links'][number]
 
 function speed(value: number | null) {
@@ -116,7 +116,7 @@ export function Topology({
                 }}
                 options={candidates.map((node) => ({
                   key: node.id,
-                  label: `${node.hostname} · ${node.ip}`,
+                  label: `${node.displayName || node.hostname} · ${node.ip}`,
                 }))}
               />
             </label>

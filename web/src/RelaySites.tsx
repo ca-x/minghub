@@ -65,6 +65,13 @@ ss -lntu
 `
 }
 const basic = ['tcp', 'udp'] as const
+type Family = 'ipv4' | 'ipv6'
+function endpointFamily(endpoint: Endpoint): Family {
+  return endpoint.listen.includes('://[') ? 'ipv6' : 'ipv4'
+}
+function endpointKey(endpoint: Endpoint) {
+  return endpoint.protocol + '/' + endpointFamily(endpoint)
+}
 function current(site: Site): Endpoint[] {
   return (
     site.endpoints ??
@@ -133,12 +140,13 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
   const liveListeners = data.peers[net.id]?.listeners
   const status = liveListeners == null ? 'unknown' : liveListeners.length ? 'listening' : 'unbound'
   const statusLabel = t(status === 'listening' ? '监听中' : status === 'unbound' ? '未检测到监听' : '运行状态未知')
+  const families: Family[] = net.ip_mode === 'ipv6' ? ['ipv6'] : net.ip_mode === 'dual_stack' ? ['ipv4', 'ipv6'] : ['ipv4']
   const builtin: Endpoint[] = net.embedded
-    ? basic.map((protocol) => ({
+    ? families.flatMap((family) => basic.map((protocol) => ({
         ...defaults(protocol),
-        listen: protocol + '://0.0.0.0:' + port,
+        listen: protocol + '://' + (family === 'ipv6' ? '[::]' : '0.0.0.0') + ':' + port,
         public: protocol + '://' + (host || new URL(net.peer).hostname) + ':' + port,
-      }))
+      })))
     : []
   builtin.push(...(net.transports ?? []))
   const target = isBuiltin ? '' : (edit?.node ?? node)
@@ -152,24 +160,19 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
     const saved = local ? (net.transports ?? []) : s ? current(s) : null
     setDraft(saved ? saved.map((original) => ({ ...original, original })) : basic.map(defaults))
   }
-  function patch(p: Protocol, fields: Partial<Endpoint>) {
-    setDraft((old) =>
-      old.some((e) => e.protocol === p)
-        ? old.map((e) => (e.protocol === p ? { ...e, ...fields } : e))
-        : [
-            ...old,
-            {
-              ...defaults(p),
-              ...(isBuiltin
-                ? {
-                    listen: p + '://0.0.0.0:' + (Number(port) + protocols.indexOf(p)),
-                    public: p + '://' + host + ':' + (Number(port) + protocols.indexOf(p)),
-                  }
-                : {}),
-              ...fields,
-            },
-          ],
-    )
+  function patch(p: Protocol, family: Family, fields: Partial<Endpoint>) {
+    setDraft((old) => {
+      const index = old.findIndex((endpoint) => endpoint.protocol === p && endpointFamily(endpoint) === family)
+      if (index >= 0) return old.map((endpoint, i) => i === index ? { ...endpoint, ...fields } : endpoint)
+      const address = family === 'ipv6' ? '[::]' : '0.0.0.0'
+      const endpoint = {
+        ...defaults(p),
+        listen: `${p}://${address}:${Number(port) + protocols.indexOf(p)}`,
+        public: isBuiltin ? `${p}://${host}:${Number(port) + protocols.indexOf(p)}` : '',
+        ...fields,
+      }
+      return [...old, endpoint]
+    })
   }
   const available = nodes.filter((d) => !sites.some((s) => s.node === d.id))
   async function act(op: string, id: string, fields: object = {}) {
@@ -218,13 +221,14 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
           </div>
           <RelayEndpoints
             key={net.revision + JSON.stringify(builtin)}
+            idPrefix={`relay-entry-${net.id}-builtin`}
             saved={data.checks?.[net.id]?.builtin}
             endpoints={builtin}
             listeners={liveListeners}
             control={data.port}
             check={
               host && data.user.role !== 'viewer'
-                ? (p) => request('check/' + net.id + '/' + p, {})
+                ? (p, family) => request(`check/${net.id}/${p}/${family}`, {})
                 : undefined
             }
           />
@@ -286,7 +290,8 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
               })
               return
             }
-            const name = nodes.find((device) => device.id === target)?.hostname ?? t('部署新中继 · Linux')
+            const targetDevice = nodes.find((device) => device.id === target)
+            const name = targetDevice?.displayName || targetDevice?.hostname || t('部署新中继 · Linux')
             if (!await ask(t('保存设置'), t('确认更新此节点的中继监听和公网映射。'), net.name + ' · ' + name, false)) return
             act(edit ? 'update' : 'add', edit?.node ?? (node === 'new' ? '' : node), {
               endpoints,
@@ -316,7 +321,7 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
               onChange={choose}
               options={[
                 ...(host ? [{ key: 'new', label: t('部署新中继 · Linux') }] : []),
-                ...available.map((d) => ({ key: d.id, label: d.hostname + ' · ' + d.ip })),
+                ...available.map((d) => ({ key: d.id, label: (d.displayName || d.hostname) + ' · ' + d.ip })),
               ]}
             />
           )}
@@ -343,97 +348,79 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
           {protocols
             .filter((p) => !isBuiltin || !(p === 'tcp' || p === 'udp'))
             .map((p) => {
-              const ep = draft.find((e) => e.protocol === p)
               const reported = nodes
                 .find((d) => d.id === target)
                 ?.version.split(' ming/')[1]
                 ?.split('+')[1]
                 ?.split(',')
               const unavailable = reported && p !== 'tcp' && p !== 'udp' && !reported.includes(p)
+              const configured = (['ipv4', 'ipv6'] as const).filter((family) =>
+                draft.some((endpoint) => endpoint.protocol === p && endpointFamily(endpoint) === family),
+              )
               return (
                 <div key={p} className="stack relay-protocol">
-                  <div className="row">
-                    <Switch
-                      disabled={
-                        !!(unavailable || (isBuiltin && p === 'faketcp' && !data.fakeTcp)) && !ep?.enabled
-                      }
-                      checked={!!ep?.enabled}
-                      aria-label={p.toUpperCase()}
-                      onChange={(enabled) => patch(p, { enabled })}
-                    />
+                  <div className="row spread">
                     <strong>{p === 'faketcp' ? 'FakeTCP' : p.toUpperCase()}</strong>
-                    {ep?.original && !ep.enabled && (
-                      <Button
-                        htmlType="button"
-                        onClick={() => setDraft((old) => old.filter((e) => e.protocol !== p))}
-                      >
-                        {t('移除配置')}
-                      </Button>
-                    )}
+                    <div className="row">
+                      {(['ipv4', 'ipv6'] as const).filter((family) => !configured.includes(family)).map((family) => (
+                        <Button key={family} htmlType="button" disabled={!!unavailable}
+                          onClick={() => patch(p, family, { enabled: true })}>
+                          {t('添加')} {family === 'ipv4' ? 'IPv4' : 'IPv6'}
+                        </Button>
+                      ))}
+                    </div>
                   </div>
                   {unavailable && <small>{t('中继已上报不支持该协议')}</small>}
-                  {ep?.enabled && (
-                    <>
-                      <div className="relay-fields">
-                        <label>
-                          {t('监听地址')} · {p.toUpperCase()}
-                          <Input
-                            name={p}
-                            required
-                            value={ep.listen}
-                            onChange={(e) => patch(p, { listen: e.target.value })}
-                          />
-                        </label>
-                        <label>
-                          {t('公网映射')} · {p.toUpperCase()}
-                          <Input
-                            name={'public_' + p}
-                            required
-                            value={ep.public}
-                            placeholder={p + '://relay.example.org:43111'}
-                            onChange={(e) => patch(p, { public: e.target.value })}
-                          />
-                        </label>
+                  {configured.map((family) => {
+                    const ep = draft.find((endpoint) => endpoint.protocol === p && endpointFamily(endpoint) === family)!
+                    return <div key={family} className="stack relay-protocol-family">
+                      <div className="row">
+                        <Switch
+                          disabled={!!(unavailable || (isBuiltin && p === 'faketcp' && !data.fakeTcp)) && !ep.enabled}
+                          checked={ep.enabled}
+                          aria-label={`${p.toUpperCase()} ${family}`}
+                          onChange={(enabled) => patch(p, family, { enabled })}
+                        />
+                        <strong>{family === 'ipv4' ? 'IPv4' : 'IPv6'}</strong>
+                        {ep.original && !ep.enabled && <Button htmlType="button" onClick={() =>
+                          setDraft((old) => old.filter((item) => endpointKey(item) !== endpointKey(ep)))
+                        }>{t('移除配置')}</Button>}
                       </div>
-                      {p !== 'tcp' && p !== 'udp' && (
-                        <details>
-                          <summary>
-                            {t('确认支持此协议的设备')} ·{' '}
-                            {
-                              nodes.filter(
-                                (d) =>
-                                  d.id !== target &&
-                                  (d.version.split(' ming/')[1]?.split('+')[1]?.split(',').includes(p) ??
-                                    ep.clients.includes(d.id)),
-                              ).length
-                            }
-                          </summary>
-                          {nodes
-                            .filter((d) => d.id !== target)
-                            .map((d) => {
-                              const reported = d.version.split(' ming/')[1]?.split('+')[1]?.split(',')
-                              return (
-                                <div className="row" key={d.id}>
-                                  <Switch
-                                    disabled={!!reported}
-                                    checked={reported ? reported.includes(p) : ep.clients.includes(d.id)}
-                                    aria-label={p + ' ' + d.hostname}
-                                    onChange={(enabled) =>
-                                      patch(p, {
-                                        clients: enabled
-                                          ? [...ep.clients, d.id]
-                                          : ep.clients.filter((id) => id !== d.id),
-                                      })
-                                    }
-                                  />
-                                  {d.hostname} · {d.os} · {d.version}
-                                </div>
-                              )
-                            })}
-                        </details>
-                      )}
-                    </>
-                  )}
+                      {ep.enabled && <>
+                        <div className="relay-fields">
+                          <label>
+                            {t('监听地址')} · {p.toUpperCase()} · {family === 'ipv4' ? 'IPv4' : 'IPv6'}
+                            <Input name={`${p}_${family}`} required value={ep.listen}
+                              onChange={(event) => patch(p, family, { listen: event.target.value })} />
+                          </label>
+                          <label>
+                            {t('公网映射')} · {p.toUpperCase()} · {family === 'ipv4' ? 'IPv4' : 'IPv6'}
+                            <Input name={`public_${p}_${family}`} required value={ep.public}
+                              placeholder={family === 'ipv6' ? `${p}://[2001:4860::1]:43111` : `${p}://relay.example.org:43111`}
+                              onChange={(event) => patch(p, family, { public: event.target.value })} />
+                          </label>
+                        </div>
+                        {p !== 'tcp' && p !== 'udp' && <details>
+                          <summary>{t('确认支持此协议的设备')} · {
+                            nodes.filter((device) => device.id !== target &&
+                              (device.version.split(' ming/')[1]?.split('+')[1]?.split(',').includes(p) ?? ep.clients.includes(device.id))).length
+                          }</summary>
+                          {nodes.filter((device) => device.id !== target).map((device) => {
+                            const clientProtocols = device.version.split(' ming/')[1]?.split('+')[1]?.split(',')
+                            return <div className="row" key={device.id}>
+                              <Switch disabled={!!clientProtocols}
+                                checked={clientProtocols ? clientProtocols.includes(p) : ep.clients.includes(device.id)}
+                                aria-label={`${p} ${device.displayName || device.hostname}`}
+                                onChange={(enabled) => patch(p, family, { clients: enabled
+                                  ? [...ep.clients, device.id]
+                                  : ep.clients.filter((id) => id !== device.id) })} />
+                              {device.displayName || device.hostname} · {device.os} · {device.version}
+                            </div>
+                          })}
+                        </details>}
+                      </>}
+                    </div>
+                  })}
                 </div>
               )
             })}
@@ -452,7 +439,7 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
           <div className="stack">
             <strong>{t('待放行或映射的端口')}</strong>
             {draft.filter((ep) => ep.enabled).map((ep) => (
-              <small key={ep.protocol}>
+              <small key={endpointKey(ep)}>
                 {ep.protocol.toUpperCase()}{['wg', 'quic'].includes(ep.protocol) ? ' (UDP)' : ['ws', 'wss'].includes(ep.protocol) ? ' (TCP)' : ''}
                 {' · '}<Address>{ep.listen}</Address>
                 {ep.public && <> · {t('公网映射')} <Address>{ep.public}</Address></>}
@@ -500,10 +487,10 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
       {sites.map((s) => {
         const device = nodes.find((n) => n.id === s.node)
         return (
-          <div key={s.node} className="stack relay-site">
+          <div key={s.node} className="stack relay-site" id={`relay-entry-${net.id}-${s.node}`}>
             <div className="row spread">
               <strong>
-                {device?.hostname || s.node.slice(0, 8)} · #{s.priority}
+                {device?.displayName || device?.hostname || s.node.slice(0, 8)} · #{s.priority}
               </strong>
               <Tag>
                 {!s.enabled
@@ -515,18 +502,13 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
             </div>
             <RelayEndpoints
               key={net.revision + JSON.stringify([current(s), s.enabled])}
+              idPrefix={`relay-entry-${net.id}-${s.node}`}
               saved={data.checks?.[net.id]?.[s.node]}
               endpoints={current(s)}
               inspect={data.user.role !== 'viewer' ? () => request('inspect/' + s.node, {}) : undefined}
               check={
                 admin && s.enabled
-                  ? (p) =>
-                      request('sites', {
-                        network: net.id,
-                        node: s.node,
-                        revision: net.revision,
-                        op: 'probe_' + p,
-                      })
+              ? (p, family) => request(`sites/check/${net.id}/${s.node}/${p}/${family}`, {})
                   : undefined
               }
             />
@@ -573,7 +555,7 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
               value={selected}
               placeholder={t('选择设备')}
               aria-label={t('选择设备')}
-              options={nodes.map((d) => ({ key: d.id, label: d.hostname + ' · ' + d.ip }))}
+              options={nodes.map((d) => ({ key: d.id, label: (d.displayName || d.hostname) + ' · ' + d.ip }))}
               onChange={(id) => {
                 select(id)
                 setSnapshot(undefined)

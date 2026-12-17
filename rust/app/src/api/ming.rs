@@ -189,6 +189,7 @@ async fn ming_single_use_and_revocation() -> Result<()> {
         peer: Set("tcp://localhost:11010".into()),
         embedded: Set(false),
         shared: Set(None),
+        ip_mode: Set("ipv4".into()),
         no_tun: Set(true),
         disable_p2p: Set(true),
         revision: Set(1),

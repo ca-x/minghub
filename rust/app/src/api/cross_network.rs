@@ -26,6 +26,14 @@ async fn preview_side(
         .map_err(internal)?
         .ok_or(StatusCode::NOT_FOUND)?;
     let members = cross_network::members(tx, side).await.map_err(internal)?;
+    let display_names: HashMap<_, _> = store::device_name::Entity::find()
+        .filter(store::device_name::Column::Node.is_in(members.iter().map(|node| &node.id)))
+        .all(tx)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .map(|row| (row.node, row.name))
+        .collect();
     if side
         .devices
         .as_ref()
@@ -34,7 +42,7 @@ async fn preview_side(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     Ok(json!({"network":net.id,"subnet":net.subnet,"name":net.name,
-        "devices":members.iter().map(|node| json!({"id":node.id,"hostname":node.hostname,"ip":node.ip})).collect::<Vec<_>>() }))
+        "devices":members.iter().map(|node| json!({"id":node.id,"hostname":node.hostname,"displayName":display_names.get(&node.id),"ip":node.ip})).collect::<Vec<_>>() }))
 }
 
 async fn preview_rule(

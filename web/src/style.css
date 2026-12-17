@@ -70,6 +70,34 @@ main {
   padding: 32px 0 70px;
   overflow-wrap: anywhere;
 }
+main.console-wide {
+  width: min(1680px, 96%);
+}
+.relay-overview-counts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(110px, 1fr));
+  gap: 8px;
+}
+.relay-overview-count {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--animal-border-color);
+  border-radius: 10px;
+  color: inherit;
+  background: var(--animal-bg-color-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.relay-overview-count strong { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.relay-overview-count[data-state='partial'], .relay-overview-count[data-state='offline'] { color: var(--animal-error-color); }
+.relay-overview-errors, .relay-overview-abnormal { display: grid; gap: 6px; padding-inline-start: 20px; }
+.relay-overview-errors button, .relay-overview-abnormal button { border: 0; background: none; color: var(--animal-primary-color); font: inherit; text-align: start; cursor: pointer; }
+@media (max-width: 600px) {
+  .relay-overview-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .login {
   min-height: 100dvh;
   display: grid;
@@ -186,7 +214,7 @@ html {
 }
 .stats {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 24px;
 }
@@ -1771,6 +1799,9 @@ header .row, nav button, dialog button {
 }
 .device-summary .device-actions button[aria-expanded='true']:enabled { background: var(--animal-primary-color); color: var(--mh-on-primary); }
 .device-panel { max-height: min(56dvh, 580px); overflow: auto; margin-bottom: 14px; font-size: 14px; }
+.device-system-info { display: grid; grid-template-columns: minmax(130px, auto) 1fr; gap: 4px 12px; margin: 0; }
+.device-system-info dt { color: var(--animal-text-color-secondary); }
+.device-system-info dd { margin: 0; }
 .device-panel [hidden] { display: none; }
 .device-panel form { width: 100%; }
 :is(.device-summary, .audit-log) :is(button, select):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

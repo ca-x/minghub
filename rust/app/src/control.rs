@@ -330,8 +330,15 @@ impl Remote {
                 if site.node != node.id
                     && let Some(source) = ready.iter().find(|d| d.id == site.node)
                 {
+                    let mut endpoints = site.endpoints()?;
+                    endpoints.sort_by_key(|endpoint| {
+                        url::Url::parse(&endpoint.listen)
+                            .ok()
+                            .and_then(|url| url.host_str().map(|host| host.starts_with('[')))
+                            .unwrap_or(false)
+                    });
                     addresses.extend(
-                        site.endpoints()?
+                        endpoints
                             .into_iter()
                             .filter(|ep| {
                                 ep.advertised_to(&node.id, &node.version)
@@ -350,8 +357,14 @@ impl Remote {
                 .get(&net.id)
                 .map(|r| r.running_listeners())
                 .unwrap_or_default();
-            for ep in net
-                .extra()?
+            let mut endpoints = net.extra()?;
+            endpoints.sort_by_key(|endpoint| {
+                url::Url::parse(&endpoint.listen)
+                    .ok()
+                    .and_then(|url| url.host_str().map(|host| host.starts_with('[')))
+                    .unwrap_or(false)
+            });
+            for ep in endpoints
                 .into_iter()
                 .filter(|ep| ep.advertised_to(&node.id, &node.version))
             {
@@ -359,6 +372,7 @@ impl Remote {
                 if live.iter().any(|u| {
                     u.scheme() == requested.scheme()
                         && u.port_or_known_default() == requested.port_or_known_default()
+                        && u.host_str() == requested.host_str()
                 }) {
                     addresses.push(ep.public);
                 }

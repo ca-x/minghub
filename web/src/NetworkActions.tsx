@@ -14,6 +14,7 @@ export const results = {
   timeout: t('节点连接超时'),
   handshake: t('EasyTier 握手失败，请核对节点和网络凭据'),
   unsupported: t('未知 · 控制台不支持此协议的握手'),
+  unconfigured: t('未配置'),
 }
 
 type AddressCheck = { status: keyof typeof results; elapsedMs?: number; ip?: string }

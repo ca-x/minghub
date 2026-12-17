@@ -1,4 +1,4 @@
-type Device = { network: number; status: string; hostname: string; ip: string }
+type Device = { network: number; status: string; hostname: string; displayName?: string; ip: string }
 type Route = { peer: number; ip?: string | null }
 
 export function peerNames(network: number, devices: Device[], routes: Route[]) {
@@ -6,7 +6,7 @@ export function peerNames(network: number, devices: Device[], routes: Route[]) {
   const names = new Map<string, string>()
   for (const d of devices) {
     if (d.network === network && d.status === 'approved' && d.ip)
-      names.set(d.ip, names.has(d.ip) ? '' : d.hostname.trim())
+      names.set(d.ip, names.has(d.ip) ? '' : (d.displayName || d.hostname).trim())
   }
   const addresses = new Map<number, string>()
   for (const { peer, ip } of routes) {

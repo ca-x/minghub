@@ -212,6 +212,10 @@ Choose an online device and select **View traffic**. Samples arrive every four s
 |---|---|---|
 | ![](docs/screenshots/diagnostics.png) | ![](docs/screenshots/relay.png) | ![](docs/screenshots/overview.png) |
 
+Locally running wide console and relay status overview
+
+![MingHub 0.3.35 relay status overview with IPv4 and IPv6 listeners and a one-click check](docs/screenshots/relay-overview-v0.3.35.png)
+
 Active connections match approved devices by virtual IP within the same network. Each connection retains its Peer ID, protocol and latency. Blue and green bars show cumulative bytes received and sent, scaled to the largest one-way total in the current network. Select **Rates** on a built-in relay to see bytes per second between samples. Missing samples, counter resets and long gaps show a dash.
 
 ![Sample relay traffic](docs/screenshots/relay-traffic-en.png)

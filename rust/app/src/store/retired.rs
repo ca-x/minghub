@@ -47,6 +47,8 @@ impl Model {
             note: None,
             version: String::new(),
             os: String::new(),
+            os_version: String::new(),
+            os_distribution: String::new(),
             ip: String::new(),
             created_at: None,
             source_ip: None,

@@ -31,6 +31,7 @@ import { QrCodeIcon } from 'naive-icons'
 import { AuditLog, WireGuard, PolicyDiff } from './NetworkTools'
 import { DeleteNetwork, DeviceAddress, PeerCheck } from './NetworkActions'
 import { Address, AddressEditor, AddressPreference, AddressPrivacy } from './Address'
+import { RelayOverview } from './RelayOverview'
 
 type Network = {
   mesh: string
@@ -41,17 +42,22 @@ type Network = {
   transports?: import('./RelayEndpoints').Endpoint[] | null
   embedded: boolean
   shared: boolean | null
+  ip_mode: 'ipv4' | 'ipv6' | 'dual_stack'
   no_tun: boolean
   disable_p2p: boolean
   revision: number
 }
 type DeviceView = 'info' | 'diagnostics' | 'policy'
+type DeviceSort = 'name-asc' | 'name-desc' | 'seen-asc' | 'seen-desc' | 'source-ip-asc' | 'source-ip-desc' | 'virtual-ip-asc' | 'virtual-ip-desc'
 type Device = {
   id: string
   network: number
   hostname: string
+  displayName?: string
   note: string | null
   os: string
+  os_version: string
+  os_distribution: string
   version: string
   machine: string
   ip: string
@@ -125,6 +131,39 @@ const relativeTime = (seconds: number, now: number) => {
 const pages = [t('网络与设备'), t('中继监控'), t('工作区成员'), t('审计日志'), t('关于'), t('个人设置'), t('服务穿透'), t('跨网互通')]
 const navigation = [[0, RouterIcon], [1, RadioTowerIcon], [7, RouterIcon], [6, TerminalIcon], [2, UsersIcon], [3, AuditIcon], [4, InfoIcon]] as const
 const online = (data: Overview, node: Device) => data.now - node.seen < 20
+
+function numericIp(value: string): bigint | undefined {
+  let address = value.split('%')[0]
+  if (!address.includes(':')) {
+    const parts = address.split('.')
+    if (parts.length !== 4 || parts.some(part => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return
+    return parts.reduce((result, part) => (result << 8n) | BigInt(Number(part)), 0n)
+  }
+  if (address.includes('.')) {
+    const split = address.lastIndexOf(':')
+    const ipv4 = numericIp(address.slice(split + 1))
+    if (ipv4 === undefined) return
+    address = `${address.slice(0, split)}:${(ipv4 >> 16n).toString(16)}:${(ipv4 & 0xffffn).toString(16)}`
+  }
+  const halves = address.split('::')
+  if (halves.length > 2) return
+  const left = halves[0] ? halves[0].split(':') : []
+  const right = halves[1] ? halves[1].split(':') : []
+  const missing = 8 - left.length - right.length
+  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return
+  const parts = [...left, ...Array(halves.length === 2 ? missing : 0).fill('0'), ...right]
+  if (parts.length !== 8 || parts.some(part => !/^[\da-f]{1,4}$/i.test(part))) return
+  return parts.reduce((result, part) => (result << 16n) | BigInt(parseInt(part, 16)), 0n)
+}
+
+function compareIp(left: string, right: string): number {
+  const a = numericIp(left)
+  const b = numericIp(right)
+  if (a !== undefined && b !== undefined) return a < b ? -1 : a > b ? 1 : 0
+  if (a !== undefined) return -1
+  if (b !== undefined) return 1
+  return left.localeCompare(right, undefined, { numeric: true })
+}
 
 function dnsName(data: Overview, net: Network, node: Device) {
   if (data.tier < 2 || node.status !== 'approved') return ''
@@ -471,7 +510,7 @@ function Policy({
               { key: 'none', label: t('不使用出口') },
               ...gateways.map((candidate) => ({
                 key: candidate.ip,
-                label: `${candidate.hostname} · ${candidate.ip}${online(data, candidate) ? '' : ' ' + t('· 离线')}`,
+                label: `${candidate.displayName || candidate.hostname} · ${candidate.ip}${online(data, candidate) ? '' : ' ' + t('· 离线')}`,
               })),
               ...(exits.length && !gateways.some((candidate) => candidate.ip === exits[0])
                 ? [{ key: String(exits[0]), label: `${t('不可用 ·')} ${exits[0]}` }]
@@ -647,11 +686,13 @@ function App() {
   const [restoring, restore] = useState(true)
   const guard = useLoginGuard()
   const [view] = useState(() => history.state?.consoleView)
+  const [wideLayout, setWideLayout] = useState(() => localStorage.getItem('minghub-console-width') === 'wide')
   const [data, setData] = useState<Overview>()
   const [page, setPage] = useState<string>(pages[view?.page] ?? pages[0])
   const [relayQuery,filterRelays]=useState('')
   const [selected, select] = useState<number>(view?.network ?? 0)
   const [query, search] = useState('')
+  const [deviceSort, setDeviceSort] = useState<DeviceSort>('seen-desc')
   const [filter, setFilter] = useState('all')
   const [access, setAccess] = useState<{ network: number; key: string }>()
   const accessGeneration = useRef(0)
@@ -674,6 +715,7 @@ function App() {
   const [relayOnly, setRelayOnly] = useState(false)
   const [client, setClient] = useState('ming')
   const [mode, setMode] = useState('shared')
+  const [relayIpMode, setRelayIpMode] = useState<'ipv4' | 'ipv6' | 'dual_stack'>('ipv4')
   const [configureSite, setConfigureSite] = useState(false)
   const [pendingSelection, setPendingSelection] = useState<string[]>([])
   const [section, setSection] = useState<string>(view?.section ?? 'devices')
@@ -681,6 +723,11 @@ function App() {
     history.replaceState({ ...history.state, consoleView: { page: pages.indexOf(page), network: selected, section } }, '')
   }, [page, selected, section])
   useEffect(() => setPendingSelection([]), [selected])
+  useEffect(() => {
+    const key = `minghub-device-sort:${data?.user.name ?? ''}`
+    const saved = localStorage.getItem(key) as DeviceSort | null
+    if (saved && ['name-asc','name-desc','seen-asc','seen-desc','source-ip-asc','source-ip-desc','virtual-ip-asc','virtual-ip-desc'].includes(saved)) setDeviceSort(saved)
+  }, [data?.user.name])
   const [panel, setPanel] = useState<{ id: string; view: DeviceView }>()
   const [visitedDevices, visit] = useState<Set<string>>(new Set())
   function showDevices() {
@@ -777,7 +824,7 @@ function App() {
     if (response.status===422 && path==='change' && body && 'action' in body && body.action==='delete_device') throw Error(t('请先移除关联的服务穿透或出口节点引用。'))
     if (response.status===400 && (path==='sites'||path==='embedded')) throw Error(t('请检查协议、地址、端口冲突和设备能力。'))
     if (response.status === 400 && body && 'action' in body && body.action === 'relay_host')
-      throw Error(t('请输入有效的域名或 IPv4 地址，不含协议、端口或路径。'))
+      throw Error(t('请输入有效的域名或 IP 地址，不含协议、端口或路径。'))
     if (response.status === 409 && body && 'action' in body && body.action === 'delete_network')
       throw Error(t('请先撤销已批准的设备和 WireGuard 客户端，等待在线实例停止。'))
     if (response.status === 409 && body && 'action' in body && body.action === 'create')
@@ -938,10 +985,20 @@ function App() {
       (filter === 'failed' && node.failed)
     return (
       matches &&
-      [node.note ?? '', node.hostname, node.os, node.ip, node.machine, node.version].some((value) =>
+      [node.note ?? '', node.displayName ?? '', node.hostname, node.os, node.ip, node.machine, node.version].some((value) =>
         value.toLowerCase().includes(query.trim().toLowerCase()),
       )
     )
+  })
+  const sortDirection = deviceSort.endsWith('-desc') ? -1 : 1
+  const sortField = deviceSort.replace(/-(asc|desc)$/, '')
+  visible.sort((left, right) => {
+    let order = 0
+    if (sortField === 'name') order = left.hostname.localeCompare(right.hostname, undefined, { numeric: true, sensitivity: 'base' })
+    if (sortField === 'seen') order = left.seen - right.seen
+    if (sortField === 'source-ip') order = compareIp(left.source_ip ?? '', right.source_ip ?? '')
+    if (sortField === 'virtual-ip') order = compareIp(left.ip, right.ip)
+    return order * sortDirection || left.id.localeCompare(right.id)
   })
   const editable = data.user.role !== 'viewer'
   const canManageCrossNetworks = data.user.role === 'admin' || data.user.role === 'owner'
@@ -982,9 +1039,16 @@ function App() {
     hideAccess()
     notify('')
   }
+  function toggleWideLayout() {
+    setWideLayout(current => {
+      const next = !current
+      localStorage.setItem('minghub-console-width', next ? 'wide' : 'standard')
+      return next
+    })
+  }
   return (
     <AddressPrivacy.Provider value={data.maskAddresses ?? false}>
-    <main>
+    <main className={wideLayout ? 'console-wide' : undefined}>
       <header>
         <div className="brand">
           <img width="58" height="58" src={logo} alt="" />
@@ -994,6 +1058,9 @@ function App() {
           </div>
         </div>
         <div className="row">
+          <Button type="text" aria-pressed={wideLayout} onClick={toggleWideLayout}>
+            {wideLayout ? t('标准宽度') : t('宽版布局')}
+          </Button>
           <Preferences />
           <Button icon={<UserCircleIcon />} title={t('个人设置')} aria-label={`${t('个人设置')} · ${data.user.name}`}
             type={page === pages[5] ? 'primary' : 'text'} onClick={() => navigate(pages[5])}>
@@ -1063,12 +1130,18 @@ function App() {
         </Card>
       )}
       {(page === pages[0] || page === pages[1]) && <section className="stats">
-        {[
-          [t('虚拟网络'), data.networks.length],
-          [t('在线设备'), data.devices.filter((node) => online(data, node)).length],
-          [t('待审批'), data.devices.filter((node) => node.status === 'pending').length],
-          [t('内置中继'), Object.keys(data.peers).length],
-        ].map(([name, count]) => (
+        {(() => {
+          const embeddedCount = data.networks.filter(item => item.embedded).length
+          const siteCount = new Set((data.sites ?? []).map(site => site.node)).size
+          return [
+            [t('虚拟网络'), data.networks.length],
+            [t('在线设备'), data.devices.filter((node) => online(data, node)).length],
+            [t('待审批'), data.devices.filter((node) => node.status === 'pending').length],
+            [t('内置中继'), embeddedCount],
+            [t('自建中继'), siteCount],
+            [t('中继合计'), embeddedCount + siteCount],
+          ]
+        })().map(([name, count]) => (
           <div key={name}>
             <strong>{count}</strong>
             {name}
@@ -1104,6 +1177,7 @@ function App() {
                     onClick={() => {
                       setCreate(true)
                       setMode('shared')
+                      setRelayIpMode('ipv4')
                       setConfigureSite(false)
                       hideAccess()
                     }}
@@ -1121,7 +1195,7 @@ function App() {
                   onSubmit={(event) => {
                     const values = form(event)
                     change(
-                      { action: 'create', peer: '', ...values, shared: !!data.host && mode === 'shared', no_tun: noTun, disable_p2p: relayOnly },
+                      { action: 'create', peer: '', ...values, shared: !!data.host && mode === 'shared', ip_mode: mode === 'external' ? 'ipv4' : relayIpMode, no_tun: noTun, disable_p2p: relayOnly },
                       (created) => {
                         setCreate(false)
                         if (created && configureSite) {
@@ -1144,6 +1218,9 @@ function App() {
                       <Select aria-label={t('中继模式')} value={mode} onChange={setMode} options={[
                         { key: 'shared', label: t('共享中继') }, { key: 'dedicated', label: t('独立中继') }, { key: 'external', label: t('外部中继') },
                       ]} />
+                      {mode !== 'external' && <label>{t('内置中继 IP 监听')}<Select aria-label={t('内置中继 IP 监听')} value={relayIpMode} onChange={value => setRelayIpMode(value as typeof relayIpMode)} options={[
+                        {key:'ipv4',label:'IPv4'}, {key:'ipv6',label:'IPv6'}, {key:'dual_stack',label:t('双栈')},
+                      ]} /></label>}
                       {data.user.role === 'admin' && (
                         <Checkbox value={configureSite ? ['site'] : []}
                           options={[{ value: 'site', label: t('创建后配置自建中继') }]}
@@ -1375,6 +1452,16 @@ function App() {
                     value={query}
                     onChange={(event) => search(event.target.value)}
                   />
+                  <Select aria-label={t('设备排序')} value={deviceSort} onChange={(value) => {
+                    const sort = value as DeviceSort
+                    setDeviceSort(sort)
+                    localStorage.setItem(`minghub-device-sort:${data.user.name}`, sort)
+                  }} options={[
+                    {key:'name-asc',label:t('设备名称升序')}, {key:'name-desc',label:t('设备名称降序')},
+                    {key:'seen-desc',label:t('最近心跳优先')}, {key:'seen-asc',label:t('最早心跳优先')},
+                    {key:'source-ip-asc',label:t('心跳来源 IP 升序')}, {key:'source-ip-desc',label:t('心跳来源 IP 降序')},
+                    {key:'virtual-ip-asc',label:t('分配 IP 升序')}, {key:'virtual-ip-desc',label:t('分配 IP 降序')},
+                  ]} />
                   {!devices.length && (
                     <p>
                       {t('尚未收到心跳。请检查配置地址和 TCP')} {data.port} {t('端口。')}
@@ -1431,7 +1518,7 @@ function App() {
                       <div className="device-summary">
                         <button className="device-name" aria-expanded={active === 'info'} aria-controls={target}
                           onClick={() => toggle('info')}>
-                          <strong>{node.hostname || t('未命名设备')}</strong>
+                          <strong>{node.displayName || node.hostname || t('未命名设备')}</strong>
                           {node.note && <span className="device-note">{node.note}</span>}
                           <small>{virtualIp || t('尚未分配')} · {node.os} {node.version}</small>
                         </button>
@@ -1461,13 +1548,31 @@ function App() {
                       {canInvite && node.status === 'pending' && <div className="row spread pending-device-meta">
                           <Checkbox size="small" disabled={busy}
                             value={pendingSelection.includes(node.id) ? [node.id] : []}
-                            options={[{ value: node.id, label: t('选择设备') + ' ' + (node.hostname || t('未命名设备')) }]}
+                            options={[{ value: node.id, label: t('选择设备') + ' ' + (node.displayName || node.hostname || t('未命名设备')) }]}
                             onChange={values => setPendingSelection(ids => values.length ? [...ids, node.id] : ids.filter(id => id !== node.id))} />
                           <small>{t('来源 IP')} · {node.source_ip ? <Address>{node.source_ip}</Address> : '—'}
                             {' · '}{t('首次出现')} · {node.created_at ? date(node.created_at) : '—'}</small>
                         </div>}
                       <div id={target} className="device-panel snapshot" hidden={!active || (active === 'diagnostics' && !diagnose)}>
                       <div className="stack" hidden={active !== 'info'}>
+                      {editable && <details>
+                        <summary><EditIcon /> {t('重命名设备')}</summary>
+                        <form className="stack" key={`${node.id}:${node.displayName ?? node.hostname}`} onSubmit={event => {
+                          event.preventDefault()
+                          const form = event.currentTarget
+                          const name = String(new FormData(form).get('name')).trim()
+                          run(async () => {
+                            await request('change', { action: 'set_device_name', id: node.id, name })
+                            form.closest('details')?.removeAttribute('open')
+                            setData(await request('overview'))
+                            notify(t('设备名称已更新'))
+                          })
+                        }}>
+                          <label>{t('设备名称')}<Input name="name" maxLength={64} defaultValue={node.displayName ?? ''} autoComplete="off" /></label>
+                          <small>{t('此名称保存在 Hub，不会更改客户端上报的主机名。留空可恢复客户端名称。')}</small>
+                          <Button icon={<SaveIcon />} htmlType="submit" disabled={busy}>{t('保存名称')}</Button>
+                        </form>
+                      </details>}
                       {editable && <details>
                         <summary><EditIcon /> {t('更新设备备注')}</summary>
                         <form className="stack" key={node.note} onSubmit={event => {
@@ -1494,6 +1599,14 @@ function App() {
                         {t('机器 ID：')}
                         {node.machine}
                       </small>
+                      <dl className="device-system-info">
+                        <dt>{t('操作系统')}</dt><dd>{[node.os_distribution || node.os, node.os_version].filter(Boolean).join(' ') || t('未上报')}</dd>
+                        <dt>{t('设备本地 IP')}</dt><dd>{t('未上报')}</dd>
+                        <dt>{t('CPU 型号与核心数')}</dt><dd>{t('未上报')}</dd>
+                        <dt>{t('内存总容量')}</dt><dd>{t('未上报')}</dd>
+                        <dt>{t('硬盘总容量')}</dt><dd>{t('未上报')}</dd>
+                        {node.source_ip && <><dt>{t('心跳来源 IP')}</dt><dd><Address>{node.source_ip}</Address></dd></>}
+                      </dl>
                       <div className="row spread">
                         <span>
                           {node.status === 'paused' ? t('授权额度不足，已暂停') : node.status === 'pending'
@@ -1524,7 +1637,7 @@ function App() {
                             {node.status === 'revoked' && (
                               <Button icon={<TrashIcon />} danger disabled={busy}
                                 onClick={async () => {
-                                  if (await ask(t('移至已删除设备'), t('设备会移到「已删除设备」，虚拟地址会释放。设备重新连接后需要再次审批。'), node.hostname + ' · ' + node.ip))
+                                  if (await ask(t('移至已删除设备'), t('设备会移到「已删除设备」，虚拟地址会释放。设备重新连接后需要再次审批。'), (node.displayName || node.hostname) + ' · ' + node.ip))
                                     change({ action: 'delete_device', id: node.id, revision: net.revision })
                                 }}>{t('移除设备')}</Button>
                             )}
@@ -1535,7 +1648,7 @@ function App() {
                                 disabled={busy}
                                 onClick={async () =>
                                   await ask(t('撤销设备'),
-                                    t('撤销后将在下次有效心跳移除托管实例，离线设备不能立即回收。'), node.hostname + ' · ' + (virtualIp || t('尚未分配')),
+                                    t('撤销后将在下次有效心跳移除托管实例，离线设备不能立即回收。'), (node.displayName || node.hostname) + ' · ' + (virtualIp || t('尚未分配')),
                                   ) && change({ action: 'revoke', id: node.id })
                                 }
                               >
@@ -1612,15 +1725,24 @@ function App() {
           <p>
             {t('配置服务 TCP')} {data.port} {t('· 中继连接数不是转发流量。')}
           </p>
+          <RelayOverview data={data} request={request} locate={target => {
+            setPage(pages[1])
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              const entry = document.getElementById(`relay-entry-${target.network}-${target.node}-${target.protocol}${target.family === 'ipv6' ? '-ipv6' : ''}`)
+                ?? document.getElementById(`relay-entry-${target.network}-${target.node}`)
+              if (entry instanceof HTMLDetailsElement) entry.open = true
+              entry?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            }))
+          }} />
           <details open={!data.host}>
-            <summary>{t('中继域名或 IPv4 地址')}</summary>
+            <summary>{t('中继域名或 IP 地址')}</summary>
             {data.user.role === 'admin' ? (
               <AddressEditor key={data.host} host={data.host}>
                 <form
                   className="relay-address"
                   onSubmit={(event) => saveRelayHost(String(form(event).host).trim())}
                 >
-                  <label htmlFor="relay-host">{t('中继域名或 IPv4 地址')}</label>
+                  <label htmlFor="relay-host">{t('中继域名或 IP 地址')}</label>
                   <Input
                     id="relay-host"
                     name="host"
@@ -1634,7 +1756,7 @@ function App() {
                   />
                   <small id="relay-help">
                     {t(
-                      '只填域名或 IPv4，不含协议、端口或路径。所有工作区的内置中继和客户端配置地址共用此设置。',
+                      '只填域名或 IP，不含协议、端口或路径。IPv6 字面地址可用方括号包裹。所有工作区的内置中继和客户端配置地址共用此设置。',
                     )}
                   </small>
                   <div className="row">
@@ -1662,7 +1784,7 @@ function App() {
               </AddressEditor>
             ) : data.host ? (
               <p>
-                {t('中继域名或 IPv4 地址')} · <Address>{data.host}</Address>
+                {t('中继域名或 IP 地址')} · <Address>{data.host}</Address>
               </p>
             ) : (
               <p>{t('请让管理员设置中继地址。')}</p>
@@ -1685,7 +1807,7 @@ function App() {
             placeholder={t('筛选网络或中继设备')}
           />
           {data.networks.map((item) => (
-            <article
+            <article id={`relay-network-${item.id}`}
               key={item.id}
               hidden={
                 ![

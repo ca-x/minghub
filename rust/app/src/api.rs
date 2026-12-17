@@ -321,11 +321,28 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .all(&tx)
         .await
         .map_err(internal)?;
+    let names: HashMap<_, _> = store::device_name::Entity::find()
+        .all(&tx)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .map(|row| (row.node, row.name))
+        .collect();
     if !matches!(user.role.as_str(), "admin" | "owner") {
         for node in &mut devices {
             node.source_ip = None;
         }
     }
+    let device_views = devices
+        .iter()
+        .map(|node| {
+            let mut view = serde_json::to_value(node).map_err(internal)?;
+            if let Some(name) = names.get(&node.id) {
+                view["displayName"] = json!(name);
+            }
+            Ok(view)
+        })
+        .collect::<Result<Vec<_>, StatusCode>>()?;
     let pending_addresses = address_hold::Entity::find()
         .filter(address_hold::Column::Network.is_in(networks.iter().map(|net| net.id)))
         .select_only()
@@ -465,7 +482,7 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
         .filter(|_| user.role != "viewer")
         .and_then(|_| terminal::subject(&user));
     Ok(Json(
-        json!({"checks":checks,"fakeTcp":relay::fake_tcp_available(),"sites":sites,"files":{"mib":files.mib,"revision":files.revision,"usage":file_usage},"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":devices,"pendingAddresses":pending_addresses,"pendingLimit":crate::admission::LIMITS.pending_network,"deadlines":deadlines,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
+        json!({"checks":checks,"fakeTcp":relay::fake_tcp_available(),"sites":sites,"files":{"mib":files.mib,"revision":files.revision,"usage":file_usage},"lazycat":hub.lazycat,"maskAddresses":user.mask_addresses,"workspaceName":workspace_name,"version":env!("CARGO_PKG_VERSION"),"tier":plan.active_tier(),"license":subscription,"user":user,"networks":networks,"devices":device_views,"pendingAddresses":pending_addresses,"pendingLimit":crate::admission::LIMITS.pending_network,"deadlines":deadlines,"members":members,"audit":audit,"peers":peers,"policies":policies,"tunnels":tunnels,"sshCa":hub.ssh.is_some(),"sshSubject":ssh_subject,"terminal":terminal::summary(&hub,&user).await,"host":hub.relay_host(&hub.db).await?,"defaultHost":hub.host,"port":hub.config_port,"now":now()}),
     ))
 }
 
@@ -749,6 +766,10 @@ enum Change {
         id: String,
         note: String,
     },
+    SetDeviceName {
+        id: String,
+        name: String,
+    },
     ServiceTunnel(services::Input),
     DeleteTunnel {
         id: i32,
@@ -770,6 +791,8 @@ enum Change {
         peer: String,
         #[serde(default)]
         shared: bool,
+        #[serde(default = "default_ip_mode")]
+        ip_mode: String,
         no_tun: bool,
         disable_p2p: bool,
     },
@@ -816,6 +839,10 @@ enum Change {
     Remove {
         name: String,
     },
+}
+
+fn default_ip_mode() -> String {
+    "ipv4".to_owned()
 }
 
 async fn save_policy_history(
@@ -953,6 +980,7 @@ async fn apply_change(
             name,
             peer,
             shared,
+            ip_mode,
             no_tun,
             disable_p2p,
         } => {
@@ -1013,6 +1041,9 @@ async fn apply_change(
             if shared && !embedded {
                 return Err(StatusCode::BAD_REQUEST);
             }
+            if !matches!(ip_mode.as_str(), "ipv4" | "ipv6" | "dual_stack") {
+                return Err(StatusCode::BAD_REQUEST);
+            }
             let peer = if embedded {
                 let host = hub.relay_host(&tx).await?.ok_or(StatusCode::BAD_REQUEST)?;
                 let mut used = existing
@@ -1068,6 +1099,7 @@ async fn apply_change(
                 peer: Set(peer),
                 embedded: Set(embedded),
                 shared: Set(Some(shared)),
+                ip_mode: Set(ip_mode),
                 no_tun: Set(no_tun),
                 disable_p2p: Set(disable_p2p),
                 revision: Set(1),
@@ -1229,6 +1261,49 @@ async fn apply_change(
             row.note = Set((!note.is_empty()).then(|| note.to_owned()));
             let updated = row.update(&tx).await.map_err(internal)?;
             format!("更新设备备注：{} ({})", updated.hostname, updated.ip)
+        }
+        Change::SetDeviceName { id, name } => {
+            let name = name.trim();
+            if name.chars().count() > 64 || name.chars().any(char::is_control) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let node = device::Entity::find_by_id(&id)
+                .filter(device::Column::Status.ne("deleted"))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            network::Entity::find_by_id(node.network)
+                .filter(network::Column::Workspace.eq(workspace))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            if name.is_empty() {
+                store::device_name::Entity::delete_by_id(id)
+                    .exec(&tx)
+                    .await
+                    .map_err(internal)?;
+            } else {
+                if let Some(mut label) = store::device_name::Entity::find_by_id(&id)
+                    .one(&tx)
+                    .await
+                    .map_err(internal)?
+                    .map(sea_orm::IntoActiveModel::into_active_model)
+                {
+                    label.name = Set(name.to_owned());
+                    label.update(&tx).await.map_err(internal)?;
+                } else {
+                    store::device_name::ActiveModel {
+                        node: Set(id),
+                        name: Set(name.to_owned()),
+                    }
+                    .insert(&tx)
+                    .await
+                    .map_err(internal)?;
+                }
+            }
+            format!("更新设备名称：{} ({})", name, node.ip)
         }
         Change::Assign { id, ip, revision } => {
             let node = device::Entity::find_by_id(id.clone())
@@ -1874,6 +1949,14 @@ pub fn router(hub: Shared) -> Router {
         .route(
             "/api/sites",
             post(sites::manage).layer(axum::extract::DefaultBodyLimit::max(96 * 1024)),
+        )
+        .route(
+            "/api/sites/check/{network}/{node}/{protocol}/{family}",
+            post(sites::check_family),
+        )
+        .route(
+            "/api/check/{id}/{protocol}/{family}",
+            post(settings::check_family),
         )
         .route("/api/check/{id}/{protocol}", post(settings::check_protocol))
         .route("/api/check/{id}", post(settings::check))

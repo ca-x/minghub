@@ -247,6 +247,8 @@ pub mod network {
         pub embedded: bool,
         pub transports: Option<Json>,
         pub shared: Option<bool>,
+        #[sea_orm(default_value = "ipv4")]
+        pub ip_mode: String,
         pub no_tun: bool,
         pub disable_p2p: bool,
         pub revision: i32,
@@ -360,6 +362,10 @@ pub mod device {
         pub note: Option<String>,
         pub version: String,
         pub os: String,
+        #[sea_orm(default_value = "")]
+        pub os_version: String,
+        #[sea_orm(default_value = "")]
+        pub os_distribution: String,
         pub ip: String,
         pub status: String,
         #[serde(skip)]
@@ -369,6 +375,21 @@ pub mod device {
         pub source_ip: Option<String>,
         pub running: bool,
         pub failed: bool,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod device_name {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, DeriveEntityModel, Debug, PartialEq)]
+    #[sea_orm(table_name = "device_names")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub node: String,
+        pub name: String,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
@@ -412,6 +433,25 @@ pub mod policy {
         pub target: String,
         pub network: i32,
         pub body: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod ming_stun_policy {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, DeriveEntityModel, Debug, PartialEq)]
+    #[sea_orm(table_name = "ming_stun_policies")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        pub workspace: String,
+        // NULL is the workspace-wide policy. Network overrides use their id.
+        pub network: Option<i32>,
+        pub body: String,
+        pub revision: i32,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
@@ -550,10 +590,12 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         schema.create_table_from_entity(file_limit::Entity),
         schema.create_table_from_entity(account::Entity),
         schema.create_table_from_entity(device::Entity),
+        schema.create_table_from_entity(device_name::Entity),
         schema.create_table_from_entity(address_hold::Entity),
         schema.create_table_from_entity(retired::Entity),
         schema.create_table_from_entity(audit::Entity),
         schema.create_table_from_entity(policy::Entity),
+        schema.create_table_from_entity(ming_stun_policy::Entity),
         schema.create_table_from_entity(service_tunnel::Entity),
         schema.create_table_from_entity(history::Entity),
         schema.create_table_from_entity(crate::license::record::Entity),
@@ -570,6 +612,14 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
             "ALTER TABLE devices ADD COLUMN created_at INTEGER",
         ),
         ("source_ip", "ALTER TABLE devices ADD COLUMN source_ip TEXT"),
+        (
+            "os_version",
+            "ALTER TABLE devices ADD COLUMN os_version TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "os_distribution",
+            "ALTER TABLE devices ADD COLUMN os_distribution TEXT NOT NULL DEFAULT ''",
+        ),
     ] {
         if tx
             .query_one_raw(sea_orm::Statement::from_sql_and_values(
@@ -583,6 +633,27 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
             tx.execute_unprepared(ddl).await?;
         }
     }
+    if tx
+        .query_one_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            "SELECT name FROM pragma_table_info('networks') WHERE name='ip_mode'",
+        ))
+        .await?
+        .is_none()
+    {
+        tx.execute_unprepared(
+            "ALTER TABLE networks ADD COLUMN ip_mode TEXT NOT NULL DEFAULT 'ipv4'",
+        )
+        .await?;
+    }
+    tx.execute_unprepared(
+        "UPDATE networks SET ip_mode = 'ipv4' WHERE ip_mode IS NULL OR ip_mode = ''",
+    )
+    .await?;
+    tx.execute_unprepared("UPDATE devices SET os_version = '' WHERE os_version IS NULL")
+        .await?;
+    tx.execute_unprepared("UPDATE devices SET os_distribution = '' WHERE os_distribution IS NULL")
+        .await?;
     tx.execute_unprepared("CREATE INDEX IF NOT EXISTS devices_pending_scope ON devices(network, source_ip) WHERE status = 'pending'").await?;
     tx.execute_unprepared("CREATE INDEX IF NOT EXISTS devices_pending_age ON devices(created_at) WHERE status = 'pending'").await?;
     tx.execute_unprepared("CREATE INDEX IF NOT EXISTS pro_registration_age ON pro_devices(seen)")
@@ -1093,6 +1164,16 @@ async fn update_node(
         .as_ref()
         .map(|os| os.os_type.chars().take(64).collect())
         .unwrap_or_default());
+    row.os_version = Set(request
+        .device_os
+        .as_ref()
+        .map(|os| os.version.chars().take(64).collect())
+        .unwrap_or_default());
+    row.os_distribution = Set(request
+        .device_os
+        .as_ref()
+        .map(|os| os.distribution.chars().take(64).collect())
+        .unwrap_or_default());
     row.seen = Set(now());
     Ok(if is_new {
         row.insert(tx).await?
@@ -1116,6 +1197,7 @@ async fn pending_enrollment_does_not_reserve_an_address() -> Result<()> {
         no_tun: Set(true),
         disable_p2p: Set(true),
         revision: Set(1),
+        ip_mode: Set("ipv4".into()),
         ..Default::default()
     }
     .insert(&db)
@@ -1196,6 +1278,10 @@ async fn upgrades_existing_pending_address_without_changing_it() -> Result<()> {
     db.execute_unprepared("ALTER TABLE devices DROP COLUMN created_at")
         .await?;
     db.execute_unprepared("ALTER TABLE devices DROP COLUMN source_ip")
+        .await?;
+    db.execute_unprepared("ALTER TABLE devices DROP COLUMN os_version")
+        .await?;
+    db.execute_unprepared("ALTER TABLE devices DROP COLUMN os_distribution")
         .await?;
     db.execute_unprepared("INSERT INTO devices (id,network,machine,hostname,version,os,ip,status,seen,running,failed) VALUES ('old',1,'machine','legacy','','','10.77.8.2','pending',1,0,0)").await?;
     db.close().await?;

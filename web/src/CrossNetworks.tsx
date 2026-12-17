@@ -10,7 +10,7 @@ type Side = { network: number; devices: string[] | null }
 type Settings = { left: Side; right: Side; mode: Mode }
 type Draft = Settings & { relay: string; port: number; enabled: boolean }
 type Rule = { id: string; revision: number; settings: Settings; relay: string; port: number; enabled: boolean }
-type Device = { id: string; network: number; hostname: string; ip: string }
+type Device = { id: string; network: number; hostname: string; displayName?: string; ip: string }
 type PreviewSide = { name: string; subnet: string; devices: Device[] }
 type Preview = { left: PreviewSide; right: PreviewSide; relayAddress: string }
 type Data = {
@@ -42,7 +42,7 @@ function SidePicker({label, value, data, change}: {
   const [query, search] = useState('')
   const q = query.trim().toLowerCase()
   const nodes = data.devices.filter(node => node.network === value.network)
-  const filtered = nodes.filter(node => `${node.hostname} ${node.ip}`.toLowerCase().includes(q))
+  const filtered = nodes.filter(node => `${node.displayName || node.hostname} ${node.ip}`.toLowerCase().includes(q))
   const selected = value.devices ?? []
   return <fieldset className="stack">
     <legend>{label}</legend>
@@ -66,7 +66,7 @@ function SidePicker({label, value, data, change}: {
             aria-label={label + ' ' + t('按名称或虚拟 IP 搜索')} />
           {filtered.length > 0
             ? <Checkbox direction="vertical" options={filtered.map(node => ({
-                value: node.id, label: <>{node.hostname} · <Address>{node.ip}</Address></>,
+                value: node.id, label: <>{node.displayName || node.hostname} · <Address>{node.ip}</Address></>,
               }))} value={selected} onChange={values => {
                 const shown = new Set(filtered.map(node => node.id))
                 change({...value, devices: [...selected.filter(id => !shown.has(id)), ...values.map(String)]})
@@ -168,7 +168,7 @@ export function CrossNetworks({request}: {request: (path: string, body?: object)
           <strong>{t('生效预览')} · <Address>{preview.relayAddress}</Address></strong>
           {([preview.left, preview.right]).map(side => <div className="stack" key={side.subnet}>
             <strong>{side.name} · <Address>{side.subnet + '.0/24'}</Address> · {side.devices.length}</strong>
-            {side.devices.map(device => <small key={device.id}>{device.hostname} · <Address>{device.ip}</Address></small>)}
+            {side.devices.map(device => <small key={device.id}>{device.displayName || device.hostname} · <Address>{device.ip}</Address></small>)}
           </div>)}
         </section>}
         <div className="row">
@@ -210,7 +210,7 @@ export function CrossNetworks({request}: {request: (path: string, body?: object)
         <h3>{t('实际路径')} · {networkName(detail.settings.left.network)} ↔ {networkName(detail.settings.right.network)}</h3>
         <div className="row">
           <Select aria-label={t('选择设备')} value={node} onChange={(value) => {setNode(value);setStatus(undefined)}}
-            options={[{key:'',label:t('选择设备')}, ...choices.map(device => ({key: device.id, label: device.hostname}))]} />
+            options={[{key:'',label:t('选择设备')}, ...choices.map(device => ({key: device.id, label: device.displayName || device.hostname}))]} />
           <Button disabled={pending || !node} onClick={() => void run(async () => {
             setStatus(await request(`${path}/${detail.id}/devices/${node}`))
           })}>{t('连接诊断')}</Button>

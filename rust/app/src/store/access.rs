@@ -240,6 +240,7 @@ async fn independent_cutoffs_survive_reopen_and_reject_replay() -> Result<()> {
         no_tun: Set(true),
         disable_p2p: Set(true),
         revision: Set(1),
+        ip_mode: Set("ipv4".into()),
         ..Default::default()
     }
     .insert(&db)

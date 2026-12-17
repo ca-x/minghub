@@ -20,6 +20,9 @@ pub(super) fn valid_host(host: &str) -> bool {
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
         return !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast();
     }
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<Ipv6Addr>() {
+        return !ip.is_unspecified() && !ip.is_multicast() && !ip.is_unicast_link_local();
+    }
     host.len() <= 253
         && host
             .rsplit('.')
@@ -105,10 +108,14 @@ pub(super) async fn set_relay_host(
     input: String,
     default: Option<&str>,
 ) -> Result<String, StatusCode> {
-    let host = input.trim().to_ascii_lowercase();
-    if !valid_host(&host) {
+    let input = input.trim().to_ascii_lowercase();
+    if !valid_host(&input) {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let host = input
+        .trim_matches(['[', ']'])
+        .parse::<Ipv6Addr>()
+        .map_or(input.clone(), |ip| format!("[{ip}]"));
     relay_address::Entity::delete_by_id(1)
         .exec(tx)
         .await
@@ -265,6 +272,27 @@ fn public_v6(ip: Ipv6Addr) -> bool {
         && !(segments[0] == 0x2001 && (segments[1] < 0x200 || segments[1] == 0xdb8))
 }
 
+fn builtin_family_enabled(net: &network::Model, family: &str) -> bool {
+    match (net.ip_mode.as_str(), family) {
+        ("ipv4", "ipv4") | ("ipv6", "ipv6") | ("dual_stack", "ipv4" | "ipv6") => true,
+        _ => false,
+    }
+}
+
+fn protocol_family_enabled(net: &network::Model, protocol: &str, family: &str) -> Result<bool> {
+    if matches!(protocol, "tcp" | "udp") {
+        return Ok(builtin_family_enabled(net, family));
+    }
+    Ok(net.extra()?.iter().any(|endpoint| {
+        endpoint.enabled
+            && endpoint.protocol == protocol
+            && url::Url::parse(&endpoint.listen)
+                .ok()
+                .and_then(|url| url.host_str().map(|host| host.starts_with('[')))
+                .is_some_and(|ipv6| (family == "ipv6") == ipv6)
+    }))
+}
+
 #[derive(Clone, Copy)]
 enum ProbeScope {
     Public,
@@ -387,6 +415,21 @@ pub(super) async fn check_protocol(
     check_inner(hub, headers, id, Some(scheme)).await
 }
 
+pub(super) async fn check_family(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path((id, scheme, family)): Path<(i32, String, String)>,
+) -> Reply {
+    if !matches!(
+        scheme.as_str(),
+        "tcp" | "udp" | "wg" | "ws" | "wss" | "quic" | "faketcp"
+    ) || !matches!(family.as_str(), "ipv4" | "ipv6")
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    check_inner_family(hub, headers, id, Some(scheme), Some(family)).await
+}
+
 pub(super) async fn check(
     State(hub): State<Shared>,
     headers: HeaderMap,
@@ -396,6 +439,16 @@ pub(super) async fn check(
 }
 
 async fn check_inner(hub: Shared, headers: HeaderMap, id: i32, scheme: Option<String>) -> Reply {
+    check_inner_family(hub, headers, id, scheme, None).await
+}
+
+async fn check_inner_family(
+    hub: Shared,
+    headers: HeaderMap,
+    id: i32,
+    scheme: Option<String>,
+    family: Option<String>,
+) -> Reply {
     static SLOTS: Semaphore = Semaphore::const_new(2);
     let user = hub.user(&headers).await?;
     if user.role == "viewer" {
@@ -417,7 +470,8 @@ async fn check_inner(hub: Shared, headers: HeaderMap, id: i32, scheme: Option<St
         if !matches!(user.role.as_str(), "admin" | "owner") {
             return Err(StatusCode::FORBIDDEN);
         }
-        return external_check(&net).await;
+        let response = external_check(&net).await?;
+        return Ok(response);
     }
     let host = hub
         .relay_host(&hub.db)
@@ -426,11 +480,29 @@ async fn check_inner(hub: Shared, headers: HeaderMap, id: i32, scheme: Option<St
     let mut port = port(&net.peer).map_err(internal)?;
     let mut listen_port = port;
     if let Some(p) = scheme.as_deref().filter(|p| !matches!(*p, "tcp" | "udp")) {
-        let ep = net
+        let mut endpoints = net
             .extra()
             .map_err(internal)?
             .into_iter()
-            .find(|e| e.enabled && e.protocol == p)
+            .filter(|e| e.enabled && e.protocol == p)
+            .collect::<Vec<_>>();
+        endpoints.sort_by_key(|ep| {
+            url::Url::parse(&ep.listen)
+                .ok()
+                .and_then(|url| url.host_str().map(|host| host.starts_with('[')))
+                .unwrap_or(false)
+        });
+        let ep = endpoints
+            .into_iter()
+            .find(|ep| {
+                family.as_deref().is_none_or(|family| {
+                    let ipv6 = url::Url::parse(&ep.listen)
+                        .ok()
+                        .and_then(|url| url.host_str().map(|host| host.starts_with('[')))
+                        .unwrap_or(false);
+                    (family == "ipv6") == ipv6
+                })
+            })
             .ok_or(StatusCode::BAD_REQUEST)?;
         port = super::port(&ep.public).map_err(internal)?;
         listen_port = super::port(&ep.listen).map_err(internal)?;
@@ -446,27 +518,53 @@ async fn check_inner(hub: Shared, headers: HeaderMap, id: i32, scheme: Option<St
         listeners.extend(hub.ingress.lock().await.running_listeners());
     }
     let bound = |scheme: &str| {
-        listeners
-            .iter()
-            .any(|url| url.scheme() == scheme && url.port_or_known_default() == Some(listen_port))
+        listeners.iter().any(|url| {
+            url.scheme() == scheme
+                && url.port_or_known_default() == Some(listen_port)
+                && family.as_deref().is_none_or(|family| {
+                    let ipv6 = url.host_str().is_some_and(|host| host.starts_with('['));
+                    (family == "ipv6") == ipv6
+                })
+        })
     };
     if let Some(protocol) = scheme {
         let mut result = probe_endpoint(&net, &protocol, &host, port, ProbeScope::Builtin).await;
+        for family_name in ["ipv4", "ipv6"] {
+            if !protocol_family_enabled(&net, &protocol, family_name).map_err(internal)? {
+                result["families"][family_name] = json!({"status":"unconfigured"});
+            }
+        }
         result["bound"] = json!(bound(&protocol));
         result["tcpBound"] = json!(bound("tcp"));
         result["udpBound"] = json!(bound("udp"));
         result["port"] = json!(port);
+        if let Some(family) = family.as_deref() {
+            let ip_family = if family == "ipv6" { "ipv6" } else { "ipv4" };
+            let other_family = if family == "ipv6" { "ipv4" } else { "ipv6" };
+            if !protocol_family_enabled(&net, &protocol, family).map_err(internal)? {
+                result["families"][ip_family] = json!({"status":"unconfigured"});
+            }
+            let selected = result["families"][ip_family].clone();
+            result["families"][other_family] = json!({"status":"unconfigured"});
+            result["status"] = selected["status"].clone();
+            result["ip"] = selected["ip"].clone();
+            result["elapsedMs"] = selected["elapsedMs"].clone();
+            result["family"] = json!(family);
+        }
         if let Some(ip) = result["families"]["ipv4"]["ip"]
             .as_str()
             .and_then(|ip| ip.parse().ok())
         {
             result["control"] = json!(tcp(ip, hub.config_port).await);
         }
-        return Ok(hub
-            .checks
-            .lock()
-            .await
-            .record(&net, "builtin", &protocol, result));
+        return Ok(hub.checks.lock().await.record(
+            &net,
+            "builtin",
+            &family
+                .as_deref()
+                .map_or(protocol.clone(), |family| format!("{protocol}/{family}")),
+            result,
+        ));
     }
     let ip = timeout(DEADLINE, tokio::net::lookup_host((host.as_str(), port)))
         .await

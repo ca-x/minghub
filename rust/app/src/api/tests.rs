@@ -121,6 +121,7 @@ async fn shared_networks_and_wireguard() -> Result<()> {
                 network_secret: secret.into(),
                 name: name.into(),
                 shared: true,
+                ip_mode: "ipv4".into(),
                 peer: String::new(),
                 no_tun: false,
                 disable_p2p: false,
@@ -139,6 +140,7 @@ async fn shared_networks_and_wireguard() -> Result<()> {
                 network_secret: String::new(),
                 name: "duplicate mesh".into(),
                 shared: false,
+                ip_mode: "ipv4".into(),
                 peer: String::new(),
                 no_tun: false,
                 disable_p2p: false,
@@ -384,6 +386,17 @@ async fn relay_host_defaults_permissions_and_persistence() -> Result<()> {
     assert_eq!(
         restarted.relay_host(&db).await.unwrap().as_deref(),
         Some("new.example.org")
+    );
+    let _ = change(
+        State(hub.clone()),
+        headers.clone(),
+        update("2001:4860:4860::8888"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hub.relay_host(&db).await.unwrap().as_deref(),
+        Some("[2001:4860:4860::8888]")
     );
     let _ = change(State(hub), headers, update("relay.example.org"))
         .await
@@ -643,6 +656,7 @@ async fn authorization_rotation_and_workspace_isolation() -> Result<()> {
         network_name: "remote-mesh".into(),
         network_secret: "external-test-key".into(),
         shared: false,
+        ip_mode: "ipv4".into(),
         name: "test".into(),
         peer: "tcp://relay.example.org:11010".into(),
         no_tun: false,
@@ -1297,6 +1311,7 @@ async fn dedicated_relay_is_bound_and_rotatable() -> Result<()> {
                 network_secret: String::new(),
                 name: name.into(),
                 shared,
+                ip_mode: "ipv4".into(),
                 peer: String::new(),
                 no_tun: false,
                 disable_p2p: false,
@@ -1333,6 +1348,22 @@ async fn dedicated_relay_is_bound_and_rotatable() -> Result<()> {
     };
     let input = json!({"network":network,"revision":1,"op":"add","tcp":"tcp://0.0.0.0:11010","udp":"udp://0.0.0.0:11010","public_tcp":"tcp://a.example.org:1234","public_udp":"udp://a.example.org:1234"});
     let Json(site) = edit(input.clone()).await.unwrap();
+    let registered = device::Entity::find_by_id(site["node"].as_str().unwrap())
+        .one(&db)
+        .await?
+        .unwrap();
+    let mut registered = registered.into_active_model();
+    registered.os_version = Set(String::new());
+    registered.os_distribution = Set(String::new());
+    registered.update(&db).await?;
+    let relay_device = device::Entity::find_by_id(&site["node"].as_str().unwrap().to_owned())
+        .one(&db)
+        .await?
+        .unwrap();
+    let mut relay_device = relay_device.into_active_model();
+    relay_device.os_version = Set(String::new());
+    relay_device.os_distribution = Set(String::new());
+    relay_device.update(&db).await?;
     assert_eq!(edit(input).await.unwrap_err(), StatusCode::CONFLICT);
     let mut heartbeat = crate::wire::HeartbeatRequest {
         machine_id: Some(Uuid::new_v4().into()),
@@ -1619,6 +1650,7 @@ async fn approved_device_address_changes_reserve_the_old_ip_until_confirmation()
         peer: Set("tcp://127.0.0.1:11010".into()),
         subnet: Set("10.77.1".into()),
         revision: Set(1),
+        ip_mode: Set("ipv4".into()),
         embedded: Set(false),
         no_tun: Set(true),
         disable_p2p: Set(false),

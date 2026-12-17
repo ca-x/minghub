@@ -39,7 +39,7 @@ export function AddressEditor({ host, children }: { host: string | null; childre
   const [editing, edit] = useState(false)
   if (!masked || !host) return <>{children}</>
   return <div className="stack">
-    <div className="row">{t('中继域名或 IPv4 地址')} · <Address>{host}</Address>
+    <div className="row">{t('中继域名或 IP 地址')} · <Address>{host}</Address>
       <Button onClick={() => edit(!editing)}>{editing ? t('取消') : t('编辑')}</Button>
     </div>
     {editing && children}

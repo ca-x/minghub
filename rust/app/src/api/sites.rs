@@ -123,18 +123,30 @@ fn socket(raw: &str) -> Option<(bool, String, u16)> {
     ))
 }
 
+fn endpoint_is_ipv6(endpoint: &Endpoint) -> bool {
+    url::Url::parse(&endpoint.listen)
+        .ok()
+        .and_then(|url| url.host_str().map(|host| host.starts_with('[')))
+        .unwrap_or(false)
+}
+
 fn validate(endpoints: &[Endpoint]) -> bool {
-    let mut schemes = std::collections::HashSet::new();
-    endpoints.len() <= 7
+    let mut transports = std::collections::HashSet::new();
+    endpoints.len() <= 14
         && endpoints.iter().any(|e| e.enabled)
         && endpoints.iter().enumerate().all(|(i, e)| {
-            matches!(
+            let valid_protocol = matches!(
                 e.protocol.as_str(),
                 "tcp" | "udp" | "wg" | "ws" | "wss" | "quic" | "faketcp"
-            ) && schemes.insert(&e.protocol)
+            );
+            let family = url::Url::parse(&e.listen)
+                .ok()
+                .and_then(|u| u.host_str().map(|host| host.starts_with('[')));
+            valid_protocol
                 && valid(&e.listen, &e.protocol, true)
                 && valid(&e.public, &e.protocol, false)
                 && e.clients.len() <= 253
+                && family.is_some_and(|family| transports.insert((e.protocol.as_str(), family)))
                 && (!e.enabled
                     || !endpoints[..i].iter().filter(|a| a.enabled).any(|a| {
                         let (udp, host, port) = socket(&a.listen).unwrap();
@@ -415,6 +427,73 @@ pub(super) async fn manage(
     Ok(Json(json!({"node":node,"credential":credential})))
 }
 
+pub(super) async fn check_family(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path((network_id, node, protocol, family)): Path<(i32, String, String, String)>,
+) -> Reply {
+    if !matches!(
+        protocol.as_str(),
+        "tcp" | "udp" | "wg" | "ws" | "wss" | "quic" | "faketcp"
+    ) || !matches!(family.as_str(), "ipv4" | "ipv6")
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    static SLOTS: Semaphore = Semaphore::const_new(4);
+    let _slot = SLOTS
+        .try_acquire()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let actor = hub.user(&headers).await?;
+    if actor.role == "viewer" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let net = network::Entity::find_by_id(network_id)
+        .filter(network::Column::Workspace.eq(&actor.workspace))
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let site = site::Entity::find_by_id(&node)
+        .filter(site::Column::Network.eq(network_id))
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .filter(|site| site.enabled)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let ipv6 = family == "ipv6";
+    let endpoint = site
+        .endpoints()
+        .map_err(internal)?
+        .into_iter()
+        .find(|endpoint| {
+            endpoint.enabled && endpoint.protocol == protocol && endpoint_is_ipv6(endpoint) == ipv6
+        });
+    let Some(endpoint) = endpoint else {
+        return Ok(hub.checks.lock().await.record(
+            &net,
+            &node,
+            &format!("{protocol}/{family}"),
+            json!({"status":"unconfigured","family":family}),
+        ));
+    };
+    let mut target = net;
+    target.peer = endpoint.public;
+    let start = std::time::Instant::now();
+    let Json(mut result) = settings::external_check(&target).await?;
+    let other = if ipv6 { "ipv4" } else { "ipv6" };
+    let selected = result["families"][&family].clone();
+    result["families"][other] = json!({"status":"unconfigured"});
+    result["status"] = selected["status"].clone();
+    result["ip"] = selected["ip"].clone();
+    result["elapsedMs"] = json!(start.elapsed().as_millis());
+    result["family"] = json!(family);
+    Ok(hub
+        .checks
+        .lock()
+        .await
+        .record(&target, &node, &format!("{protocol}/{family}"), result))
+}
+
 #[derive(Deserialize)]
 pub(super) struct Builtin {
     network: i32,
@@ -586,6 +665,21 @@ mod tests {
         ws.enabled = false;
         assert!(!ws.advertised_to("new", "2.7.1 ming/0.1.1+ws"));
         assert!(!validate(&[ws]));
+    }
+
+    #[test]
+    fn one_protocol_can_have_ipv4_and_ipv6_endpoints() {
+        let ipv4 = endpoint("tcp", 11010);
+        let ipv6 = Endpoint {
+            protocol: "tcp".into(),
+            listen: "tcp://[::]:11010".into(),
+            public: "tcp://[2001:4860:4860::8888]:11010".into(),
+            enabled: true,
+            clients: vec![],
+        };
+        assert!(validate(&[ipv4.clone(), ipv6.clone()]));
+        assert!(!validate(&[ipv4.clone(), ipv4]));
+        assert!(!validate(&[ipv6.clone(), ipv6]));
     }
 
     #[tokio::test]
