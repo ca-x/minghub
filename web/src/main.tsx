@@ -11,8 +11,8 @@ import { apiUrl, apiBase } from './endpoint'
 import { About, NetworkOption, type License } from './Settings'
 import { ClientGuide } from './ClientGuide'
 import {
-  ActivityIcon, AuditIcon, CheckIcon, CopyIcon, EditIcon, FileClockIcon, InfoIcon, KeyIcon,
-  LoginIcon, LogoutIcon, PlusIcon, RadioTowerIcon, RefreshIcon, RouterIcon, SaveIcon,
+  ActivityIcon, AuditIcon, CheckIcon, CopyIcon, EditIcon, ExpandIcon, FileClockIcon, InfoIcon, KeyIcon,
+  LoginIcon, LogoutIcon, MinimizeIcon, PlusIcon, RadioTowerIcon, RefreshIcon, RouterIcon, SaveIcon,
   TrashIcon, UserCircleIcon, UserMinusIcon, UserPlusIcon, UsersIcon, UserXIcon,
 } from 'naive-icons'
 import 'animal-island-ui/style'
@@ -1058,9 +1058,14 @@ function App() {
           </div>
         </div>
         <div className="row">
-          <Button type="text" aria-pressed={wideLayout} onClick={toggleWideLayout}>
-            {wideLayout ? t('标准宽度') : t('宽版布局')}
-          </Button>
+          <Button
+            type="text"
+            icon={wideLayout ? <MinimizeIcon aria-hidden="true" /> : <ExpandIcon aria-hidden="true" />}
+            title={wideLayout ? t('标准宽度') : t('宽版布局')}
+            aria-label={t('宽版布局')}
+            aria-pressed={wideLayout}
+            onClick={toggleWideLayout}
+          />
           <Preferences />
           <Button icon={<UserCircleIcon />} title={t('个人设置')} aria-label={`${t('个人设置')} · ${data.user.name}`}
             type={page === pages[5] ? 'primary' : 'text'} onClick={() => navigate(pages[5])}>
