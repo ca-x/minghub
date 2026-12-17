@@ -17,7 +17,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_BUILD_JOBS: 3
   MING_UPDATE_PUBLIC_KEY: ${{ vars.MING_UPDATE_PUBLIC_KEY }}
-  NSH_VERSION: v0.9.0
+  NSH_VERSION: v0.10.0
+  NSH_LINUX_SHA256: e3cf02629ba3efc781f76a60a29b7a85d89c5fba700dc868f346136f987e7f01
 jobs:
   client:
     strategy:
@@ -48,9 +49,9 @@ jobs:
             python -c 'import json,os;assert os.environ["GITHUB_REF_NAME"]=="ming-v"+json.load(open("ming/nsh.json"))["version"]'
           fi
           case "$RUNNER_OS" in
-            Linux) file=nsh-linux-x86_64.tar.gz; digest=d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200 ;;
-            macOS) file=nsh-macos-arm64.tar.gz; digest=eed54ce5bdcafee33fcc99d63203b5bfcae478cb805c72df35c8b65aa27a9913 ;;
-            Windows) file=nsh-windows-x86_64.zip; digest=2fded0e8d9634a81e4d9cabba297a7e1a17786664f318eb19851c873e856a8c4 ;;
+            Linux) file=nsh-linux-x86_64.tar.gz; digest=$NSH_LINUX_SHA256 ;;
+            macOS) file=nsh-macos-arm64.tar.gz; digest=023f7b2d5c6fa2cc8d4bfe7e65810424234bdd0b3eb4f2f7d0f4dfec96026301 ;;
+            Windows) file=nsh-windows-x86_64.zip; digest=2afa06c3d2514c062a7b02d7acec1a3ff6bdd8a3187b9dc40cc804e23681c8d2 ;;
           esac
           gh release download "$NSH_VERSION" -R longbridge/nsh -p "$file"
           python -c 'import hashlib,sys,shutil;assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()==sys.argv[2];shutil.unpack_archive(sys.argv[1],"cli")' "$file" "$digest"
@@ -99,6 +100,8 @@ jobs:
         run: |
           if [[ "$TARGET" == android ]]; then
             nsh package --target android --abi arm64-v8a
+          elif [[ "$TARGET" == macos ]]; then
+            nsh package --target macos --sign -
           else
             nsh package --target "$TARGET"
           fi
@@ -253,7 +256,7 @@ jobs:
           test -n "$UPDATE_KEY"
           file=nsh-linux-x86_64.tar.gz
           gh release download "$NSH_VERSION" -R longbridge/nsh -p "$file"
-          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $file" | sha256sum -c -
+          echo "$NSH_LINUX_SHA256  $file" | sha256sum -c -
           mkdir tool && tar xzf "$file" -C tool
           umask 077
           key=$(mktemp)

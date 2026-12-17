@@ -87,7 +87,7 @@ ming-cli daemon run --config /path/to/private-link
 
 ## 构建和测试
 
-需要 Rust stable、protoc、Python 3、NSH 0.9.0。先按 [服务端构建说明](../docs/build.md) 准备环境。在仓库根目录运行以下命令。
+需要 Rust stable、protoc、Python 3、NSH 0.10.0。先按 [服务端构建说明](../docs/build.md) 准备环境。在仓库根目录运行以下命令。
 
 ```sh
 python3 scripts/prepare.py
@@ -100,6 +100,8 @@ npm run build --prefix web
 cargo build -p minghub
 bash ming/test-hub.sh
 ```
+
+从 NSH 0.9.0 升级本地工作区时，先移走旧的 `ming/.nsh` 构建目录。新版会重新生成依赖锁和平台产物。
 
 终端集成测试需要 Unix 伪终端。服务端联调使用临时 SQLite、随机管理员密码和本机端口。Android 先执行 `ming/android/build.sh`，iOS 在有 Xcode 的 macOS 上执行 `ming/ios/build.sh`。iOS 应用和 Tunnel 扩展都需要具备 Network Extension 权限的签名描述文件。
 

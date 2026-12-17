@@ -3,24 +3,24 @@
   "packages": [
     {
       "name": "ely-nsh-ui",
-      "version": "0.2.1",
+      "version": "0.3.1",
       "source": "crates.io",
-      "checksum": "sha256-35425d14f2cb25bb031df2dc1e2a29eed3140c8a1c8c006bd5231deae1c47015",
-      "dir": "ely-nsh-ui/0.2.1",
+      "checksum": "sha256-8cb3443cbd0572578fba62a107f37e9b2e00552bfa2aef8c5b5ec2397248565e",
+      "dir": "ely-nsh-ui/0.3.1",
       "module": "ely/ui"
     },
     {
       "name": "ming-native",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "path": "ext/ming-native",
       "module": "ming-native"
     },
     {
       "name": "nsh-extra",
-      "version": "0.9.0",
+      "version": "0.10.0",
       "source": "crates.io",
-      "checksum": "sha256-8654c7f68c88179f5388ebea67bf52087a52ae310c8b8a8c5947f005e8de0a35",
-      "dir": "nsh-extra/0.9.0",
+      "checksum": "sha256-0f6cbbe929acd115514c2fec4fb2dc323f6346716444c2775683988fc0ef835d",
+      "dir": "nsh-extra/0.10.0",
       "module": "nsh-extra"
     },
     {
