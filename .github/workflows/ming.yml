@@ -244,6 +244,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           pattern: ming-*
@@ -290,5 +292,5 @@ jobs:
           set -euo pipefail
           cd packages
           sha256sum * > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false \
             --title "鸣台 · $GITHUB_REF_NAME" --notes-from-tag *
