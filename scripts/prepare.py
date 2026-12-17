@@ -14,10 +14,10 @@ if not re.fullmatch('[0-9a-f]{40}', revision):
 destination = root / '.upstream'
 
 
-def unpack(name, commit, directory):
+def unpack(name, commit, directory, *, owner="EasyTier"):
     if not re.fullmatch('[a-zA-Z0-9_-]+', name) or not re.fullmatch('[0-9a-f]{40}', commit):
         raise ValueError('invalid upstream dependency reference')
-    url = f'https://codeload.github.com/EasyTier/{name}/tar.gz/{commit}'
+    url = f'https://codeload.github.com/{owner}/{name}/tar.gz/{commit}'
     data = subprocess.check_output(['curl', '-fsSL', '--connect-timeout', '30', '--max-time', '600', '--retry', '3', url])
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         prefix = archive.next().name
@@ -79,6 +79,26 @@ if not destination.exists():
         tmp.rename(destination)
 elif (destination / 'revision').read_text() != revision:
     raise SystemExit('Move .upstream aside and rerun to update EasyTier')
+
+# The kcp-sys archive contains an empty gitlink for the C implementation.
+kcp = destination / 'kcp-sys' / 'kcp'
+if kcp.parent.is_dir() and not all((kcp / f'ikcp.{ext}').is_file() for ext in ('c', 'h')):
+    lock = tomllib.loads((destination / 'source' / 'Cargo.lock').read_text())
+    wrapper = next(package for package in lock['package'] if package['name'] == 'kcp-sys')
+    commit = wrapper['source'].rsplit('#', 1)[1]
+    pins = {
+        'a83d0952c4b0e9ebf64264f1ea50342141dd71ce': '32da082e529a26730aea3eb19922f80634ee6dea',
+    }
+    if commit not in pins:
+        raise SystemExit(f'Update the KCP submodule pin for {commit}')
+    with tempfile.TemporaryDirectory(dir=kcp.parent) as staging:
+        source = Path(staging) / 'kcp'
+        unpack('kcp', pins[commit], source, owner='skywind3000')
+        if not all((source / f'ikcp.{ext}').is_file() for ext in ('c', 'h')):
+            raise SystemExit('KCP source missing from submodule archive')
+        if kcp.exists():
+            kcp.rmdir()
+        source.rename(kcp)
 
 # Thunk checks this optional feature before setting the Windows linker subsystem.
 # Declare it without enabling it so existing builds keep their linker defaults.

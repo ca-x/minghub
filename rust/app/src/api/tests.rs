@@ -1356,7 +1356,7 @@ async fn dedicated_relay_is_bound_and_rotatable() -> Result<()> {
     registered.os_version = Set(String::new());
     registered.os_distribution = Set(String::new());
     registered.update(&db).await?;
-    let relay_device = device::Entity::find_by_id(&site["node"].as_str().unwrap().to_owned())
+    let relay_device = device::Entity::find_by_id(site["node"].as_str().unwrap().to_owned())
         .one(&db)
         .await?
         .unwrap();

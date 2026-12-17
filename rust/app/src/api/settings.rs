@@ -273,10 +273,10 @@ fn public_v6(ip: Ipv6Addr) -> bool {
 }
 
 fn builtin_family_enabled(net: &network::Model, family: &str) -> bool {
-    match (net.ip_mode.as_str(), family) {
-        ("ipv4", "ipv4") | ("ipv6", "ipv6") | ("dual_stack", "ipv4" | "ipv6") => true,
-        _ => false,
-    }
+    matches!(
+        (net.ip_mode.as_str(), family),
+        ("ipv4", "ipv4") | ("ipv6", "ipv6") | ("dual_stack", "ipv4" | "ipv6")
+    )
 }
 
 fn protocol_family_enabled(net: &network::Model, protocol: &str, family: &str) -> Result<bool> {

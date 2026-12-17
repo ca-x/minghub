@@ -63,12 +63,18 @@ jobs:
       - if: matrix.target == 'android'
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          ndk="$ANDROID_HOME/ndk/28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          sysroot="$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--sysroot=$sysroot -isystem $sysroot/usr/include/aarch64-linux-android" >> "$GITHUB_ENV"
           rustup target add aarch64-linux-android
           ming/android/build.sh
       - if: matrix.target == 'ios'
         run: |
           rustup target add aarch64-apple-ios
+          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="-isysroot $sdk"
+          echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios=$BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios" >> "$GITHUB_ENV"
           ming/ios/build.sh
       - uses: Swatinem/rust-cache@v2
         with:
@@ -195,7 +201,12 @@ jobs:
           workspaces: ming/cli
           key: ${{ matrix.target }}-${{ hashFiles('upstream.rev') }}
       - if: endsWith(matrix.target, '-musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools libclang-dev
+          headers=$(dpkg -L musl-dev | sed -n 's@/stdlib.h$@@p')
+          test -d "$headers"
+          echo "BINDGEN_EXTRA_CLANG_ARGS=-isystem $headers" >> "$GITHUB_ENV"
       - run: |
           python scripts/prepare.py
           python -c 'import json,tomllib;assert tomllib.load(open("ming/cli/Cargo.toml","rb"))["package"]["version"]==json.load(open("ming/nsh.json"))["version"]'
