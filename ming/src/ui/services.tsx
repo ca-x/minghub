@@ -1,7 +1,8 @@
 import { untracked, effect, openUrl, signal, Storage, Text, View } from "nsh";
 import { t, type TranslationKey } from "nsh/i18n";
 import { checkForUpdate, downloadUpdate, installOnQuit } from "nsh/updater";
-import { Button, Switch } from "ely/ui";
+import { Button } from "nsh-longbridge";
+import { SettingRow } from "./controls";
 import { Ming } from "ming-native";
 
 const day = 86400000;
@@ -112,23 +113,19 @@ export function services(signedIn: () => boolean) {
     release,
     Panel: () => (
       <View class="gap-3">
-        <Switch
+        <SettingRow
           testID="telemetry"
           label={t("telemetry")}
           hint={t("reportHint")}
           checked={telemetry()}
-          on={t("on")}
-          off={t("off")}
-          onChange={({ value }) => toggle("telemetry", value)}
+          onChange={({ checked: value }) => toggle("telemetry", value)}
         />
-        <Switch
+        <SettingRow
           testID="automatic"
           label={t("automatic")}
           hint={t("autoHint")}
           checked={automatic()}
-          on={t("on")}
-          off={t("off")}
-          onChange={({ value }) => {
+          onChange={({ checked: value }) => {
             epoch++;
             void toggle("automatic", value);
           }}
@@ -139,20 +136,16 @@ export function services(signedIn: () => boolean) {
           </Text>
         )}
         {release()?.install && (
-          <Button label={t("install")} disabled={busy()} onPress={install} />
+          <Button variant="outline" disabled={busy()} onPress={install}>{t("install")}</Button>
         )}
         {release() && (
-          <Button
-            label={t("release")}
-            onPress={() => openUrl(release()!.url)}
-          />
+          <Button variant="outline"
+            onPress={() => openUrl(release()!.url)}>{t("release")}</Button>
         )}
-        <Button
+        <Button variant="outline"
           testID="updates"
           disabled={busy()}
-          label={t("updates")}
-          onPress={() => check(true)}
-        />
+          onPress={() => check(true)}>{t("updates")}</Button>
       </View>
     ),
   };

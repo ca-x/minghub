@@ -1,8 +1,8 @@
 {
   "name": "ming",
   "id": "app.minghub.ming",
-  "version": "0.1.9",
-  "build": 6,
+  "version": "0.1.10",
+  "build": 7,
   "theme": "theme.json",
   "schemes": [
     "ming"
@@ -11,14 +11,16 @@
     "ming-native": {
       "path": "ext/ming-native"
     },
-    "ely-nsh-ui": "=0.3.1",
-    "nsh-icon": "=0.2.5",
-    "nsh-icon-lucide": "=0.2.5",
     "nsh-extra": {
       "version": "=0.10.0",
       "features": [
-        "camera", "share"
+        "camera",
+        "share"
       ]
+    },
+    "nsh-longbridge": {
+      "github": "longbridge/nsh-longbridge",
+      "rev": "abffc0390a413a874eb58b302a2d22a7fa09b2ee"
     }
   },
   "singleInstance": true,

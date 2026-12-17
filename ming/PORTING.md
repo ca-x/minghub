@@ -1,6 +1,6 @@
 # 行为对照
 
-参考 easytier-pro-app 的 fc61a5c 版本。图形版由 NSH、ELY 和 Rust 实现，CLI 使用 Ratatui，共享嵌入式 EasyTier 与 MingHub 接口。
+参考 easytier-pro-app 的 fc61a5c 版本。图形版由 NSH、nsh-longbridge 和 Rust 实现，CLI 使用 Ratatui，共享嵌入式 EasyTier 与 MingHub 接口。
 
 | 参考源码 | 鸣台的实现 |
 | --- | --- |

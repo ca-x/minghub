@@ -6,6 +6,7 @@ import {
   windowSize,
   effect,
   Image,
+  keymap,
   mount,
   openUrl,
   platform,
@@ -18,43 +19,19 @@ import {
 } from "nsh";
 import { t, type TranslationKey } from "nsh/i18n";
 import { Application, isAvailable, Window } from "nsh/desktop";
+import { BackHandler } from "nsh/mobile";
 import { Camera } from "nsh-extra";
 import {
-  AlertDialog,
-  Badge,
-  Dialog,
-  EmptyState,
-  Toast,
-  IconButton,
-  type IconButtonProps,
-  Banner,
-  Button,
-  Card,
-  DescriptionList,
-  List as NetworkList,
-  Panel as ServicePanel,
-  Timeline,
-  PasswordField,
-  Select,
-  Sparkline,
-  StatusDot,
-  Switch,
-  NavigationRail,
-  TabBar,
-  TextField,
-} from "ely/ui";
-import { Tooltip } from "nsh/base";
-import { Icon } from "nsh-icon";
+  Accordion, AccordionItem, AccordionPanel, AccordionTrigger, Badge, Button,
+  Card, CardContent, Dialog, DialogContent, DialogHeader, DialogTitle,
+  DropdownMenu, DropdownMenuItem,
+  Icon, Toaster, toast, type IconName,
+} from "nsh-longbridge";
 import {
-  Monitor,
-  ServerCog,
-  Router,
-  Network,
-  Settings,
-  Power,
-  ScanQrCode,
-  ShieldCheck,
-} from "nsh-icon-lucide";
+  ConfirmAction, Details, EmptyResults, IconAction, NetworkRows, Notice,
+  Section, SelectField, SettingRow, SetupLinkField, SummaryCard,
+  TextField, TrafficRate,
+} from "./src/ui/controls";
 import { Ming } from "ming-native";
 import mark from "./assets/mark.png";
 import {
@@ -161,37 +138,35 @@ const bytes = (n: number) => {
 };
 const mobile = platform.os === "android" || platform.os === "ios";
 
-// A network poll can replace the status panel while the pointer is stationary.
-const activeTip = signal<string | null>(null);
-function ActionIcon(props: IconButtonProps) {
-  const show = () => activeTip.set(props.label);
-  const hide = () => {
-    if (activeTip() === props.label) activeTip.set(null);
-  };
+const destinations = [
+  { title: "connectionPage", icon: "activity" },
+  { title: "networks", icon: "layout-dashboard" },
+  { title: "settings", icon: "settings" },
+] satisfies { title: TranslationKey; icon: IconName }[];
+
+function Navigation(props: { sidebar?: boolean; current: number; onChange: (index: number) => void }) {
   return (
-    <IconButton
-      testID={props.testID}
-      label={props.label}
-      glyph={props.glyph}
-      disabled={!!props.disabled}
-      variant={props.variant ?? "outline"}
-      onMouseEnter={show}
-      onMouseLeave={hide}
-      onPress={() => {
-        hide();
-        props.onPress?.();
-      }}
-      tooltip={
-        <Tooltip
-          open={activeTip() === props.label}
-          onOpenChange={({ open }) => (open ? show() : hide())}
-          delay={320}
-          class="rounded-md bg-foreground px-3 py-2"
-        >
-          <Text class="text-background text-sm">{props.label}</Text>
-        </Tooltip>
-      }
-    />
+    <View role="navigation" testID={props.sidebar ? "desktopNav" : "compactNav"} class={props.sidebar
+      ? "gap-1" : "flex-row shrink-0 border-t border-border bg-card px-3 py-2 gap-2"}>
+      {destinations.map((entry, index) => (
+        <Button variant="ghost" selected={props.current === index}
+          size={props.sidebar ? "md" : "lg"}
+          icon={props.sidebar ? entry.icon : undefined}
+          class={props.sidebar
+            ? props.current === index ? "justify-start bg-accent" : "justify-start"
+            : props.current === index ? "flex-1 px-0 bg-accent" : "flex-1 px-0"}
+          style={props.sidebar ? undefined : { minHeight: 52, height: "auto" }}
+          accessibilityLabel={t(entry.title)} onPress={() => props.onChange(index)}>
+          {props.sidebar ? <Text class="text-sm font-medium text-foreground">{t(entry.title)}</Text> :
+            <View class="items-center gap-1">
+              <Icon name={entry.icon} size="md" class={props.current === index ? "text-primary" : "text-muted-foreground"} />
+              <Text class={props.current === index ? "text-sm font-medium text-primary" : "text-sm text-muted-foreground"}>
+                {t(entry.title)}
+              </Text>
+            </View>}
+        </Button>
+      ))}
+    </View>
   );
 }
 
@@ -203,59 +178,68 @@ function LocalConnection(props: {
   traffic?: ReturnType<typeof View>;
 }) {
   const rows = () => props.snapshot.rows ?? [];
-  const peers = () => rows().flatMap((row) => row.routes).filter((peer) => peer.ip);
   const latency = (value: number | null | undefined) =>
     value == null ? "—" : (value / 1000).toFixed(1) + " ms";
   return (
     <View class="gap-3" testID="localConnection">
       {rows().filter((row) => row.ip).map((row) => (
         <View class="flex-row flex-wrap items-center gap-2">
-          <Text class="text-2xl font-semibold text-foreground">{row.ip}</Text>
-          <Button label={t("copyIp")} size="small" onPress={() => props.copy(row.ip!)} />
+          <Text class="text-2xl font-bold text-foreground">{row.ip}</Text>
+          <Button variant="outline" size="sm" onPress={() => props.copy(row.ip!)}>{t("copyIp")}</Button>
         </View>
       ))}
       {props.controls}
       {props.traffic}
-      <DescriptionList variant="cells"
-        terms={[t("name"), t("runMode"), t("configServer")]}
+      <Details columns={2}
+        terms={[t("name"), t("runMode")]}
         details={[
           props.snapshot.name ?? props.fallbackName ?? "—",
           t(props.snapshot.runtime === "temporary" ? "localDaemon" :
             props.snapshot.runtime === "systemService" || !props.fallbackName ? "systemService" : "foreground"),
-          props.snapshot.endpoint ?? "—",
         ]} />
+      <Details columns={1} terms={[t("configServer")]} details={[props.snapshot.endpoint ?? "—"]} />
       {rows().map((row) => (
-        <DescriptionList variant="cells" terms={[t("latency"), t("received"), t("sent")]}
+        <Details columns={3} terms={[t("latency"), t("received"), t("sent")]}
           details={[latency(row.latency), bytes(row.rx), bytes(row.tx)]} />
       ))}
-      {props.snapshot.legacy ? <Banner message={t("serviceReinstallStatus")} /> :
-        peers().length ? (
-          <View class="gap-2">
-            <Text class="text-lg font-semibold text-foreground">{t("nodes")}</Text>
-            {peers().map((peer) => (
-              <View class="gap-1 rounded border border-border p-2">
-                <View class="flex-row flex-wrap items-center gap-2">
-                  <Text class="font-semibold text-foreground">{peer.host || "—"}</Text>
-                  <Badge label={t(peer.direct ? "pathDirect" : "pathVia")} variant="outline" />
-                  <Button label={peer.ip!} variant="quiet" size="small" onPress={() => props.copy(peer.ip!)} />
-                </View>
-                <Text class="text-sm text-muted-foreground">{[
-                  peer.protocol, latency(peer.latency),
-                  peer.loss == null ? "" : t("packetLoss") + " " + (peer.loss * 100).toFixed(1) + "%",
-                  peer.subnets.join(", "),
-                ].filter(Boolean).join(" · ")}</Text>
-              </View>
-            ))}
-          </View>
-        ) : <EmptyState title={t("noReachablePeers")} />
-      }
     </View>
   );
 }
 
+function PeerPaths(props: { snapshot: Status; copy: (value: string) => void }) {
+  const peers = () => (props.snapshot.rows ?? []).flatMap((row) => row.routes).filter((peer) => peer.ip);
+  return (
+    <Section title={t("nodes")}>
+      {props.snapshot.legacy ? <Notice message={t("serviceReinstallStatus")} /> :
+        peers().length ? (
+          <View class="rounded-lg border border-border bg-card px-4">
+            {peers().map((peer, index) => (
+              <View class={index ? "gap-1 border-t border-border py-3" : "gap-1 py-3"}>
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <Text class="flex-1 min-w-0 font-bold text-foreground">{peer.host || "—"}</Text>
+                  <Badge variant="outline">{t(peer.direct ? "pathDirect" : "pathVia")}</Badge>
+                </View>
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <Button variant="ghost" size="sm" iconEnd="copy" onPress={() => props.copy(peer.ip!)}>
+                    {peer.ip!}
+                  </Button>
+                  <Text class="text-sm text-muted-foreground">{[
+                    peer.protocol, peer.latency == null ? "" : (peer.latency / 1000).toFixed(1) + " ms",
+                    peer.loss == null ? "" : t("packetLoss") + " " + (peer.loss * 100).toFixed(1) + "%",
+                    peer.subnets.join(", "),
+                  ].filter(Boolean).join(" · ")}</Text>
+                </View>
+              </View>
+            ))}
+          </View>
+        ) : <EmptyResults title={t("noReachablePeers")} />}
+    </Section>
+  );
+}
+
 function App() {
-  const desktop = () => !mobile && windowSize().width >= 760;
-  const split = () => desktop() && windowSize().width >= 960;
+  const desktop = () => !mobile && windowSize().width >= 700;
+  const split = () => desktop() && windowSize().width >= 1000;
   const compact = () => windowSize().width < 380;
   const page = signal(0),
     input = signal(""),
@@ -282,7 +266,7 @@ function App() {
     details = signal<NodeDetails | null>(null);
   const rates = signal<{ down: number[]; up: number[] }>({ down: [], up: [] });
   let sample: { time: number; rx: number; tx: number; key: string } | undefined;
-  const copied = signal(false);
+  const advanced = signal<string[]>([]);
   const historyExpanded = signal(false);
   const newNetwork = signal(false);
   const effectiveOpen = signal(false);
@@ -290,7 +274,7 @@ function App() {
   const failedAction = signal<TranslationKey | null>(null);
   const networksLoading = signal(false);
   function copy(value: string) {
-    void Clipboard.writeText(value).then(() => copied.set(true)).catch(() => error.set("failed"));
+    void Clipboard.writeText(value).then(() => { void toast(t("copied"), { kind: "success", id: "copied" }); }).catch(() => error.set("failed"));
   }
   type ServiceState = "notInstalled" | "running" | "stopped" | "unknown";
   type ServiceAction = "install" | "start" | "stop" | "uninstall";
@@ -303,7 +287,6 @@ function App() {
   const pendingService = signal<ServiceAction | null>(null);
   const confirmLogout = signal(false);
   const resumeStartup = signal(false);
-  const recent = () => history().slice(0, 5).reverse();
   const rememberLogin = signal(false);
   const { Panel, release } = services(() => !!username());
   let auth = 0,
@@ -443,12 +426,6 @@ function App() {
       return true;
     }
   };
-  effect(() => {
-    page();
-    selected();
-    details();
-    activeTip.set(null);
-  });
   const online = () => status().state !== "offline";
   const preview = () => Ming.preview(input());
   const importLink = (url: string) => {
@@ -787,6 +764,21 @@ function App() {
       },
     });
   });
+  function backToNetworkList() {
+    if (page() !== 1) return false;
+    if (details()) details.set(null);
+    else if (selected()) selected.set(null);
+    else if (verification()) cancel();
+    else return false;
+    return true;
+  }
+  if (platform.os === "android") BackHandler.on("press", backToNetworkList);
+  if (isAvailable) keymap.bind("mod+,", () => navigate(2));
+
+  function navigate(index: number) {
+    page.set(index);
+    error.set(null);
+  }
   return (
     <View
       class="flex-1 bg-background"
@@ -797,90 +789,39 @@ function App() {
         paddingRight: "env(safe-area-inset-right)",
       }}
     >
-      <View
-        class="flex-1 w-full self-center"
-        style={{
-          maxWidth: desktop() ? 1360 : 720,
-          flexDirection: desktop() ? "row" : "column",
-          gap: compact() ? 12 : 16,
-          paddingTop: compact() ? 10 : 16,
-          paddingHorizontal: compact() ? 14 : 20,
-        }}
-      >
+      <View class="flex-1 w-full" style={{ flexDirection: desktop() ? "row" : "column" }}>
         {desktop() && (
-          <View class="gap-2 pb-2">
-            <View class="flex-row items-center gap-2 px-3">
-              <Image src={mark} style={{ width: 40, height: 40 }} />
-              {split() && (
-                <Text class="text-xl font-bold text-foreground">
-                  {t("brand")}
-                </Text>
-              )}
+          <View class="shrink-0 bg-rail border-r border-border px-4 py-6 gap-6" style={{ width: 192 }}>
+            <View class="flex-row items-center gap-3 px-2">
+              <Image src={mark} style={{ width: 32, height: 32 }} />
+              <Text class="text-xl font-bold text-foreground">{t("brand")}</Text>
             </View>
-            <NavigationRail
-              label={t("brand")}
-              menu={t("toggleSidebar")}
-              testID="desktopNav"
-              class="flex-1"
-              variant={split() ? "expanded" : "rail"}
-              items={[t("connect"), t("networks"), t("settings")]}
-              glyphs={["link", "grid", "settings"]}
-              current={page()}
-              onChange={({ index }) => {
-                page.set(index);
-                error.set(null);
-              }}
-            />
+            <Navigation sidebar current={page()} onChange={navigate} />
           </View>
         )}
-        <View class="flex-1 gap-3">
-          <View class="flex-row items-center gap-3">
-            {!desktop() && (
-              <Image
-                src={mark}
-                style={{
-                  width: compact() ? 42 : 52,
-                  height: compact() ? 42 : 52,
-                }}
-              />
-            )}
-            {desktop() && (
-              <Icon
-                icon={[Monitor, Network, Settings][page()]}
-                size={23}
-                class="text-foreground"
-              />
-            )}
-            <View class="flex-1 flex-row flex-wrap items-center gap-2">
-              {!desktop() && <Text class="text-lg font-bold text-foreground">{t("brand")}</Text>}
-              <Text class={desktop() ? "text-2xl font-bold text-foreground" : "text-sm text-muted-foreground"}>
-                {[t("connect"), t("networks"), t("settings")][page()]}
-              </Text>
+        <View class="flex-1 min-w-0">
+          <View class="border-b border-border bg-card">
+            <View class="w-full self-center flex-row items-center justify-between gap-3"
+              style={{ maxWidth: 1280, paddingHorizontal: desktop() ? 28 : 16, paddingVertical: desktop() ? 20 : 12 }}>
+              <Text class="flex-1 text-2xl font-bold text-foreground">{t(destinations[page()].title)}</Text>
+              <Badge accessibilityLiveRegion="polite" variant={
+                connecting() ? "warning" : displayed().state === "running" ? "success" :
+                  displayed().state === "fault" ? "destructive" : online() || backgroundActive() ? "warning" : "secondary"
+              } class="shrink-0">
+                {t(connecting() ? "connecting" : displayed().state)}
+              </Badge>
             </View>
-            <StatusDot
-              variant={
-                displayed().state === "running"
-                  ? "online"
-                  : displayed().state === "fault"
-                    ? "busy"
-                    : online() || backgroundActive()
-                      ? "idle"
-                      : "offline"
-              }
-              label={t(
-                displayed().state,
-              )}
-            />
           </View>
+          <Scroll testID="content" class="flex-1">
+            <View class="w-full self-center gap-5"
+              style={{ maxWidth: 1280, paddingHorizontal: desktop() ? 28 : 16, paddingVertical: desktop() ? 24 : 16 }}>
           {release() && page() !== 2 && (
-            <Button
-              label={t("available") + " " + release()!.version}
-              onPress={() => page.set(2)}
-            />
+            <Button variant="outline"
+              onPress={() => page.set(2)}>{t("available") + " " + release()!.version}</Button>
           )}
           {error() && (
-            <Banner
-              variant={error() === "pending" ? "info" : "warning"}
+            <Notice
+              warning={error() !== "pending"}
               message={[failedAction() ? t(failedAction()!) : "",
                 error() === "failed" ? t("failedHelp") : t(error()!)].filter(Boolean).join(" · ")}
               action={retry() ? t("retry") : undefined}
@@ -892,7 +833,6 @@ function App() {
               onDismiss={() => { error.set(null); retry.set(null); }}
             />
           )}
-          <Scroll testID="content" class="flex-1" contentClass="gap-4 pb-6">
             {page() === 0 && (
               <View
                 class="gap-4"
@@ -900,107 +840,91 @@ function App() {
               >
                 <View class="gap-4" style={{ width: split() ? "58%" : "100%" }}>
                   {backgroundActive() && !online() && (
-                    <Card
+                    <SummaryCard
                       title={t(displayed().runtime === "temporary" ? "localDaemon" : "systemService")}
                       body={t(displayed().runtime === "temporary" ? "temporaryHint" : "serviceMode")}
-                      variant="rail"
                     />
                   )}
                   {!online() && !backgroundActive() && (
-                    <View class="gap-4">
+                    <Card>
+                      <CardContent class="gap-3">
+                      {!compact() && <Text class="text-xl font-bold text-foreground">{t("joinNetworkTitle")}</Text>}
                       <TextField
                         label={t("name")}
                         value={name()}
                         testID="deviceName"
                         invalid={invalidName()}
                         hint={invalidName() ? t("invalidName") : ""}
-                        size="large"
+                        size="lg"
                         onChange={({ value }) => name.set(value)}
                       />
                       <View class="flex-row gap-2 items-center">
-                        {mobile && !compact() && (
-                          <Icon
-                            icon={ScanQrCode}
-                            size={20}
-                            class="text-foreground"
-                          />
-                        )}
                         {mobile && (
-                          <Button
+                          <Button variant="outline"
                             testID="scan"
                             class="flex-1"
-                            size="large"
-                            label={t("scan")}
+                            size="lg"
                             disabled={busy()}
-                            onPress={() => run(scan)}
-                          />
+                            onPress={() => run(scan)}>{t("scan")}</Button>
                         )}
-                        <Button
+                        <Button variant="outline"
                           testID="paste"
                           class="flex-1"
-                          size="large"
-                          label={t("paste")}
+                          size="lg"
                           disabled={busy()}
                           onPress={() =>
                             run(async () =>
                               importLink((await Clipboard.readText()).trim()),
                             )
-                          }
-                        />
+                          }>{t("paste")}</Button>
                       </View>
-                      <PasswordField
+                      <SetupLinkField
                         invalid={!!input() && !preview()}
                         label={t("address")}
-                        size="large"
-                        reveal={t("show")}
+                        size="lg"
+                        reveal={t("show")} conceal={t("hideLink")}
                         value={input()}
                         hint={
-                          input() && !preview()
-                            ? t("invalid")
-                            : "ming://join?…   ·   tcp://host:22020/token"
+                          input() ? (preview() ? "" : t("invalid")) : "ming://join?…   ·   tcp://host:22020/token"
                         }
                         onChange={({ value }) => input.set(value.trim())}
                       />
                       {!!preview() && (
                         <View class="gap-2">
                           <View class="flex-row gap-2 items-center">
-                            <Icon icon={ShieldCheck} class="text-foreground" />
+                            <Icon name="info" class="text-foreground" />
                             <Text class="text-muted-foreground text-sm">
                               {t("trust")}
                             </Text>
                           </View>
-                          <Text class="text-foreground font-semibold">
+                          <Text class="text-foreground font-bold">
                             {preview()}
                           </Text>
                         </View>
                       )}
                       <Button
-                        testID="connect"
-                        label={connecting() ? t("connecting") : t("connect")}
-                        variant="primary"
-                        size="large"
+                        testID="connect" loading={connecting()}
+                        variant="default"
+                        size="lg"
                         disabled={busy() || !preview() || invalidName()}
-                        onPress={() => run(() => connect("connect"), "connect")}
-                      />
+                        onPress={() => run(() => connect("connect"), "connect")}>{connecting() ? t("connecting") : t("connect")}</Button>
                       {status().saved && (
-                        <Button
-                          label={t("resume")}
+                        <Button variant="outline"
                           disabled={busy() || invalidName()}
-                          onPress={() => run(() => connect("resume"), "connect")}
-                        />
+                          onPress={() => run(() => connect("resume"), "connect")}>{t("resume")}</Button>
                       )}
-                    </View>
+                      </CardContent>
+                    </Card>
                   )}
                   {(online() || backgroundActive()) && (
-                    <LocalConnection snapshot={displayed()} fallbackName={online() ? name() : undefined}
+                    <Card><CardContent><LocalConnection snapshot={displayed()} fallbackName={online() ? name() : undefined}
                       copy={copy}
                       controls={online() ? (
                         <View class="flex-row items-center gap-2">
-                          <Icon icon={Power} size={18} class="text-foreground" />
-                          <Button testID="disconnect" label={t("disconnect")} disabled={busy()}
-                            onPress={() => run(() => connect("disconnect"))} />
+                          <Button variant="outline" testID="disconnect" disabled={busy()}
+                            onPress={() => run(() => connect("disconnect"))}>{t("disconnect")}</Button>
                           {isAvailable && !!endpoints().length && !status().service && (
-                            <ActionIcon glyph={showingPort() ? "close" : "link"} testID="togglePort"
+                            <IconAction icon={showingPort() ? "x" : "plus"} testID="togglePort"
                               label={t(showingPort() ? "cancel" : "sharePort")} disabled={busy()}
                               onPress={() => showingPort.set(!showingPort())} />
                           )}
@@ -1008,17 +932,17 @@ function App() {
                       ) : undefined}
                       traffic={rates().down.length ? (
                         <View class={compact() ? "gap-2" : "flex-row gap-2"}>
-                          <Sparkline class="flex-1" label={t("downloadRate")} unit=" KiB/s" values={rates().down} />
-                          <Sparkline class="flex-1" label={t("uploadRate")} unit=" KiB/s" values={rates().up} />
+                          <TrafficRate label={t("downloadRate")} values={rates().down} />
+                          <TrafficRate upload label={t("uploadRate")} values={rates().up} />
                         </View>
                       ) : undefined}
-                    />
+                     /></CardContent></Card>
                   )}
                   {online() && (
                     <View class="gap-3">
                       {status().state === "tunRequired" && (
                         <View class="gap-2">
-                          <Banner
+                          <Notice
                             message={t(
                               status().tunMissing ? "tunMissing" : "tunHelp",
                             )}
@@ -1026,32 +950,29 @@ function App() {
                           {!status().tunMissing && (
                             <Button
                               testID="authorizeTun"
-                              label={t("authorizeTun")}
-                              variant="primary"
-                              size="large"
+                              variant="default"
+                              size="lg"
                               disabled={busy()}
-                              onPress={() => run(() => connect("authorizeTun"), "connect")}
-                            />
+                              onPress={() => run(() => connect("authorizeTun"), "connect")}>{t("authorizeTun")}</Button>
                           )}
                         </View>
                       )}
                       {status().state === "waiting" && (
-                        <Banner message={t("waitingHelp")} />
+                        <Notice message={t("waitingHelp")} />
                       )}
                       {isAvailable &&
                         !!endpoints().length &&
                         (status().service ? (
                           <View class="flex-row items-center gap-2">
-                            <Icon
-                              icon={Router}
-                              size={18}
+                            <Icon name="activity"
+                              size="md"
                               class="text-foreground"
                             />
                             <Text class="flex-1 text-foreground">
                               {status().service}
                             </Text>
-                            <ActionIcon
-                              glyph="stop"
+                            <IconAction
+                              icon="minus"
                               label={t("stopPort")}
                               disabled={busy()}
                               onPress={() =>
@@ -1065,12 +986,12 @@ function App() {
                         ) : (
                           showingPort() && (
                             <View class="gap-2">
-                              <Select
+                              <SelectField
                                 label={t("sharePort")}
                                 items={endpoints()}
                                 value={serveIP()}
                                 placeholder="IPv4"
-                                onChange={({ value }) => serveIP.set(value)}
+                                onChange={({ value }) => serveIP.set(value ?? "")}
                               />
                               <TextField
                                 label="TCP"
@@ -1078,11 +999,9 @@ function App() {
                                 value={port()}
                                 onChange={({ value }) => port.set(value)}
                               />
-                              <Button
-                                label={t("sharePort")}
+                              <Button variant="outline"
                                 disabled={busy() || !serveIP() || !validPort()}
-                                onPress={() => serveConfirm.set(true)}
-                              />
+                                onPress={() => serveConfirm.set(true)}>{t("sharePort")}</Button>
                             </View>
                           )
                         ))}
@@ -1090,122 +1009,118 @@ function App() {
                   )}
                 </View>
                 <View class={split() ? "flex-1 gap-4" : "gap-3"}>
-                  {isAvailable && (
-                    <ServicePanel title={t("systemService")} variant="ruled">
-                      <View class="gap-2">
-                        <View class="flex-row items-center gap-2">
-                          <Icon
-                            icon={ServerCog}
-                            size={19}
-                            class="text-foreground"
-                          />
-                          <View class="flex-1">
-                            <StatusDot
-                              variant={serviceActive() ? "online" : "offline"}
-                              label={t(
-                                serviceActive()
-                                  ? "serviceActive"
-                                  : serviceState(),
-                              )}
-                            />
-                          </View>
-                          {serviceState() === "unknown" ? (
-                            <ActionIcon
-                              glyph="loop"
-                              label={t("serviceCheck")}
-                              disabled={busy()}
-                              onPress={() => run(readService)}
-                            />
-                          ) : serviceState() === "notInstalled" ? (
-                            <ActionIcon
-                              glyph="plus"
-                              testID="installService"
-                              label={t("installService")}
-                              disabled={busy() || !status().saved || backgroundActive()}
-                              onPress={() => pendingService.set("install")}
-                            />
-                          ) : (
-                            <View class="flex-row items-center gap-2">
-                              <ActionIcon
-                                glyph={serviceActive() ? "stop" : "play"}
-                                testID="powerService"
-                                label={t(
-                                  serviceActive()
-                                    ? "stopService"
-                                    : "startService",
+                  {(online() || backgroundActive()) ? (
+                    <PeerPaths snapshot={displayed()} copy={copy} />
+                  ) : split() && (
+                    <Section title={t("setupHelp")}>
+                      <Text class="text-sm text-muted-foreground">{t("inviteGuide")}</Text>
+                      <Text class="text-sm text-muted-foreground">{t("tcpGuide")}</Text>
+                    </Section>
+                  )}
+                  {(isAvailable || !!history().length || (!split() && !online() && !backgroundActive())) && <Accordion value={advanced()} onChange={({ value }) => advanced.set(value)}>
+                    <AccordionItem value="advanced">
+                      <AccordionTrigger>{t("advanced")}</AccordionTrigger>
+                      <AccordionPanel>
+                        <View class="gap-5">
+                          {!split() && !online() && !backgroundActive() && (
+                            <Section title={t("setupHelp")}>
+                              <Text class="text-sm text-muted-foreground">{t("inviteGuide")}</Text>
+                              <Text class="text-sm text-muted-foreground">{t("tcpGuide")}</Text>
+                            </Section>
+                          )}
+                          {isAvailable && (
+                            <Section title={t("systemService")}>
+                              <View class="gap-2">
+                                <View class="flex-row items-center gap-2">
+                                  <Icon name="settings"
+                                    size="md"
+                                    class="text-foreground"
+                                  />
+                                  <View class="flex-1">
+                                    <Badge presentation="dot" variant={serviceActive() ? "success" : "secondary"}>
+                                      {t(serviceActive() ? "serviceActive" : serviceState())}
+                                    </Badge>
+                                  </View>
+                                  {serviceState() === "unknown" ? (
+                                    <IconAction
+                                      icon="chevrons-up-down"
+                                      label={t("serviceCheck")}
+                                      disabled={busy()}
+                                      onPress={() => run(readService)}
+                                    />
+                                  ) : serviceState() === "notInstalled" ? (
+                                    <IconAction
+                                      icon="plus"
+                                      testID="installService"
+                                      label={t("installService")}
+                                      disabled={busy() || !status().saved || backgroundActive()}
+                                      onPress={() => pendingService.set("install")}
+                                    />
+                                  ) : (
+                                    <View class="flex-row items-center gap-2">
+                                      <IconAction
+                                        icon={serviceActive() ? "minus" : "arrow-right"}
+                                        testID="powerService"
+                                        label={t(
+                                          serviceActive()
+                                            ? "stopService"
+                                            : "startService",
+                                        )}
+                                        disabled={
+                                          busy() || (!serviceActive() && (online() || backgroundActive()))
+                                        }
+                                        onPress={() =>
+                                          pendingService.set(
+                                            serviceActive() ? "stop" : "start",
+                                          )
+                                        }
+                                      />
+                                      <IconAction
+                                        icon="trash-2"
+                                        testID="uninstallService"
+                                        label={t("uninstall")}
+                                        disabled={busy()}
+                                        onPress={() => pendingService.set("uninstall")}
+                                      />
+                                    </View>
+                                  )}
+                                </View>
+                                {serviceState() === "notInstalled" &&
+                                  !status().saved && (
+                                    <Text class="text-sm text-muted-foreground">
+                                      {t("serviceHint")}
+                                    </Text>
+                                  )}
+                                {serviceState() === "stopped" && (
+                                  <Text class="text-sm text-muted-foreground">
+                                    {t(online() ? "disconnectFirst" : "serviceIdle")}
+                                  </Text>
                                 )}
-                                disabled={
-                                  busy() || (!serviceActive() && (online() || backgroundActive()))
-                                }
-                                onPress={() =>
-                                  pendingService.set(
-                                    serviceActive() ? "stop" : "start",
-                                  )
-                                }
-                              />
-                              <ActionIcon
-                                glyph="trash"
-                                testID="uninstallService"
-                                label={t("uninstall")}
-                                disabled={busy()}
-                                onPress={() => pendingService.set("uninstall")}
-                              />
-                            </View>
+                              </View>
+                            </Section>
+                          )}
+                          {!!history().length && (
+                            <Section title={t("logs")}>
+                              <View class="gap-1">
+                                {history().slice(0, historyExpanded() ? undefined : 3).map((entry) =>
+                                  <Text class="text-sm text-muted-foreground py-1">{entry.time} {t(entry.state)}</Text>
+                                )}
+                                {history().length > 3 && <Button variant="ghost" size="sm"
+                                  onPress={() => historyExpanded.set(!historyExpanded())}>
+                                  {t(historyExpanded() ? "collapseHistory" : "expandHistory")}
+                                </Button>}
+                              </View>
+                            </Section>
                           )}
                         </View>
-                        {serviceState() === "notInstalled" &&
-                          !status().saved && (
-                            <Text class="text-sm text-muted-foreground">
-                              {t("serviceHint")}
-                            </Text>
-                          )}
-                        {serviceState() === "stopped" && (
-                          <Text class="text-sm text-muted-foreground">
-                            {t(online() ? "disconnectFirst" : "serviceIdle")}
-                          </Text>
-                        )}
-                      </View>
-                    </ServicePanel>
-                  )}
-                  {split() && !history().length && !serviceActive() && (
-                    <ServicePanel title={t("address")} variant="inset">
-                      <View class="gap-2">
-                        <Text class="text-foreground">{t("tcpGuide")}</Text>
-                        <Text class="text-sm text-muted-foreground">
-                          {t("inviteGuide")}
-                        </Text>
-                      </View>
-                    </ServicePanel>
-                  )}
-                  {!!history().length &&
-                    (split() ? (
-                      <ServicePanel title={t("logs")} variant="ruled">
-                        <Timeline
-                          label={t("logs")}
-                          variant="ledger"
-                          now=""
-                          events={recent().map(
-                            (e) => e.time + "   " + t(e.state),
-                          )}
-                          current={recent().length - 1}
-                        />
-                      </ServicePanel>
-                    ) : (
-                      <ServicePanel title={t("logs")} variant="ruled">
-                        <View class="gap-1">
-                          {history().slice(0, historyExpanded() ? undefined : 3).map((entry) =>
-                            <Text class="text-sm text-muted-foreground py-1">{entry.time} {t(entry.state)}</Text>
-                          )}
-                          {history().length > 3 && <Button size="small" label={t(historyExpanded() ? "collapseHistory" : "expandHistory")}
-                            onPress={() => historyExpanded.set(!historyExpanded())} />}
-                        </View>
-                      </ServicePanel>
-                    ))}
+                      </AccordionPanel>
+                    </AccordionItem>
+                  </Accordion>}
                 </View>
               </View>
             )}
             {page() === 1 && (
-              <View class="gap-4">
+              <View class="gap-4" style={{ maxWidth: 820 }}>
                 {files.draft() && !selected() && <FilePreview />}
                 {!username() && !code() && (
                   <View class="gap-3">
@@ -1213,75 +1128,67 @@ function App() {
                       label={t("hub")}
                       placeholder="https://hub.example.com"
                       value={hub()}
-                      variant="url"
-                      size="large"
+                      keyboardType="url"
+                      size="lg"
                       onChange={({ value }) => hub.set(value.trim())}
                     />
                     <Button
                       testID="login"
-                      variant="primary"
-                      size="large"
-                      label={t("login")}
+                      variant="default"
+                      size="lg"
                       disabled={busy() || !hub()}
-                      onPress={() => run(login)}
-                    />
+                      onPress={() => run(login)}>{t("login")}</Button>
                   </View>
                 )}
                 {!!code() && (
                   <View class="gap-3">
-                    <Card
+                    <SummaryCard
                       title={code()}
                       body={t("pending")}
                       action={t("open")}
                       onAction={() => openUrl(verification())}
                     />
-                    <Button label={t("cancel")} onPress={cancel} />
+                    <Button variant="outline" onPress={cancel}>{t("cancel")}</Button>
                   </View>
                 )}
                 {!!username() && !selected() && (
                   <View class="gap-3">
-                    <Card
+                    <SummaryCard
                       title={username()}
                       body={hub()}
                     />
-                    <Button label={t("refresh")} disabled={busy()}
-                      onPress={() => run(refresh, "refresh", true)} />
+                    <Button variant="outline" disabled={busy()}
+                      onPress={() => run(refresh, "refresh", true)}>{t("refresh")}</Button>
                     <View
                       class={
                         isAvailable ? "flex-row items-center gap-2" : "gap-2"
                       }
                     >
-                      <Button
+                      <Button variant="outline"
                         class={isAvailable ? "flex-1" : ""}
-                        label={t("register")}
                         disabled={
                           busy() || online() || backgroundActive() || invalidName()
                         }
-                        onPress={() => run(() => connect("register"), "connect")}
-                      />
+                        onPress={() => run(() => connect("register"), "connect")}>{t("register")}</Button>
                       {isAvailable ? (
-                        <ActionIcon
-                          glyph="arrowUpRight"
+                        <IconAction
+                          icon="arrow-right"
                           label={t("console")}
                           onPress={() => openUrl(hub())}
                         />
                       ) : (
-                        <Button
-                          label={t("console")}
-                          onPress={() => openUrl(hub())}
-                        />
+                        <Button variant="outline"
+                          onPress={() => openUrl(hub())}>{t("console")}</Button>
                       )}
                     </View>
-                    <NetworkList
-                      label={t("networks")}
-                      items={networks().map((n) => n.name)}
-                      descriptions={networks().map((n) => n.ipv4_cidr)}
+                    <NetworkRows label={t("networks")}
+                      rows={networks().map((n) => ({ id: n.id, title: n.name, description: n.ipv4_cidr }))}
                       empty={t(networksLoading() ? "loading" : "empty")}
-                      onSelect={({ value }) =>
-                        run(() => inspect(networks()[value]))
-                      }
-                    />
-                    <Button label={t("create")} disabled={busy()} onPress={() => newNetwork.set(true)} />
+                      onSelect={(id) => {
+                        const network = networks().find((item) => item.id === id);
+                        if (network) void run(() => inspect(network));
+                      }} />
+                    <Button variant="outline" disabled={busy()} onPress={() => newNetwork.set(true)}>{t("create")}</Button>
                   </View>
                 )}
                 {selected() && details() && (
@@ -1292,18 +1199,16 @@ function App() {
                       }
                     >
                       {isAvailable ? (
-                        <ActionIcon
-                          glyph="turnBack"
+                        <IconAction
+                          icon="chevron-left"
                           label={t("back")}
                           onPress={() => details.set(null)}
                         />
                       ) : (
-                        <Button
-                          label={t("back")}
-                          onPress={() => details.set(null)}
-                        />
+                        <Button variant="outline"
+                          onPress={() => details.set(null)}>{t("back")}</Button>
                       )}
-                      <Card
+                      <SummaryCard
                         class="flex-1"
                         title={details()!.node.hostname}
                         body={
@@ -1317,21 +1222,25 @@ function App() {
                               : "applying",
                         )}
                       />
-                      <Button label={t("refresh")} size="small" disabled={busy()}
-                        onPress={() => run(() => inspectNode(details()!.node), "refresh", true)} />
+                      <Button variant="outline" size="sm" disabled={busy()}
+                        onPress={() => run(() => inspectNode(details()!.node), "refresh", true)}>{t("refresh")}</Button>
+                      <DropdownMenu align="end" trigger={<Button variant="ghost" iconOnly icon="ellipsis"
+                        accessibilityLabel={t("moreActions")} disabled={busy()} />}>
+                        <DropdownMenuItem variant="destructive" icon="trash-2"
+                          onSelect={() => confirm.set({ action: "remove", label: details()!.node.hostname, node: details()!.node.id })}>
+                          {t("remove")}
+                        </DropdownMenuItem>
+                      </DropdownMenu>
                     </View>
-                    <Button
-                      label={t("copyIp") + " · " + details()!.node.ipv4_addr}
+                    <Button variant="outline"
                       onPress={() =>
                         copy(details()!.node.ipv4_addr)
-                      }
-                    />
+                      }>{t("copyIp") + " · " + details()!.node.ipv4_addr}</Button>
                     {isAvailable && details()!.node.id !== local() && (
                       <View class="flex-row gap-2">
                         {["ssh", "rdp"].map((protocol) => (
-                          <Button
+                          <Button variant="outline"
                             class="flex-1"
-                            label={protocol.toUpperCase()}
                             disabled={busy()}
                             onPress={() =>
                               run(async () => {
@@ -1340,8 +1249,7 @@ function App() {
                                   protocol,
                                 });
                               })
-                            }
-                          />
+                            }>{protocol.toUpperCase()}</Button>
                         ))}
                       </View>
                     )}
@@ -1349,10 +1257,8 @@ function App() {
                       details()!.node.mine &&
                       sharing() && (
                         <View class="gap-3">
-                          <Button
-                            label={t("gateway")}
-                            onPress={() => editing.set(!editing())}
-                          />
+                          <Button variant="outline"
+                            onPress={() => editing.set(!editing())}>{t("gateway")}</Button>
                           {editing() && (
                             <View class="gap-3">
                               <TextField
@@ -1361,13 +1267,13 @@ function App() {
                                 placeholder="192.168.10.0/24"
                                 onChange={({ value }) => subnets.set(value)}
                               />
-                              <Switch
+                              <SettingRow
                                 label={t("provide")}
                                 checked={provide()}
-                                onChange={({ value }) => provide.set(value)}
+                                onChange={({ checked: value }) => provide.set(value)}
                               />
                               {!provide() && (
-                                <Select
+                                <SelectField
                                   label={t("exit")}
                                   value={exitNode()}
                                   items={[
@@ -1391,25 +1297,23 @@ function App() {
                                         value: n.ipv4_addr,
                                       })),
                                   ]}
-                                  onChange={({ value }) => exitNode.set(value)}
+                                  onChange={({ value }) => exitNode.set(value ?? "")}
                                 />
                               )}
                               {sharing()!.dns_allowed && (
-                                <Switch
+                                <SettingRow
                                   label={t("magicDns")}
                                   checked={magic()}
-                                  onChange={({ value }) => magic.set(value)}
+                                  onChange={({ checked: value }) => magic.set(value)}
                                 />
                               )}
-                              <Button
-                                label={t("applyGateway")}
-                                onPress={() => confirmGateway.set(true)}
-                              />
+                              <Button variant="outline"
+                                onPress={() => confirmGateway.set(true)}>{t("applyGateway")}</Button>
                             </View>
                           )}
                         </View>
                       )}
-                    <Card
+                    <SummaryCard
                       title={t("routes")}
                       body={details()!.routes.join("\n") || "—"}
                     />
@@ -1422,9 +1326,9 @@ function App() {
                           ).toLocaleString()}
                       </Text>
                     )}
-                    <Button label={t("effective")} onPress={() => effectiveOpen.set(!effectiveOpen())} />
+                    <Button variant="outline" onPress={() => effectiveOpen.set(!effectiveOpen())}>{t("effective")}</Button>
                     {effectiveOpen() && (
-                    <DescriptionList
+                    <Details
                       title={t("effective")}
                       terms={Object.keys(details()!.config).map((k) =>
                         fields[k] ? t(fields[k]) : k,
@@ -1439,16 +1343,6 @@ function App() {
                       )}
                     />
                     )}
-                    <Button
-                      label={t("remove")} variant="accent" disabled={busy()}
-                      onPress={() =>
-                        confirm.set({
-                          action: "remove",
-                          label: details()!.node.hostname,
-                          node: details()!.node.id,
-                        })
-                      }
-                    />
                   </View>
                 )}
                 {selected() && !details() && (
@@ -1459,29 +1353,33 @@ function App() {
                       }
                     >
                       {isAvailable ? (
-                        <ActionIcon
-                          glyph="turnBack"
+                        <IconAction
+                          icon="chevron-left"
                           label={t("back")}
                           onPress={() => selected.set(null)}
                         />
                       ) : (
-                        <Button
-                          label={t("back")}
-                          onPress={() => selected.set(null)}
-                        />
+                        <Button variant="outline"
+                          onPress={() => selected.set(null)}>{t("back")}</Button>
                       )}
-                      <Card
+                      <SummaryCard
                         class="flex-1"
                         title={selected()!.name}
                         body={selected()!.ipv4_cidr}
                       />
-                      <Button label={t("refresh")} size="small" disabled={busy()}
-                        onPress={() => run(() => inspect(selected()!), "refresh", true)} />
+                      <Button variant="outline" size="sm" disabled={busy()}
+                        onPress={() => run(() => inspect(selected()!), "refresh", true)}>{t("refresh")}</Button>
+                      <DropdownMenu align="end" trigger={<Button variant="ghost" iconOnly icon="ellipsis"
+                        accessibilityLabel={t("moreActions")} disabled={busy()} />}>
+                        <DropdownMenuItem variant="destructive" icon="trash-2"
+                          onSelect={() => confirm.set({ action: "delete", label: selected()!.name, id: selected()!.id })}>
+                          {t("delete")}
+                        </DropdownMenuItem>
+                      </DropdownMenu>
                     </View>
                     {!local() && (
                       <Button
-                        label={t("join")}
-                        variant="primary"
+                        variant="default"
                         disabled={busy()}
                         onPress={() =>
                           run(async () => {
@@ -1489,52 +1387,41 @@ function App() {
                             await call("join", { id: net.id });
                             await inspect(net);
                           })
-                        }
-                      />
+                        }>{t("join")}</Button>
                     )}
                     <TextField
                       label={t("findPeer")}
                       value={query()}
                       onChange={({ value }) => query.set(value)}
                     />
-                    <NetworkList
-                      label={t("nodes")}
-                      items={filtered().map((n) => n.hostname)}
-                      descriptions={filtered().map((n) =>
-                        [
-                          n.id === local() ? t("device") : "",
-                          n.ipv4_addr,
-                          t(n.status),
-                        ]
-                          .filter(Boolean)
-                          .join(" · "),
-                      )}
+                    <NetworkRows label={t("nodes")}
+                      rows={filtered().map((n) => ({
+                        id: n.id, title: n.hostname,
+                        description: [n.id === local() ? t("device") : "", n.ipv4_addr, t(n.status)].filter(Boolean).join(" · "),
+                      }))}
                       empty={t("noNodes")}
-                      onSelect={({ value }) =>
-                        run(() => inspectNode(filtered()[value]))
-                      }
-                    />
+                      onSelect={(id) => {
+                        const node = filtered().find((item) => item.id === id);
+                        if (node) void run(() => inspectNode(node));
+                      }} />
                     {nodes().some((n) => n.id === local() && n.mine) && (
                       <FilePanel />
                     )}
                     {!managed() ? (
-                      <Button
-                        label={t("addDevice")}
+                      <Button variant="outline"
                         disabled={busy()}
-                        onPress={() => run(loadDevices)}
-                      />
+                        onPress={() => run(loadDevices)}>{t("addDevice")}</Button>
                     ) : managed()!.length ? (
                       <View class="gap-2">
-                        <Select
+                        <SelectField
                           label={t("addDevice")}
-                          size="large"
+                          size="lg"
                           items={managed()!}
                           value={device()}
                           placeholder={t("chooseDevice")}
-                          onChange={({ value }) => device.set(value)}
+                          onChange={({ value }) => device.set(value ?? "")}
                         />
-                        <Button
-                          label={t("addDevice")}
+                        <Button variant="outline"
                           disabled={busy() || !device()}
                           onPress={() =>
                             run(async () => {
@@ -1545,27 +1432,16 @@ function App() {
                               });
                               await inspect(net);
                             })
-                          }
-                        />
+                          }>{t("addDevice")}</Button>
                       </View>
                     ) : (
                       <Text class="text-sm text-muted-foreground">
                         {t("noDevices")}
                       </Text>
                     )}
-                    <Card
+                    <SummaryCard
                       title={t("routes")}
                       body={routes().join("\n") || "—"}
-                    />
-                    <Button
-                      label={t("delete")} variant="accent" disabled={busy()}
-                      onPress={() =>
-                        confirm.set({
-                          action: "delete",
-                          label: selected()!.name,
-                          id: selected()!.id,
-                        })
-                      }
                     />
                   </View>
                 )}
@@ -1574,15 +1450,13 @@ function App() {
             {page() === 2 && (
               <View class="gap-4" style={{ maxWidth: 760 }}>
                 <Preferences />
-                <ServicePanel title={t("accountConnection")} variant="ruled">
+                <Section title={t("accountConnection")}>
                 <View class="gap-3">
-                <Switch
+                <SettingRow
                   label={t("remember")}
                   checked={rememberLogin()}
                   disabled={busy()}
-                  on={t("on")}
-                  off={t("off")}
-                  onChange={({ value }) =>
+                  onChange={({ checked: value }) =>
                     run(async () => {
                       await call("remember", { enabled: value });
                       rememberLogin.set(value);
@@ -1595,13 +1469,11 @@ function App() {
                   }
                 />
                 {isAvailable && rememberLogin() && (
-                  <Switch
+                  <SettingRow
                     label={t("resumeStartup")}
                     checked={resumeStartup()}
                     disabled={busy() || serviceActive()}
-                    on={t("on")}
-                    off={t("off")}
-                    onChange={({ value }) => {
+                    onChange={({ checked: value }) => {
                       resumeStartup.set(value);
                       void Storage.setItem("resumeStartup", value ? "1" : "0");
                     }}
@@ -1620,34 +1492,26 @@ function App() {
                   />
                 )}
                 {(username() || status().saved) && (
-                  <Button label={t("logout")} variant="accent" disabled={busy()}
-                    onPress={() => confirmLogout.set(true)} />
+                  <Button variant="ghost" class="self-start" icon="log-out" disabled={busy()}
+                    onPress={() => confirmLogout.set(true)}>{t("logout")}</Button>
                 )}
                 </View>
-                </ServicePanel>
-                <ServicePanel title={t("privacyUpdates")} variant="ruled"><Panel /></ServicePanel>
-                <ServicePanel title={t("about")} variant="ruled">
+                </Section>
+                <Section title={t("privacyUpdates")}><Panel /></Section>
+                <Section title={t("about")}>
                   <Text>{t("version")} {appInfo().version ?? "—"} · EasyTier 2.7.1</Text>
-                </ServicePanel>
+                </Section>
               </View>
             )}
+            </View>
           </Scroll>
-          {!desktop() && (
-            <TabBar
-              label={t("brand")}
-              items={[t("connect"), t("networks"), t("settings")]}
-              glyphs={["link", "grid", "settings"]}
-              current={page()}
-              onChange={({ index }) => {
-                page.set(index);
-                error.set(null);
-              }}
-            />
-          )}
+          {!desktop() && <Navigation current={page()} onChange={navigate} />}
         </View>
       </View>
-      <Toast open={copied()} title={t("copied")} dismiss={t("close")} onClose={() => copied.set(false)} />
-      <Dialog open={newNetwork()} title={t("create")} onClose={() => { if (!busy()) newNetwork.set(false); }}>
+      <Toaster />
+      <Dialog open={newNetwork()} onOpenChange={({ open }) => { if (!open && !busy()) newNetwork.set(false); }}>
+        <DialogContent showCloseButton={false}>
+          <DialogHeader><DialogTitle>{t("create")}</DialogTitle></DialogHeader>
         <View class="gap-3">
                     <TextField
                       label={t("network")}
@@ -1661,8 +1525,7 @@ function App() {
                       value={cidr()}
                       onChange={({ value }) => cidr.set(value.trim())}
                     />
-                    <Button
-                      label={t("create")} variant="primary"
+                    <Button variant="default"
                       disabled={busy() || !network().trim()}
                       onPress={() =>
                         run(async () => {
@@ -1675,12 +1538,12 @@ function App() {
                           await refresh();
                           newNetwork.set(false);
                         })
-                      }
-                    />
-          <Button label={t("cancel")} disabled={busy()} onPress={() => newNetwork.set(false)} />
+                      }>{t("create")}</Button>
+          <Button variant="outline" disabled={busy()} onPress={() => newNetwork.set(false)}>{t("cancel")}</Button>
         </View>
+        </DialogContent>
       </Dialog>
-      <AlertDialog
+      <ConfirmAction
         open={!!pendingService()}
         title={t(
           pendingService() === "install"
@@ -1700,14 +1563,14 @@ function App() {
                 ? "serviceIdle"
                 : "stopServiceHelp",
         )}
-        variant={pendingService() === "stop" || pendingService() === "uninstall" ? "danger" : "confirm"}
+        danger={pendingService() === "stop" || pendingService() === "uninstall"}
         confirm={t(pendingService() === "uninstall" ? "uninstallAction" :
           pendingService() === "stop" ? "stopAction" : "confirm")}
         cancel={t("cancel")}
         onCancel={() => pendingService.set(null)}
         onConfirm={() => run(manageService)}
       />
-      <AlertDialog
+      <ConfirmAction
         open={serveConfirm()}
         title={serveIP() + ":" + port()}
         body={t("portHint")}
@@ -1721,7 +1584,7 @@ function App() {
           );
         }}
       />
-      <AlertDialog
+      <ConfirmAction
         open={confirmGateway()}
         title={t("applyGateway")}
         body={t("gatewayHelp")}
@@ -1730,15 +1593,15 @@ function App() {
         onConfirm={() => run(applyGateway)}
         onCancel={() => confirmGateway.set(false)}
       />
-      <AlertDialog open={confirmLogout()} title={t("logout")} body={t("logoutHelp")}
-        variant="danger" confirm={t("logout")} cancel={t("cancel")}
+      <ConfirmAction open={confirmLogout()} title={t("logout")} body={t("logoutHelp")}
+        danger confirm={t("logout")} cancel={t("cancel")}
         onConfirm={() => { confirmLogout.set(false); void run(logout); }}
         onCancel={() => confirmLogout.set(false)} />
-      <AlertDialog
+      <ConfirmAction
         open={!!confirm()}
         title={t(confirm()?.action ?? "confirm")}
         body={confirm() ? confirm()!.label + "\n" + t(confirm()!.action === "delete" ? "deleteHelp" : "removeHelp") : ""}
-        variant="danger"
+        danger
         confirm={t(confirm()?.action ?? "delete")}
         cancel={t("cancel")}
         onConfirm={() => run(remove)}

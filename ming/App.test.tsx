@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 test("settings and language", async () => {
   const app = await open("./App.tsx", {
-    localeSettings: { languages: ["en"] },
+    width: 1080, platform: "linux", localeSettings: { languages: ["en"] },
   });
   expect(app.texts()).toContain("ming");
   await app.press("Settings");
@@ -67,19 +67,24 @@ for (const runtime of ["foreground", "temporary", "systemService"]) {
     expect(app.texts()).toContain(runtime === "foreground" ? "1.0 KiB" : "1.0 TiB");
     expect(app.texts().some((text) => text.includes("Test-peer"))).toBe(true);
     expect(app.texts().some((text) => text.includes("Relay-only"))).toBe(false);
+    if (runtime === "foreground") {
+      await app.press("Copy IP");
+      await app.waitFor("Copied");
+      expect(app.clipboard()).toBe("10.77.1.2/24");
+    }
   });
 }
-test("ELY palette and stored preferences at compact width", async () => {
+test("updates stored appearance at compact width", async () => {
   const app = await open("./App.tsx", {
     width: 350,
     height: 660,
     storage: { palette: "cyanotype", theme: "2", language: "2" },
   });
   await app.press("Settings");
-  await app.press("CYANOTYPE");
-  await app.press("COBALT");
-  await app.waitUntil(() => app.storage().palette === "cobalt");
-  expect(app.storage().theme).toBe("2");
+  await app.press("Light");
+  await app.waitUntil(() => app.storage().theme === "1");
+  await app.press("id:themeOptions >> System");
+  await app.waitUntil(() => app.storage().theme === "0");
 });
 test("telemetry is opt-in and independent of updates", async () => {
   const app = await open("./App.tsx", {
@@ -169,14 +174,23 @@ test("inspect local node and return without modifying the network", async () => 
   await app.waitFor("Studio");
   await app.press("Studio");
   await app.waitFor("Studio-NAS");
-  expect(app.texts().includes("JOIN")).toBe(false);
+  expect(app.texts().includes("Join")).toBe(false);
   await app.press("Studio-NAS");
   await app.waitFor("192.168.1.0/24");
-  await app.press("BACK");
+  await app.press("Back");
   await app.waitFor("Studio-NAS");
+  await app.press("More actions");
+  await app.press("Delete network");
+  await app.press("Cancel");
+  await app.press("Back");
+  await app.press("Create network");
+  await app.type("label:Network name", "Test workspace");
+  await app.press("Cancel");
   expect(
     calls.includes("telemetry") ||
       calls.includes("remove") ||
+      calls.includes("delete") ||
+      calls.includes("create") ||
       calls.includes("join"),
   ).toBe(false);
 });
@@ -204,7 +218,7 @@ test("manual update check never installs an unsigned build", async () => {
   });
   await app.press("Settings");
   await app.press("id:updates");
-  await app.waitFor("VIEW RELEASE");
+  await app.waitFor("View release");
   expect(app.texts().join(" ").includes("2.0.0")).toBe(true);
   expect(app.layout("DOWNLOAD AND INSTALL ON QUIT")).toBe(null);
 });
@@ -304,11 +318,13 @@ test("desktop service requires consent and prevents duplicate foreground connect
     },
   });
   await app.waitUntil(() => changes.includes("resume"));
+  await app.press("Advanced");
+  if (app.layout("id:installService")?.clipped) await app.scroll("id:content", 300);
   await app.hover("id:installService");
   await app.wait(600);
-  await app.waitFor("text:INSTALL SYSTEM SERVICE");
+  await app.waitFor("text:Install system service");
   await app.press("id:installService");
-  await app.press("CANCEL");
+  await app.press("Cancel");
   expect(changes.join(",")).toBe("resume");
   for (const label of [
     "Install system service",
@@ -323,7 +339,7 @@ test("desktop service requires consent and prevents duplicate foreground connect
           ? "id:uninstallService"
           : "id:powerService",
     );
-    await app.press(label.startsWith("Stop") ? "STOP" : label.startsWith("Uninstall") ? "UNINSTALL" : "CONFIRM");
+    await app.press(label.startsWith("Stop") ? "Stop" : label.startsWith("Uninstall") ? "Uninstall" : "Confirm");
     if (label === "Install system service") {
       await app.waitFor("id:powerService");
       expect(app.layout("id:connect")).toBe(null);
@@ -370,14 +386,13 @@ test("localized desktop tooltips and keyboard", async () => {
   expect(app.texts()).toContain("断开");
   await app.press("设置");
   await app.press("English");
-  await app.press("Connect");
-  await app.hover("id:installService");
+  await app.press("Connection");
   await app.hover("id:disconnect");
   await app.wait(600);
-  await app.waitFor("text:DISCONNECT");
+  await app.waitFor("text:Disconnect");
   await app.press("id:togglePort");
   await app.hover("id:disconnect");
   await app.hover("id:togglePort");
   await app.wait(600);
-  await app.waitFor("text:CANCEL");
+  await app.waitFor("text:Cancel");
 });

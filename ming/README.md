@@ -1,14 +1,14 @@
 # 鸣台 · ming
 
-鸣台是 MingHub 的图形客户端，使用 NSH、ELY 和 EasyTier。终端客户端 `ming-cli` 与图形版共享 Rust 连接核心和中英文词典。
+鸣台是 MingHub 的图形客户端，使用 NSH、nsh-longbridge 和 EasyTier。终端客户端 `ming-cli` 与图形版共享 Rust 连接核心和中英文词典。
 
-[下载鸣台 0.1.7](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.7) · [平台验证范围](REVIEW.md)
+[下载鸣台 0.1.10](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.10) · [平台验证范围](REVIEW.md)
 
 推荐配合 MingHub 0.3.25 或更新版本使用。Android 包使用调试签名，iOS 包未签名，两者仅供测试。
 
 | 查看实时速率、延迟和连接路径 | 查找在线设备与子网路由 |
 | --- | --- |
-| ![查看实时速率、延迟和连接路径](../docs/screenshots/ming-overview-v0.1.7.png) | ![查找在线设备与子网路由](../docs/screenshots/ming-list-v0.1.7.png) |
+| ![查看实时速率、延迟和连接路径](../docs/screenshots/ming-overview-v0.1.10.png) | ![查找在线设备与子网路由](../docs/screenshots/ming-list-v0.1.10.png) |
 
 ## 接入一台设备
 
@@ -37,14 +37,16 @@ TCP 链接 `tcp://host:22020/token` 和对应二维码包含长期凭据，请�
 
 桌面端默认通过系统密钥库保存登录，可在「设置」关闭。Linux 桌面需要 Secret Service。移动端可手动启用保存，Android 通过 Keystore 加密。CLI 保存到当前用户的配置目录，Linux 默认为 `~/.config/ming/console-session.json`，也支持 `MING_CLI_HOME`。升级后如果旧会话失效，重新登录一次即可。桌面支持登录时启动和最小化到托盘。使用系统 TUN 需要相应网络权限，Windows 还需要同架构 Wintun。
 
-| 查看同账号设备的文件传输进度 | 设置主题、托盘与右键菜单 |
+![桌面端外观、后台与账号设置](../docs/screenshots/ming-settings-v0.1.10.png)
+
+| 连接与状态 | 文件收发 |
 | --- | --- |
-| ![查看同账号设备的文件传输进度](../docs/screenshots/ming-receive-v0.1.7.png) | ![设置主题、托盘与右键菜单](../docs/screenshots/ming-settings-v0.1.7.png) |
+| <img src="../docs/screenshots/ming-mobile-v0.1.10.png" width="300" alt="连接页的窄屏深色布局和底部导航"> | <img src="../docs/screenshots/ming-receive-v0.1.10.png" width="300" alt="窄屏深色布局的文件接收进度"> |
 
 ### 后台连接
 
 - 只在登录后连接时，打开「登录时启动」，在安全保存凭据后选「打开鸣台时恢复连接」。打开托盘后，最小化或关闭窗口可保留会话，从托盘退出会断开前台连接。
-- 需要重启后自动接入时，连接一次，在「系统服务」点加号安装并批准系统授权。服务接管同一设备，应用退出后会继续运行。服务运行状态与网络连通性分开判断。停止服务后可以手动连接。卸载会删除服务的程序副本和独立凭据，退出账号只清除当前用户的登录信息。更新服务程序或更换接入链接时请卸载再安装。
+- 需要重启后自动接入时，连接一次，在「连接 → 高级 → 系统服务」点加号安装并批准系统授权。服务接管同一设备，应用退出后会继续运行。服务运行状态与网络连通性分开判断。停止服务后可以手动连接。卸载会删除服务的程序副本和独立凭据，退出账号只清除当前用户的登录信息。更新服务程序或更换接入链接时请卸载再安装。
 - Linux 需要 TUN 时可选「授权并重连」，由 systemd 和 Polkit 为本次网络进程授予 CAP_NET_ADMIN。请确认系统存在 /dev/net/tun，桌面会话有授权代理。图形版安装服务需要 pkexec。
 
 ## 终端

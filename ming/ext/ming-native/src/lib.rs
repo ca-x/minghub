@@ -4,8 +4,6 @@ mod files;
 mod linux;
 #[cfg(feature = "gui")]
 mod menu;
-#[cfg(feature = "gui")]
-use {ely_nsh_ui as _, nsh_extra as _, nsh_icon as _, nsh_icon_lucide as _};
 #[cfg(target_os = "android")]
 mod android;
 mod console;

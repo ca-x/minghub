@@ -43,7 +43,7 @@ for (const [width, height, platform] of [
           throw Error(key + " " + JSON.stringify(r));
       }
       for (const key of ["id:paste", "id:connect", "Networks", "Settings"])
-        visible(key, mobile ? 44 : 40);
+        visible(key, mobile ? 48 : 36);
       if (mobile) visible("id:scan", 44);
       else expect(app.layout("id:scan")).toBe(null);
       await app.press("id:paste");
@@ -51,10 +51,9 @@ for (const [width, height, platform] of [
       visible("text:" + endpoint);
       expect(app.texts().join(" ").includes("0023f975")).toBe(false);
       await app.press("Networks");
-      visible("id:login", 44);
+      visible("id:login", mobile ? 48 : 36);
       await app.press("Settings");
       for (const key of [
-        "CYANOTYPE",
         "English",
         "Dark",
       ])

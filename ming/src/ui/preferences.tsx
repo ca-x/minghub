@@ -9,7 +9,8 @@ import {
 } from "nsh";
 import { setLocale, t } from "nsh/i18n";
 import { Application, isAvailable, Tray, type WindowRef } from "nsh/desktop";
-import { SegmentedControl, Select, Switch, Themes } from "ely/ui";
+import { Field, FieldLabel, RadioGroup, RadioGroupItem, setTranslator } from "nsh-longbridge";
+import { Section, SettingRow } from "./controls";
 import mark from "../../assets/mark.png";
 
 export const findPeer = signal(false);
@@ -47,23 +48,6 @@ export function restore() {
   main?.focus();
 }
 
-const palettes = Themes.list();
-const palette = signal("cyanotype");
-const applying = signal(false);
-async function applyPalette(id: string) {
-  if (!palettes.some((item) => item.id === id) || applying()) return;
-  applying.set(true);
-  try {
-    await Themes.set(id);
-    palette.set(id);
-    await Storage.setItem("palette", id);
-  } catch {
-    failure.set(true);
-  } finally {
-    applying.set(false);
-  }
-}
-
 const themes = ["system", "light", "dark"] as const;
 const languages = [null, "zh-CN", "en"] as const;
 const theme = signal(0),
@@ -84,8 +68,10 @@ function store(key: string, value: number) {
   Storage.setItem(key, String(value)).catch(() => failure.set(true));
 }
 export function preferences() {
-  Storage.getItem("palette").then((id) => {
-    if (id) void applyPalette(id);
+  effect(() => {
+    const chinese = t("brand") === "鸣台";
+    const translations: Record<string, string> = { close: "关闭", loading: "加载中", "close-toast": "关闭提示" };
+    setTranslator((key) => chinese ? translations[key] ?? null : null);
   });
   for (const key of ["theme", "language"] as const) {
     Storage.getItem(key).then((value) => {
@@ -129,47 +115,27 @@ export function preferences() {
 export function Preferences() {
   return (
     <View class="gap-4">
-      <Text class="font-semibold text-foreground">{t("appearanceLanguage")}</Text>
-      <Select
-        label={t("palette")}
-        size="large"
-        value={palette()}
-        disabled={applying()}
-        items={palettes.map((item) => ({
-          value: item.id,
-          title: t("brand") === "鸣台" ? item.zh : item.name,
-        }))}
-        onChange={({ value }) => applyPalette(value || "cyanotype")}
-      />
-      <SegmentedControl
-        label={t("theme")}
-        items={[t("system"), t("light"), t("dark")]}
-        value={theme()}
-        size="large"
-        onChange={({ index }) => {
-          choose("theme", index);
-          store("theme", index);
-        }}
-      />
-      <SegmentedControl
-        label={t("language")}
-        items={[t("system"), "简体中文", "English"]}
-        value={language()}
-        size="large"
-        onChange={({ index }) => {
-          choose("language", index);
-          store("language", index);
-        }}
-      />
+      <Section title={t("appearanceLanguage")}>
+        {(["theme", "language"] as const).map((key) => (
+          <Field>
+            <FieldLabel><Text class="text-sm font-medium text-foreground">{t(key)}</Text></FieldLabel>
+            <RadioGroup testID={key + "Options"} accessibilityLabel={t(key)} value={String(key === "theme" ? theme() : language())}
+              class="flex-row flex-wrap gap-3" onChange={({ value }) => {
+                choose(key, Number(value));
+                store(key, Number(value));
+              }}>
+              {(key === "theme" ? [t("system"), t("light"), t("dark")] : [t("system"), "简体中文", "English"])
+                .map((title, index) => <RadioGroupItem value={String(index)}>{title}</RadioGroupItem>)}
+            </RadioGroup>
+          </Field>
+        ))}
+      </Section>
       {isAvailable && (
-        <View class="gap-3">
-          <Text class="font-semibold text-foreground">{t("startupBackground")}</Text>
-          <Switch
+        <Section title={t("startupBackground")}>
+          <SettingRow
             label={t("startup")}
-            on={t("on")}
-            off={t("off")}
             checked={startup()}
-            onChange={async ({ value }) => {
+            onChange={async ({ checked: value }) => {
               try {
                 await Application.setLaunchAtLogin(value);
                 startup.set(await Application.launchAtLogin());
@@ -179,25 +145,21 @@ export function Preferences() {
               }
             }}
           />
-          <Switch
+          <SettingRow
             label={t("tray")}
-            on={t("on")}
-            off={t("off")}
             checked={tray()}
-            onChange={({ value }) => {
+            onChange={({ checked: value }) => {
               tray.set(value);
               store("tray", Number(value));
             }}
           />
-          <Switch
+          <SettingRow
             label={t("menuSend")}
             checked={menuSend()}
             disabled={changing()}
-            on={t("on")}
-            off={t("off")}
-            onChange={({ value }) => menu(value)}
+            onChange={({ checked: value }) => menu(value)}
           />
-        </View>
+        </Section>
       )}
       {failure() && <Text class="text-destructive">{t("failed")}</Text>}
     </View>

@@ -2,16 +2,8 @@
   "version": 2,
   "packages": [
     {
-      "name": "ely-nsh-ui",
-      "version": "0.3.1",
-      "source": "crates.io",
-      "checksum": "sha256-8cb3443cbd0572578fba62a107f37e9b2e00552bfa2aef8c5b5ec2397248565e",
-      "dir": "ely-nsh-ui/0.3.1",
-      "module": "ely/ui"
-    },
-    {
       "name": "ming-native",
-      "version": "0.1.9",
+      "version": "0.1.10",
       "path": "ext/ming-native",
       "module": "ming-native"
     },
@@ -24,26 +16,12 @@
       "module": "nsh-extra"
     },
     {
-      "name": "nsh-icon",
-      "version": "0.2.5",
-      "source": "crates.io",
-      "checksum": "sha256-a432f0b1c3d327f27edc24ceef7cb7b7c964f1eea99ef06e311978ac7d2e81cf",
-      "dir": "nsh-icon/0.2.5",
-      "module": "nsh-icon"
-    },
-    {
-      "name": "nsh-icon-lucide",
-      "version": "0.2.5",
-      "source": "crates.io",
-      "checksum": "sha256-a8ca069318be77d76a5a703c8bd88d9160d388a19266fb59dc42de152ff3e163",
-      "dir": "nsh-icon-lucide/0.2.5",
-      "module": "nsh-icon-lucide/native",
-      "exports": {
-        "nsh-icon-lucide": "tsx/index.ts"
-      },
-      "dependencies": [
-        "nsh-icon"
-      ]
+      "name": "nsh-longbridge",
+      "version": "0.1.0",
+      "source": "git+https://github.com/longbridge/nsh-longbridge?rev=abffc0390a413a874eb58b302a2d22a7fa09b2ee",
+      "commit": "abffc0390a413a874eb58b302a2d22a7fa09b2ee",
+      "dir": "github.com/longbridge/nsh-longbridge/abffc0390a41",
+      "module": "nsh-longbridge"
     }
   ]
 }

@@ -3,7 +3,8 @@ import { t } from "nsh/i18n";
 import { Application, isAvailable } from "nsh/desktop";
 import { Ming } from "ming-native";
 import { Share } from "nsh-extra";
-import { Button, Card, ProgressBar, Select } from "ely/ui";
+import { Button, Progress } from "nsh-longbridge";
+import { SelectField, SummaryCard } from "./controls";
 import { restore } from "./preferences";
 
 type Draft = { name: string; size: number; digest: string };
@@ -177,7 +178,7 @@ export function transfers(
   function Preview() {
     return (
       <View class="gap-2">
-        <Card
+        <SummaryCard
           title={draft()?.name ?? ""}
           body={bytes(draft()?.size ?? 0) + " · " + t("chooseNetwork")}
           action={t("cancel")}
@@ -189,10 +190,9 @@ export function transfers(
   function Panel() {
     return (
       <View class="gap-3">
-        <Button
-          label={open() ? t("closeFiles") : t("fileTransfer")}
-          onPress={() => open.set(!open())}
-        />
+        <Button variant="outline"
+          expandable expanded={open()} iconEnd={open() ? "chevron-up" : "chevron-down"}
+          onPress={() => open.set(!open())}>{open() ? t("closeFiles") : t("fileTransfer")}</Button>
         {open() && (
           <View class="gap-3">
             <Text class="text-sm text-muted-foreground">
@@ -204,10 +204,10 @@ export function transfers(
             {!!limit() && !sending() && (
               <View class="gap-2">
                 {!draft() ? (
-                  <Button label={t("chooseFile")} onPress={() => run(pick)} />
+                  <Button variant="outline" onPress={() => run(pick)}>{t("chooseFile")}</Button>
                 ) : (
                   <View class="gap-2">
-                    <Card
+                    <SummaryCard
                       title={draft()!.name}
                       body={bytes(draft()!.size)}
                       action={t("cancel")}
@@ -217,21 +217,19 @@ export function transfers(
                       <Text class="text-destructive">{t("fileSize")}</Text>
                     ) : (
                       <View class="gap-2">
-                        <Select
+                        <SelectField
                           label={t("recipient")}
                           items={recipients()}
                           value={target()}
                           placeholder={t("chooseDevice")}
-                          onChange={({ value }) => target.set(value)}
+                          onChange={({ value }) => target.set(value ?? "")}
                         />
                         <Button
-                          variant="primary"
+                          variant="default"
                           disabled={
                             !recipients().some((x) => x.value === target())
                           }
-                          label={t("sendFile")}
-                          onPress={() => run(send)}
-                        />
+                          onPress={() => run(send)}>{t("sendFile")}</Button>
                       </View>
                     )}
                   </View>
@@ -240,7 +238,7 @@ export function transfers(
             )}
             {items().map((item) => (
               <View class="gap-2">
-                <Card
+                <SummaryCard
                   title={item.name}
                   body={[
                     peers().find(
@@ -265,14 +263,16 @@ export function transfers(
                   }
                 />
                 {item.accepted && item.size > 0 && (
-                  <ProgressBar label={item.name}
-                    value={100 * (downloading()?.id === item.id ? downloading()!.offset : item.offset) / item.size}
-                    format={bytes(downloading()?.id === item.id ? downloading()!.offset : item.offset) + " / " + bytes(item.size)} />
+                  <Progress accessibilityLabel={item.name}
+                    value={100 * (downloading()?.id === item.id ? downloading()!.offset : item.offset) / item.size}>
+                    <Text class="text-sm text-muted-foreground tabular-nums">
+                      {bytes(downloading()?.id === item.id ? downloading()!.offset : item.offset) + " / " + bytes(item.size)}
+                    </Text>
+                  </Progress>
                 )}
                 {item.to === local() &&
                   (!item.accepted || item.offset === item.size) && (
-                    <Button
-                      label={t(item.accepted ? pausedDownload() === item.id ? "resumeDownload" : "saveFile" : "acceptFile")}
+                    <Button variant="outline"
                       disabled={!!downloading()}
                       onPress={() =>
                         run(async () => {
@@ -282,16 +282,15 @@ export function transfers(
                             await poll();
                           }
                         })
-                      }
-                    />
+                      }>{t(item.accepted ? pausedDownload() === item.id ? "resumeDownload" : "saveFile" : "acceptFile")}</Button>
                   )}
               </View>
             ))}
             {!!saved() && (
               <View class="gap-1">
                 <Text class="text-sm text-foreground">{saved()}</Text>
-                {isAvailable && <Button size="small" label={t("openFolder")}
-                  onPress={() => run(async () => { await call("openDownloads"); })} />}
+                {isAvailable && <Button variant="outline" size="sm"
+                  onPress={() => run(async () => { await call("openDownloads"); })}>{t("openFolder")}</Button>}
               </View>
             )}
           </View>
