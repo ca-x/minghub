@@ -2,13 +2,33 @@
 
 鸣台是 MingHub 的图形客户端，使用 NSH、nsh-longbridge 和 EasyTier。终端客户端 `ming-cli` 与图形版共享 Rust 连接核心和中英文词典。
 
-[下载鸣台 0.1.14](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.14) · [平台验证范围](REVIEW.md)
+[下载鸣台 0.1.15](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.15) · [平台验证范围](REVIEW.md)
 
 推荐配合 MingHub 0.3.25 或更新版本使用。Android 包使用调试签名，iOS 包未签名，两者仅供测试。
 
-| 查看实时速率、延迟和连接路径 | 查找在线设备与子网路由 |
+## 界面预览
+
+鸣台 0.1.15 在 Linux 上的原生界面，使用示例数据。
+
+| 接入设备 | 控制台登录 |
 | --- | --- |
-| ![查看实时速率、延迟和连接路径](../docs/screenshots/ming-overview-v0.1.10.png) | ![查找在线设备与子网路由](../docs/screenshots/ming-list-v0.1.10.png) |
+| ![接入设备](../docs/screenshots/ming-setup-v0.1.15.png) | ![控制台登录](../docs/screenshots/ming-login-v0.1.15.png) |
+
+| 连接与切换 | 网络列表 |
+| --- | --- |
+| ![连接与切换](../docs/screenshots/ming-overview-v0.1.15.png) | ![网络列表](../docs/screenshots/ming-networks-v0.1.15.png) |
+
+| 设备列表 | 设备详情 |
+| --- | --- |
+| ![设备列表](../docs/screenshots/ming-list-v0.1.15.png) | ![设备详情](../docs/screenshots/ming-device-v0.1.15.png) |
+
+| 文件收发 | 设置 |
+| --- | --- |
+| ![文件收发](../docs/screenshots/ming-receive-v0.1.15.png) | ![设置](../docs/screenshots/ming-settings-v0.1.15.png) |
+
+| 关于 | 窄屏连接 |
+| --- | --- |
+| ![关于](../docs/screenshots/ming-about-v0.1.15.png) | <img src="../docs/screenshots/ming-mobile-v0.1.15.png" width="280" alt="窄屏深色连接页"> |
 
 ## 接入一台设备
 
@@ -33,15 +53,11 @@ TCP 链接 `tcp://host:22020/token` 和对应二维码包含长期凭据，请�
 
 ## 账号与桌面设置
 
-在「网络」中输入控制台地址，用浏览器确认授权码。选择注册本机后等待首次心跳，再选择网络加入。还可以添加已注册设备，查看节点配置与子网路由，移除节点或删除网络。新建网络时网段可留空自动分配，也可指定尚未使用的私有 IPv4 `/24` 网段。移除和删除影响服务端，请核对确认框中的名称。
+在「网络」中输入控制台地址，在浏览器打开的控制台内核对设备码并确认授权。选择注册本机后等待首次心跳，再选择网络加入。还可以添加已注册设备，查看节点配置与子网路由，移除节点或删除网络。新建网络时网段可留空自动分配，也可指定尚未使用的私有 IPv4 `/24` 网段。移除和删除影响服务端，请核对确认框中的名称。
+
+前台连接成功后，在「连接」页点切换框旁的加号可以添加接入配置。选择另一项并确认后，鸣台会用该配置重新连接。开启记住登录后，接入配置会保存到系统凭据库。系统服务运行时，先停止服务才能用前台配置切换。
 
 桌面端默认通过系统密钥库保存登录，可在「设置」关闭。Linux 桌面需要 Secret Service。移动端可手动启用保存，Android 通过 Keystore 加密。CLI 保存到当前用户的配置目录，Linux 默认为 `~/.config/ming/console-session.json`，也支持 `MING_CLI_HOME`。升级后如果旧会话失效，重新登录一次即可。桌面支持登录时启动和最小化到托盘。使用系统 TUN 需要相应网络权限，Windows 还需要同架构 Wintun。
-
-![桌面端外观、后台与账号设置](../docs/screenshots/ming-settings-v0.1.10.png)
-
-| 连接与状态 | 文件收发 |
-| --- | --- |
-| <img src="../docs/screenshots/ming-mobile-v0.1.10.png" width="300" alt="连接页的窄屏深色布局和底部导航"> | <img src="../docs/screenshots/ming-receive-v0.1.10.png" width="300" alt="窄屏深色布局的文件接收进度"> |
 
 ### 后台连接
 

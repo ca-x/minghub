@@ -1,4 +1,11 @@
 {
+  "switchConnection": "切换连接",
+  "addConnection": "添加连接",
+  "connectionName": "连接名称",
+  "switchConnectionHelp": "这会切换本机当前连接。",
+  "copyMagicDns": "复制 Magic DNS 地址",
+  "highLatency": "高延迟",
+  "switchNetwork": "切换网络",
   "moreActions": "更多操作",
   "setupHelp": "接入帮助",
   "joinNetworkTitle": "接入网络",

@@ -1,4 +1,4 @@
-import { platform, signal, Text, View } from "nsh";
+import { createMotion, effect, platform, reduceMotion, signal, Text, token, View } from "nsh";
 import { Area, Line, Plot } from "nsh/base/plot";
 import {
   Alert, AlertDescription, AlertDialog, AlertDialogAction, AlertDialogCancel,
@@ -6,7 +6,7 @@ import {
   AlertDialogTitle, Badge, Button, Card, CardAction, CardContent, CardDescription,
   CardHeader, CardTitle, DescriptionDetails, DescriptionItem, DescriptionList,
   DescriptionTerm, Empty, EmptyHeader, EmptyTitle, Field, FieldContent,
-  FieldDescription, FieldError, FieldLabel, Input, Select, Switch, Tooltip,
+  FieldDescription, FieldError, FieldLabel, Icon, Input, Select, Switch, Tooltip,
   type IconName, type InputProps, type SelectProps, type SwitchProps,
 } from "nsh-longbridge";
 
@@ -154,24 +154,67 @@ export function EmptyResults(props: { title: string }) {
   return <Empty class="py-4"><EmptyHeader><EmptyTitle>{props.title}</EmptyTitle></EmptyHeader></Empty>;
 }
 
+export function CopyAddress(props: { label: string; value: string; copyLabel: string; copy: (value: string) => void }) {
+  return <View class="gap-1">
+    <Text class="text-sm text-muted-foreground">{props.label}</Text>
+    <View class="flex-row items-center rounded-md border border-border bg-muted pl-3 gap-2">
+      <Text class="flex-1 min-w-0 text-sm text-foreground tabular-nums">{props.value}</Text>
+      <IconAction icon="copy" label={props.copyLabel} onPress={() => props.copy(props.value)} />
+    </View>
+  </View>;
+}
+
+export function PulseIcon(props: { icon: IconName; tone?: "success" | "warning" | "muted"; sample?: string | number | null }) {
+  const motion = createMotion();
+  let previous = props.sample;
+  effect(() => {
+    const sample = props.sample;
+    if (sample != null && sample !== previous && !reduceMotion()) {
+      void motion.play({
+        duration: token("duration"), easing: "easeOut",
+        keyframes: [{ opacity: 0.55 }, { opacity: 1 }],
+      });
+    }
+    previous = sample;
+  });
+  return <View style={motion.style}>
+    <Icon name={props.icon} size="sm" class={props.tone === "success" ? "text-success" :
+      props.tone === "warning" ? "text-warning" : "text-muted-foreground"} />
+  </View>;
+}
+
+export type DeviceHealth = { label: string; tone: "success" | "warning" | "muted"; heartbeat?: number };
+export function DeviceStatus(props: { health: DeviceHealth }) {
+  return <View class="flex-row items-center gap-2">
+    <PulseIcon icon={props.health.tone === "warning" ? "triangle-alert" : props.health.tone === "muted" ? "minus" : "activity"}
+      tone={props.health.tone} sample={props.health.tone === "success" ? props.health.heartbeat : undefined} />
+    <Text class={props.health.tone === "success" ? "text-sm text-success" :
+      props.health.tone === "warning" ? "text-sm text-warning" : "text-sm text-muted-foreground"}>{props.health.label}</Text>
+  </View>;
+}
+
 export function NetworkRows(props: {
-  label: string; rows: { id: string; title: string; description: string }[];
+  label: string; rows: { id: string; title: string; description: string; health?: DeviceHealth }[];
   empty: string; onSelect: (id: string) => void;
 }) {
   return (
     <View class="gap-1" accessibilityLabel={props.label}>
       {props.rows.length === 0 && <EmptyResults title={props.empty} />}
-      {props.rows.map((row) => (
+      <Each of={props.rows} key={(row) => row.id}>
+        {(row) => (
           <Button variant="ghost" iconEnd="chevron-right"
-            class="w-full justify-between rounded-md px-3 py-2 border-b border-border transition-colors duration-fast hover:bg-muted active:bg-accent"
-            style={{ minHeight: 56, height: "auto" }} accessibilityLabel={row.title}
-            onPress={() => props.onSelect(row.id)}>
+            class="w-full justify-between rounded-md px-3 py-2 border-b border-border transition-colors duration-150 hover:bg-muted active:bg-accent"
+            style={{ minHeight: 56, height: "auto" }} accessibilityLabel={row().title}
+            accessibilityDescription={[row().description, row().health?.label].filter(Boolean).join(" · ")}
+            onPress={() => props.onSelect(row().id)}>
             <View class="flex-1 min-w-0 gap-1">
-              <Text class="text-sm font-bold text-foreground truncate">{row.title}</Text>
-              <Text class="text-sm text-muted-foreground truncate">{row.description}</Text>
+              <Text class="text-sm font-bold text-foreground truncate">{row().title}</Text>
+              <Text class="text-sm text-muted-foreground truncate">{row().description}</Text>
+              {row().health && <DeviceStatus health={row().health!} />}
             </View>
           </Button>
-      ))}
+        )}
+      </Each>
     </View>
   );
 }
@@ -190,7 +233,10 @@ export function TrafficRate(props: { label: string; values: number[]; upload?: b
   const latest = () => (props.values.at(-1) ?? 0).toFixed(1) + " KiB/s";
   return (
     <View class="flex-1 gap-1 rounded-lg bg-muted px-3 py-2">
-      <Text class="text-sm text-muted-foreground">{props.label}</Text>
+      <View class="flex-row items-center gap-2">
+        <PulseIcon icon={props.upload ? "chevron-up" : "chevron-down"} sample={latest()} />
+        <Text class="text-sm text-muted-foreground">{props.label}</Text>
+      </View>
       <Text class="text-lg font-bold text-foreground tabular-nums">{latest()}</Text>
       <Plot data={props.values.map((rate, index) => ({ index, rate }))} x="index" y="rate"
         yScale={{ type: "linear", domain: [0, Math.max(1, ...props.values)] }}

@@ -27,10 +27,15 @@ pub struct Snapshot {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Instance {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub magic_dns_domain: Option<String>,
     pub ip: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(alias = "magic_dns_name", skip_serializing_if = "Option::is_none")]
     pub magic_dns_name: Option<String>,
     pub running: bool,
     pub rx: u64,

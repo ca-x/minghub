@@ -27,13 +27,13 @@ import { Camera } from "nsh-extra";
 import {
   Accordion, AccordionItem, AccordionPanel, AccordionTrigger, Badge, Button,
   Card, CardContent, Dialog, DialogContent, DialogHeader, DialogTitle,
-  DropdownMenu, DropdownMenuItem,
+  DropdownMenu, DropdownMenuItem, Tooltip,
   Icon, Toaster, toast, type IconName,
 } from "nsh-longbridge";
 import {
-  ConfirmAction, Details, EmptyResults, IconAction, NetworkRows, Notice,
+  ConfirmAction, CopyAddress, Details, DeviceStatus, EmptyResults, IconAction, NetworkRows, Notice, PulseIcon,
   Section, SelectField, SettingRow, SetupLinkField, SummaryCard,
-  TextField, TrafficRate,
+  TextField, TrafficRate, type DeviceHealth,
 } from "./src/ui/controls";
 import { Ming } from "ming-native";
 import mark from "./assets/mark.png";
@@ -61,6 +61,9 @@ type Instance = {
   id: string;
   ip: string | null;
   magicDnsName?: string;
+  magic_dns_name?: string;
+  magicDnsDomain?: string;
+  networkName?: string;
   rx: number;
   tx: number;
   latency: number | null;
@@ -77,8 +80,10 @@ type Status = {
   endpoint?: string;
   rows?: Instance[];
   saved?: boolean;
+  profiles?: { id: string; label: string; endpoint: string }[];
+  selectedProfile?: string | null;
 };
-type NetworkRow = { id: string; name: string; ipv4_cidr: string };
+type NetworkRow = { id: string; name: string; ipv4_cidr: string; network_name?: string; magic_dns_domain?: string };
 type Node = {
   mine?: boolean;
   seen?: number;
@@ -142,6 +147,7 @@ const bytes = (n: number) => {
   }
   return (index === 0 ? n : n.toFixed(1)) + " " + units[index];
 };
+const localDns = (row: Instance) => row.magicDnsName ?? row.magic_dns_name;
 const mobile = platform.os === "android" || platform.os === "ios";
 
 const destinations = [
@@ -159,8 +165,8 @@ function Navigation(props: { sidebar?: boolean; current: number; onChange: (inde
           size={props.sidebar ? "md" : "lg"}
           icon={props.sidebar ? entry.icon : undefined}
           class={props.sidebar
-            ? props.current === index ? "justify-start bg-accent transition-colors duration-fast" : "justify-start transition-colors duration-fast"
-            : props.current === index ? "flex-1 px-0 bg-accent transition-colors duration-fast" : "flex-1 px-0 transition-colors duration-fast"}
+            ? props.current === index ? "justify-start bg-accent transition-colors duration-150" : "justify-start transition-colors duration-150"
+            : props.current === index ? "flex-1 px-0 bg-accent transition-colors duration-150" : "flex-1 px-0 transition-colors duration-150"}
           style={props.sidebar ? undefined : { minHeight: 52, height: "auto" }}
           accessibilityLabel={t(entry.title)} onPress={() => props.onChange(index)}>
           {props.sidebar ? <Text class="text-sm font-medium text-foreground">{t(entry.title)}</Text> :
@@ -188,38 +194,43 @@ function LocalConnection(props: {
     value == null ? "—" : (value / 1000).toFixed(1) + " ms";
   return (
     <View class="gap-3" testID="localConnection">
-      {rows().filter((row) => row.ip).map((row) => (
-        <View class="flex-row flex-wrap items-center gap-2">
-          <Text class="text-2xl font-bold text-foreground">{ipv4Address(row.ip!)}</Text>
-          <Button variant="outline" size="sm" onPress={() => props.copy(ipv4Address(row.ip!))}>{t("copyIp")}</Button>
+      <View class="flex-row items-center gap-2">
+        <Text class="flex-1 text-lg font-bold text-foreground">{props.snapshot.name ?? props.fallbackName ?? "—"}</Text>
+        <View accessibilityLabel={t(props.snapshot.runtime === "systemService" ? "systemService" :
+          props.snapshot.runtime === "temporary" ? "localDaemon" : "foreground")}
+          tooltip={<Tooltip>{t(props.snapshot.runtime === "systemService" ? "systemService" :
+            props.snapshot.runtime === "temporary" ? "localDaemon" : "foreground")}</Tooltip>}>
+          <Icon name={props.snapshot.runtime === "systemService" ? "settings" : "activity"} class="text-muted-foreground" />
         </View>
-      ))}
-      {rows().filter((row) => row.magicDnsName).map((row) => (
-        <View class="gap-1">
-          <Text class="text-sm text-muted-foreground">{t("magicDnsAddress")}</Text>
-          <Button variant="outline" class="self-start" iconEnd="copy"
-            onPress={() => props.copy(row.magicDnsName!)}>{row.magicDnsName}</Button>
-          {row.ip && <Text class="text-sm text-muted-foreground">{t("ipv4")} · {ipv4Address(row.ip)}</Text>}
-        </View>
-      ))}
+      </View>
+      {rows().map((row) => <View class="gap-2">
+        {row.ip && <CopyAddress label={t("ipv4")} value={ipv4Address(row.ip)} copyLabel={t("copyIp")} copy={props.copy} />}
+        {localDns(row) && <CopyAddress label={t("magicDnsAddress")} value={localDns(row)!}
+          copyLabel={t("copyMagicDns")} copy={props.copy} />}
+      </View>)}
       {platform.os === "windows" && props.snapshot.runtime !== "systemService" &&
-        rows().some((row) => row.magicDnsName) && (
+        rows().some((row) => localDns(row)) && (
           <Notice message={t("magicDnsWindowsServiceHint")} />
         )}
       {props.controls}
       {props.traffic}
-      <Details columns={2}
-        terms={[t("name"), t("runMode")]}
-        details={[
-          props.snapshot.name ?? props.fallbackName ?? "—",
-          t(props.snapshot.runtime === "temporary" ? "localDaemon" :
-            props.snapshot.runtime === "systemService" || !props.fallbackName ? "systemService" : "foreground"),
-        ]} />
-      <Details columns={1} terms={[t("configServer")]} details={[props.snapshot.endpoint ?? "—"]} />
       {rows().map((row) => (
-        <Details columns={3} terms={[t("latency"), t("received"), t("sent")]}
-          details={[latency(row.latency), bytes(row.rx), bytes(row.tx)]} />
+        <View class="gap-2">
+          <View class="flex-row items-center gap-2">
+            <PulseIcon icon="activity" sample={row.latency} />
+            <Text class="text-sm text-muted-foreground">{t("latency")}</Text>
+            <Text class="text-sm text-foreground tabular-nums">{latency(row.latency)}</Text>
+          </View>
+          <Details columns={2} terms={[t("received"), t("sent")]} details={[bytes(row.rx), bytes(row.tx)]} />
+        </View>
       ))}
+      {props.snapshot.endpoint && <Accordion>
+        <AccordionItem value="config-server">
+          <AccordionTrigger>{t("configServer")}</AccordionTrigger>
+          <AccordionPanel><Text class="text-sm text-muted-foreground">{props.snapshot.endpoint}</Text></AccordionPanel>
+        </AccordionItem>
+      </Accordion>}
+
     </View>
   );
 }
@@ -286,6 +297,11 @@ function App() {
   const rates = signal<{ down: number[]; up: number[] }>({ down: [], up: [] });
   let sample: { time: number; rx: number; tx: number; key: string } | undefined;
   const advanced = signal<string[]>([]);
+  const addingConnection = signal(false);
+  const profileLabel = signal("");
+  const switchingProfile = signal<string | null>(null);
+  const profiles = signal<NonNullable<Status["profiles"]>>([]);
+  const currentProfile = signal<string | null>(null);
   const historyExpanded = signal(false);
   const newNetwork = signal(false);
   const effectiveOpen = signal(false);
@@ -303,6 +319,28 @@ function App() {
   const background = signal<Status | null>(null);
   const backgroundActive = () => background() !== null;
   const displayed = () => online() ? status() : background() ?? status();
+  const instanceFor = (net: NetworkRow | null) =>
+    displayed().rows?.find((row) => net?.network_name && row.networkName === net.network_name);
+  const networkDns = (net: NetworkRow) => instanceFor(net)?.magicDnsDomain ?? net.magic_dns_domain;
+  const routeFor = (node: Node) => instanceFor(selected())?.routes.find((route) =>
+    route.ip && ipv4Address(route.ip) === ipv4Address(node.ipv4_addr));
+  const deviceDns = (node: Node) => {
+    const instance = instanceFor(selected());
+    if (node.id === local() && instance) return localDns(instance);
+    const route = routeFor(node);
+    const host = route?.host.trim();
+    return host && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(host) && instance?.magicDnsDomain
+      ? host + "." + instance.magicDnsDomain : undefined;
+  };
+  const deviceHealth = (node: Node): DeviceHealth => {
+    if (node.status !== "online") return { label: t("offline"), tone: "muted" };
+    const us = routeFor(node)?.latency;
+    if (us != null && us >= 150_000) return {
+      label: t("highLatency") + " · " + (us / 1000).toFixed(1) + " ms", tone: "warning",
+    };
+    return { label: [t("online"), us ? (us / 1000).toFixed(1) + " ms" : ""].filter(Boolean).join(" · "),
+      tone: "success", heartbeat: node.seen };
+  };
 
   const pendingService = signal<ServiceAction | null>(null);
   const confirmLogout = signal(false);
@@ -477,6 +515,10 @@ function App() {
       );
     }
     if (s.state !== "offline" || !backgroundActive()) updateRates(s);
+    if (s.profiles) {
+      profiles.set(s.profiles);
+      currentProfile.set(s.selectedProfile ?? null);
+    }
     status.set(s);
   }
   function updateRates(s: Status) {
@@ -607,8 +649,8 @@ function App() {
       await checkServiceUpgrade();
     }
   }
-  async function connect(action: string) {
-    if (isAvailable && ["connect", "resume", "register"].includes(action)) {
+  async function connect(action: string, id?: string) {
+    if (isAvailable && ["connect", "resume", "register", "switchProfile"].includes(action)) {
       await readService();
       if (backgroundActive()) throw "stopFirst";
     }
@@ -618,8 +660,12 @@ function App() {
       port.set("");
       serveIP.set("");
     }
-    update(await call(action, { input: input() }));
-    if (action === "connect") input.set("");
+    update(await call(action, { input: input(), id, profileLabel: addingConnection() ? profileLabel() : "" }));
+    if (action === "connect" || action === "switchProfile") {
+      input.set("");
+      profileLabel.set("");
+      addingConnection.set(false);
+    }
     name.set(name().trim());
     await Storage.setItem("name", name());
   }
@@ -678,6 +724,38 @@ function App() {
     routes.set(result.routes.map((r: { cidr: string }) => r.cidr));
     selected.set(net);
     animatePageChange();
+  }
+  let pollingNodes = false;
+  effect(() => {
+    const timer = setInterval(async () => {
+      const net = selected();
+      if (!net || page() !== 1 || busy() || pollingNodes) return;
+      pollingNodes = true;
+      try {
+        const rows: Node[] = await call("nodes", { id: net.id });
+        if (!Array.isArray(rows) || selected()?.id !== net.id || busy()) return;
+        const liveById = new Map(rows.map((row) => [row.id, row]));
+        nodes.set(rows);
+        const detail = details();
+        const latest = detail && liveById.get(detail.node.id);
+        if (detail && latest) details.set({ ...detail, node: latest });
+      } catch {
+        // Manual refresh continues to surface request errors.
+      } finally {
+        pollingNodes = false;
+      }
+    }, 8000);
+    return () => clearInterval(timer);
+  });
+  async function refreshNode() {
+    const current = details()?.node;
+    const net = selected();
+    if (!current || !net) return;
+    const result = await call("detail", { id: net.id });
+    const fresh = result.nodes.find((node: Node) => node.id === current.id);
+    nodes.set(result.nodes);
+    if (fresh) await inspectNode(fresh);
+    else closeNodeDetails();
   }
   async function loadDevices() {
     const devices: { id: string; hostname: string; os: string }[] =
@@ -766,6 +844,10 @@ function App() {
     files.clear();
     local.set("");
     update(await call("logout"));
+    profiles.set([]);
+    currentProfile.set(null);
+    addingConnection.set(false);
+    profileLabel.set("");
     resumeStartup.set(false);
     await Storage.removeItem("resumeStartup");
     selected.set(null);
@@ -823,6 +905,27 @@ function App() {
         { opacity: 1, translateY: 0 },
       ],
     });
+  }
+  function ConnectionControls() {
+    return <If when={online()}>
+      <View class="flex-row items-center gap-2">
+        <Button variant="outline" testID="disconnect" disabled={busy()}
+          onPress={() => run(() => connect("disconnect"))}>{t("disconnect")}</Button>
+        <If when={isAvailable && !!endpoints().length && !status().service}>
+          <IconAction icon={showingPort() ? "x" : "plus"} testID="togglePort"
+            label={t(showingPort() ? "cancel" : "sharePort")} disabled={busy()}
+            onPress={() => showingPort.set(!showingPort())} />
+        </If>
+      </View>
+    </If>;
+  }
+  function ConnectionTraffic() {
+    return <If when={rates().down.length > 0}>
+      <View class={compact() ? "gap-2" : "flex-row gap-2"}>
+        <TrafficRate label={t("downloadRate")} values={rates().down} />
+        <TrafficRate upload label={t("uploadRate")} values={rates().up} />
+      </View>
+    </If>;
   }
   function navigate(index: number) {
     if (page() !== index) content?.scrollTo({ y: 0, animated: false });
@@ -911,10 +1014,32 @@ function App() {
                       body={t(displayed().runtime === "temporary" ? "temporaryHint" : "serviceMode")}
                     />
                   )}
-                  {!online() && !backgroundActive() && (
+                  {!backgroundActive() && !!profiles().length && (
+                    <View class="flex-row items-center gap-2">
+                      <View class="min-w-0" style={{ maxWidth: "75%" }}>
+                        <SelectField label={t("switchConnection")} size={mobile ? "lg" : "md"} disabled={busy()}
+                          items={profiles().map((profile) => ({ value: profile.id, title: profile.label }))}
+                          value={currentProfile()} onChange={({ value }) => {
+                            if (value && value !== currentProfile()) switchingProfile.set(value);
+                          }} />
+                      </View>
+                      <View class="self-end">
+                        <IconAction icon={addingConnection() ? "x" : "plus"}
+                          label={t(addingConnection() ? "cancel" : "addConnection")} disabled={busy()}
+                          onPress={() => {
+                            addingConnection.set(!addingConnection());
+                            input.set("");
+                            profileLabel.set("");
+                          }} />
+                      </View>
+                    </View>
+                  )}
+                  {!backgroundActive() && (!online() || addingConnection()) && (
                     <Card>
                       <CardContent class="gap-3">
                       {!compact() && <Text class="text-xl font-bold text-foreground">{t("joinNetworkTitle")}</Text>}
+                      {addingConnection() && <TextField label={t("connectionName")} value={profileLabel()}
+                        onChange={({ value }) => profileLabel.set(value)} />}
                       <TextField
                         label={t("name")}
                         value={name()}
@@ -974,7 +1099,7 @@ function App() {
                         size="lg"
                         disabled={busy() || !preview() || invalidName()}
                         onPress={() => run(() => connect("connect"), "connect")}>{connecting() ? t("connecting") : t("connect")}</Button>
-                      {status().saved && (
+                      {status().saved && !online() && !addingConnection() && (
                         <Button variant="outline"
                           disabled={busy() || invalidName()}
                           onPress={() => run(() => connect("resume"), "connect")}>{t("resume")}</Button>
@@ -985,23 +1110,8 @@ function App() {
                   {(online() || backgroundActive()) && (
                     <Card><CardContent><LocalConnection snapshot={displayed()} fallbackName={online() ? name() : undefined}
                       copy={copy}
-                      controls={online() ? (
-                        <View class="flex-row items-center gap-2">
-                          <Button variant="outline" testID="disconnect" disabled={busy()}
-                            onPress={() => run(() => connect("disconnect"))}>{t("disconnect")}</Button>
-                          {isAvailable && !!endpoints().length && !status().service && (
-                            <IconAction icon={showingPort() ? "x" : "plus"} testID="togglePort"
-                              label={t(showingPort() ? "cancel" : "sharePort")} disabled={busy()}
-                              onPress={() => showingPort.set(!showingPort())} />
-                          )}
-                        </View>
-                      ) : undefined}
-                      traffic={rates().down.length ? (
-                        <View class={compact() ? "gap-2" : "flex-row gap-2"}>
-                          <TrafficRate label={t("downloadRate")} values={rates().down} />
-                          <TrafficRate upload label={t("uploadRate")} values={rates().up} />
-                        </View>
-                      ) : undefined}
+                      controls={<ConnectionControls />}
+                      traffic={<ConnectionTraffic />}
                      /></CardContent></Card>
                   )}
                   {online() && (
@@ -1224,8 +1334,6 @@ function App() {
                       title={username()}
                       body={hub()}
                     />
-                    <Button variant="outline" disabled={busy()}
-                      onPress={() => run(refresh, "refresh", true)}>{t("refresh")}</Button>
                     <View
                       class={
                         isAvailable ? "flex-row items-center gap-2" : "gap-2"
@@ -1248,14 +1356,21 @@ function App() {
                           onPress={() => openUrl(hub())}>{t("console")}</Button>
                       )}
                     </View>
+                    <View class="flex-row items-center gap-2">
+                      <Icon name="layout-dashboard" class="text-muted-foreground" />
+                      <Text class="flex-1 text-lg font-bold text-foreground">{t("networks")}</Text>
+                      <IconAction icon="loader-circle" label={t("refresh")} disabled={busy()}
+                        onPress={() => run(refresh, "refresh", true)} />
+                      <IconAction icon="plus" label={t("create")} disabled={busy()} onPress={() => newNetwork.set(true)} />
+                    </View>
                     <NetworkRows label={t("networks")}
-                      rows={networks().map((n) => ({ id: n.id, title: n.name, description: n.ipv4_cidr }))}
+                      rows={networks().map((n) => ({ id: n.id, title: n.name,
+                        description: [n.ipv4_cidr, networkDns(n)].filter(Boolean).join(" · ") }))}
                       empty={t(networksLoading() ? "loading" : "empty")}
                       onSelect={(id) => {
                         const network = networks().find((item) => item.id === id);
                         if (network) void run(() => inspect(network));
                       }} />
-                    <Button variant="outline" disabled={busy()} onPress={() => newNetwork.set(true)}>{t("create")}</Button>
                   </View>
                 )}
                 {selected() && details() && (
@@ -1275,22 +1390,16 @@ function App() {
                         <Button variant="outline"
                           onPress={closeNodeDetails}>{t("back")}</Button>
                       )}
-                      <SummaryCard
-                        class="flex-1"
-                        title={details()!.node.hostname}
-                        body={
-                          details()!.node.os + " · " + t(details()!.node.status)
-                        }
-                        meta={t(
-                          details()!.phase === "applied"
-                            ? "applied"
-                            : details()!.phase === "failed"
-                              ? "applyFailed"
-                              : "applying",
-                        )}
-                      />
-                      <Button variant="outline" size="sm" disabled={busy()}
-                        onPress={() => run(() => inspectNode(details()!.node), "refresh", true)}>{t("refresh")}</Button>
+                      <View class="flex-1 min-w-0 gap-1">
+                        <Text class="text-lg font-bold text-foreground">{details()!.node.hostname}</Text>
+                        <DeviceStatus health={deviceHealth(details()!.node)} />
+                        <Text class="text-sm text-muted-foreground">{details()!.node.os} · {t(
+                          details()!.phase === "applied" ? "applied" :
+                            details()!.phase === "failed" ? "applyFailed" : "applying",
+                        )}</Text>
+                      </View>
+                      <IconAction icon="loader-circle" label={t("refresh")} disabled={busy()}
+                        onPress={() => run(refreshNode, "refresh", true)} />
                       <DropdownMenu align="end" trigger={<Button variant="ghost" iconOnly icon="ellipsis"
                         accessibilityLabel={t("moreActions")} disabled={busy()} />}>
                         <DropdownMenuItem variant="destructive" icon="trash-2"
@@ -1299,24 +1408,18 @@ function App() {
                         </DropdownMenuItem>
                       </DropdownMenu>
                     </View>
-                    <Button variant="outline"
-                      onPress={() =>
-                        copy(ipv4Address(details()!.node.ipv4_addr))
-                      }>{t("copyIp") + " · " + ipv4Address(details()!.node.ipv4_addr)}</Button>
+                    <CopyAddress label={t("ipv4")} value={ipv4Address(details()!.node.ipv4_addr)}
+                      copyLabel={t("copyIp")} copy={copy} />
+                    {deviceDns(details()!.node) && <CopyAddress label={t("magicDns")} value={deviceDns(details()!.node)!}
+                      copyLabel={t("copyMagicDns")} copy={copy} />}
                     {isAvailable && details()!.node.id !== local() && (
                       <View class="flex-row gap-2">
-                        {["ssh", "rdp"].map((protocol) => (
-                          <Button variant="outline"
-                            class="flex-1"
-                            disabled={busy()}
-                            onPress={() =>
-                              run(async () => {
-                                await call("remote", {
-                                  ip: ipv4Address(details()!.node.ipv4_addr),
-                                  protocol,
-                                });
-                              })
-                            }>{protocol.toUpperCase()}</Button>
+                        {(["ssh", "rdp"] as const).map((protocol) => (
+                          <IconAction icon={protocol === "ssh" ? "chevron-right" : "layout-dashboard"}
+                            label={protocol.toUpperCase()} disabled={busy()}
+                            onPress={() => run(async () => {
+                              await call("remote", { ip: ipv4Address(details()!.node.ipv4_addr), protocol });
+                            })} />
                         ))}
                       </View>
                     )}
@@ -1434,10 +1537,10 @@ function App() {
                       <SummaryCard
                         class="flex-1"
                         title={selected()!.name}
-                        body={selected()!.ipv4_cidr}
+                        body={[selected()!.ipv4_cidr, networkDns(selected()!)].filter(Boolean).join(" · ")}
                       />
-                      <Button variant="outline" size="sm" disabled={busy()}
-                        onPress={() => run(() => inspect(selected()!), "refresh", true)}>{t("refresh")}</Button>
+                      <IconAction icon="loader-circle" label={t("refresh")} disabled={busy()}
+                        onPress={() => run(() => inspect(selected()!), "refresh", true)} />
                       <DropdownMenu align="end" trigger={<Button variant="ghost" iconOnly icon="ellipsis"
                         accessibilityLabel={t("moreActions")} disabled={busy()} />}>
                         <DropdownMenuItem variant="destructive" icon="trash-2"
@@ -1446,6 +1549,12 @@ function App() {
                         </DropdownMenuItem>
                       </DropdownMenu>
                     </View>
+                    {networks().length > 1 && <SelectField label={t("switchNetwork")} disabled={busy()}
+                      items={networks().map((net) => ({ value: net.id, title: net.name }))}
+                      value={selected()!.id} onChange={({ value }) => {
+                        const target = networks().find((net) => net.id === value);
+                        if (target && target.id !== selected()?.id) void run(() => inspect(target));
+                      }} />}
                     {!local() && (
                       <Button
                         variant="default"
@@ -1466,7 +1575,8 @@ function App() {
                     <NetworkRows label={t("nodes")}
                       rows={filtered().map((n) => ({
                         id: n.id, title: n.hostname,
-                        description: [n.id === local() ? t("device") : "", ipv4Address(n.ipv4_addr), t(n.status)].filter(Boolean).join(" · "),
+                        description: [n.id === local() ? t("device") : "", ipv4Address(n.ipv4_addr), deviceDns(n)].filter(Boolean).join(" · "),
+                      health: deviceHealth(n),
                       }))}
                       empty={t("noNodes")}
                       onSelect={(id) => {
@@ -1689,6 +1799,15 @@ function App() {
         danger confirm={t("logout")} cancel={t("cancel")}
         onConfirm={() => { confirmLogout.set(false); void run(logout); }}
         onCancel={() => confirmLogout.set(false)} />
+      <ConfirmAction open={!!switchingProfile()} title={t("switchConnection")}
+        body={[profiles().find((profile) => profile.id === switchingProfile())?.label,
+          t("switchConnectionHelp")].filter(Boolean).join("\n")}
+        confirm={t("connect")} cancel={t("cancel")}
+        onCancel={() => switchingProfile.set(null)} onConfirm={() => {
+          const id = switchingProfile();
+          switchingProfile.set(null);
+          if (id) void run(() => connect("switchProfile", id), "connect");
+        }} />
       <ConfirmAction
         open={!!confirm()}
         title={t(confirm()?.action ?? "confirm")}

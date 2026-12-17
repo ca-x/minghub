@@ -2098,3 +2098,16 @@ article[hidden] { display: none; }
 .subnet-preview { min-width: 0; }
 .subnet-preview form { width: 100%; margin: 0; }
 .subnet-preview ul { overflow-wrap: anywhere; padding-inline-start: 1.5rem; }
+
+.device-approval-dialog {
+  box-sizing: border-box;
+  width: min(480px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 24px;
+  border: 1px solid var(--animal-border-color);
+  border-radius: 16px;
+  background: var(--animal-bg-color);
+  color: var(--animal-text-color);
+}
+.device-approval-dialog h2 { margin-top: 0; }
+.device-approval-dialog::backdrop { background: rgb(0 0 0 / .4); }

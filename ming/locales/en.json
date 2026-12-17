@@ -1,4 +1,11 @@
 {
+  "switchConnection": "Switch connection",
+  "addConnection": "Add connection",
+  "connectionName": "Connection name",
+  "switchConnectionHelp": "This replaces the current connection on this device.",
+  "copyMagicDns": "Copy Magic DNS address",
+  "highLatency": "High latency",
+  "switchNetwork": "Switch network",
   "moreActions": "More actions",
   "setupHelp": "Setup help",
   "joinNetworkTitle": "Join a network",

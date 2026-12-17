@@ -682,12 +682,26 @@ const logoutKey = 'logout:' + apiBase.href
 function App() {
   const ask = useConfirmation()
   const [deviceCode, setDeviceCode] = useState(new URLSearchParams(location.search).get('device'))
+  const approvalDialog = useRef<HTMLDialogElement>(null)
+  function dismissDeviceApproval() {
+    const url = new URL(location.href)
+    url.searchParams.delete('device')
+    history.replaceState(history.state, '', url)
+    setDeviceCode(null)
+  }
   const [token, setToken] = useState('')
   const [restoring, restore] = useState(true)
   const guard = useLoginGuard()
   const [view] = useState(() => history.state?.consoleView)
   const [wideLayout, setWideLayout] = useState(() => localStorage.getItem('minghub-console-width') === 'wide')
   const [data, setData] = useState<Overview>()
+  useEffect(() => {
+    const dialog = approvalDialog.current
+    if (deviceCode !== null && dialog && !dialog.open) {
+      dialog.showModal()
+      dialog.querySelector<HTMLButtonElement>('[data-approval-cancel]')?.focus()
+    }
+  }, [deviceCode, !!data])
   const [page, setPage] = useState<string>(pages[view?.page] ?? pages[0])
   const [relayQuery,filterRelays]=useState('')
   const [selected, select] = useState<number>(view?.network ?? 0)
@@ -1103,36 +1117,31 @@ function App() {
           </Button>
         ))}
       </nav>
-      {message}
+      {deviceCode === null && message}
       {deviceCode !== null && (
-        <Card pattern="app-green">
-          <h2>{t('授权客户端')}</h2>
+        <dialog ref={approvalDialog} className="device-approval-dialog" aria-labelledby="device-approval-title"
+          onCancel={event => { event.preventDefault(); if (!busy) dismissDeviceApproval() }}>
+          <h2 id="device-approval-title">{t('授权客户端')}</h2>
           <p>{t('请核对客户端上的设备码。仅允许本人发起的请求，授权后客户端可以使用当前账号的网络管理权限。')}</p>
           <form onSubmit={(event) => {
             const { code } = form(event)
             const approve = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'yes'
             run(async () => {
               await request('v1/auth/device/confirm', { code, approve })
-              const url = new URL(location.href)
-              url.searchParams.delete('device')
-              history.replaceState(history.state, '', url)
-              setDeviceCode(null)
+              dismissDeviceApproval()
               notify(approve ? t('已授权，请返回客户端') : t('已拒绝授权'))
             })
           }}>
             <p>{t('权限范围')} · {data.workspaceName || data.user.workspace} · {roles[data.user.role]}</p>
-            <Input name="code" required defaultValue={deviceCode} onChange={(event) => {
-              const url = new URL(location.href)
-              url.searchParams.set('device', event.target.value)
-              history.replaceState(history.state, '', url)
-              setDeviceCode(event.target.value)
-            }} autoComplete="off" aria-label={t('设备码')} />
+            <Input name="code" required defaultValue={deviceCode} autoComplete="off" aria-label={t('设备码')} />
             <div className="row">
+              <Button htmlType="button" data-approval-cancel disabled={busy} onClick={dismissDeviceApproval}>{t('取消')}</Button>
               <Button htmlType="submit" value="no" disabled={busy}>{t('拒绝')}</Button>
               <Button htmlType="submit" value="yes" type="primary" disabled={busy}>{t('确认授权')}</Button>
             </div>
           </form>
-        </Card>
+          {message}
+        </dialog>
       )}
       {(page === pages[0] || page === pages[1]) && <section className="stats">
         {(() => {

@@ -613,7 +613,42 @@ async fn networks(
         .all(&hub.db)
         .await
         .map_err(internal)?;
-    Ok(Json(Value::Array(rows.iter().map(network_view).collect())))
+    let tier = license::plan(&hub.db, hub.host.as_deref())
+        .await
+        .map_err(internal)?
+        .active_tier();
+    let defaults = if tier >= 2 && !rows.is_empty() {
+        policy::Entity::find()
+            .filter(policy::Column::Network.is_in(rows.iter().map(|net| net.id)))
+            .filter(policy::Column::Target.is_in(rows.iter().map(|net| net.id.to_string())))
+            .all(&hub.db)
+            .await
+            .map_err(internal)?
+            .into_iter()
+            .filter(|row| row.target == row.network.to_string())
+            .map(|row| (row.network, row.body))
+            .collect::<std::collections::HashMap<_, _>>()
+    } else {
+        Default::default()
+    };
+    Ok(Json(Value::Array(
+        rows.iter()
+            .map(|net| {
+                let mut view = network_view(net);
+                if let Some(body) = defaults.get(&net.id)
+                    && let Ok(fields) = serde_json::from_str::<Value>(body)
+                    && fields["enable_magic_dns"] == true
+                {
+                    let zone = (tier >= 3)
+                        .then(|| fields["dns"]["domain"].as_str())
+                        .flatten()
+                        .unwrap_or(easytier_core::config::toml::DEFAULT_ET_DNS_ZONE);
+                    view["magic_dns_domain"] = json!(zone.trim_end_matches('.'));
+                }
+                view
+            })
+            .collect(),
+    )))
 }
 
 #[derive(Deserialize)]

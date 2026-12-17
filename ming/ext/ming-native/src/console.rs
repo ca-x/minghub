@@ -219,6 +219,10 @@ impl Console {
                 )
                 .await
             }
+            "nodes" => {
+                let id = segment(field(args, "id")?)?;
+                self.get(&format!("{networks}/{id}/nodes")).await
+            }
             "delete" | "detail" | "join" => {
                 let net = format!("{networks}/{}", segment(field(args, "id")?)?);
                 if action == "delete" {

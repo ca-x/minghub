@@ -74,6 +74,14 @@ struct Active {
     #[cfg(target_os = "android")]
     attached: Option<(Value, std::os::fd::OwnedFd)>,
 }
+#[cfg(feature = "gui")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ConnectionProfile {
+    id: Uuid,
+    label: String,
+    address: (String, String),
+}
+
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct State {
     #[serde(skip)]
@@ -89,6 +97,9 @@ pub struct State {
     service: Option<crate::desktop::Service>,
     console: Console,
     saved: Option<(String, String)>,
+    #[cfg(feature = "gui")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    profiles: Vec<ConnectionProfile>,
 }
 pub fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str().context("invalid")
@@ -203,20 +214,76 @@ impl State {
             }
             _ => {}
         }
+        let changing_connection = matches!(action, "connect" | "register" | "switchProfile");
+        if changing_connection {
+            self.remember_profile("");
+        }
         let old_refresh = self.console.refresh.clone();
-        let result = self.run(action, args).await;
+        let mut result = self.run(action, args).await;
+        if let Ok(status) = result.as_mut() {
+            if matches!(action, "connect" | "register") {
+                self.remember_profile(args["profileLabel"].as_str().unwrap_or("").trim());
+            }
+            if changing_connection
+                || matches!(action, "status" | "disconnect" | "resume" | "authorizeTun")
+            {
+                self.remember_profile("");
+                self.write_profile_view(status);
+            }
+        }
         if action == "logout" {
             self.remember = remember;
             return result;
         }
         if self.remember
             && (old_refresh != self.console.refresh
-                || matches!(action, "connect" | "register" | "poll") && result.is_ok())
+                || (changing_connection || action == "poll") && result.is_ok())
         {
             self.persist()?;
         }
         result
     }
+    #[cfg(feature = "gui")]
+    fn remember_profile(&mut self, label: &str) {
+        let Some(address) = self.saved.as_ref() else {
+            return;
+        };
+        if let Some(profile) = self
+            .profiles
+            .iter_mut()
+            .find(|profile| &profile.address == address)
+        {
+            if !label.is_empty() {
+                profile.label = label.chars().take(80).collect();
+            }
+            return;
+        }
+        let label = if label.is_empty() {
+            address.0.clone()
+        } else {
+            label.chars().take(80).collect()
+        };
+        self.profiles.push(ConnectionProfile {
+            id: Uuid::new_v4(),
+            label,
+            address: address.clone(),
+        });
+    }
+
+    #[cfg(feature = "gui")]
+    fn write_profile_view(&self, response: &mut Value) {
+        response["profiles"] =
+            json!(self.profiles.iter().map(|profile| {
+            json!({"id": profile.id, "label": profile.label, "endpoint": profile.address.0})
+        }).collect::<Vec<_>>());
+        response["selectedProfile"] = json!(
+            self.profiles
+                .iter()
+                .find(|profile| Some(&profile.address) == self.saved.as_ref())
+                .map(|profile| profile.id)
+        );
+    }
+
     #[cfg(feature = "gui")]
     fn persist(&self) -> Result<()> {
         crate::vault::write(Some(&serde_json::to_string(self)?)).context("vault")
@@ -476,22 +543,27 @@ impl State {
                     }
                 })
                 .collect();
-            let magic_dns_name = active.manager.config(id).and_then(|config| {
-                if !config.get_flags().accept_dns {
-                    return None;
-                }
-                let hostname = config.get_hostname();
-                if hostname.trim().is_empty() {
-                    return None;
-                }
-                let domain = config
-                    .get_dns()
-                    .and_then(|dns| dns.domain)
-                    .unwrap_or_else(|| easytier_core::config::toml::DEFAULT_ET_DNS_ZONE.to_owned());
-                Some(format!("{hostname}.{}", domain.trim_matches('.')))
-            });
+            let config = active.manager.config(id);
+            let network_name = config
+                .as_ref()
+                .map(|config| config.get_network_identity().network_name);
+            let magic_dns_domain = config
+                .as_ref()
+                .filter(|config| config.get_flags().accept_dns)
+                .and_then(|config| easytier_core::gateway::magic_dns::dns_domain(config).ok())
+                .map(|domain| domain.to_string().trim_end_matches('.').to_owned());
+            let magic_dns_name =
+                config
+                    .as_ref()
+                    .zip(magic_dns_domain.as_ref())
+                    .and_then(|(config, domain)| {
+                        let hostname = config.get_hostname();
+                        (!hostname.trim().is_empty()).then(|| format!("{hostname}.{domain}"))
+                    });
             rows.push(Instance {
                 id: id.to_string(),
+                network_name,
+                magic_dns_domain,
                 ip,
                 magic_dns_name,
                 running: info.running && info.error_msg.is_none(),
@@ -566,7 +638,7 @@ impl State {
     }
     pub async fn run(&mut self, action: &str, args: &Value) -> Result<Value> {
         #[cfg(target_os = "android")]
-        if matches!(action, "connect" | "register" | "resume") {
+        if matches!(action, "connect" | "register" | "resume" | "switchProfile") {
             crate::android::consent().await?
         }
         match action {
@@ -638,6 +710,16 @@ impl State {
             "register" => {
                 let addr = self.console.register(args).await?;
                 self.start(addr, args).await
+            }
+            #[cfg(feature = "gui")]
+            "switchProfile" => {
+                let id = Uuid::parse_str(field(args, "id")?)?;
+                let profile = self
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == id)
+                    .context("invalid")?;
+                self.start(profile.address.clone(), args).await
             }
             "resume" => {
                 self.start(self.saved.clone().context("invalid")?, args)

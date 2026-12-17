@@ -480,8 +480,49 @@ test("localized desktop tooltips and keyboard", async () => {
   await app.wait(600);
   await app.waitFor("text:Disconnect");
   await app.press("id:togglePort");
-  await app.hover("id:disconnect");
-  await app.hover("id:togglePort");
-  await app.wait(600);
+  await app.waitFor("label:Cancel");
+  // Give the expanded panel a layout pass before targeting the renamed control.
+  await app.hover("Settings");
+  await app.wait(650);
+  await app.hover("label:Cancel");
   await app.waitFor("text:Cancel");
+});
+
+test("confirms a switch between saved connections", async () => {
+  const first = "11111111-1111-4111-8111-111111111111";
+  const second = "22222222-2222-4222-8222-222222222222";
+  let switched = "";
+  const profiles = [
+    { id: first, label: "Studio", endpoint: "tcp://studio.example:22020" },
+    { id: second, label: "Travel", endpoint: "tcp://travel.example:22020" },
+  ];
+  const snapshot = (selectedProfile: string) => ({
+    state: "running", runtime: "foreground", name: "Client", profiles, selectedProfile,
+    rows: [{ id: "studio", ip: "10.77.1.2/24", magicDnsName: "client.et.net",
+      latency: 2500, routes: [], rx: 20, tx: 10 }],
+  });
+  const app = await open("./App.tsx", {
+    platform: "linux", locale: "en-US", reducedMotion: true,
+    modules: {
+      "ming-native": {
+        "Ming.command": (action: string, args: string) => {
+          if (action === "switchProfile") switched = JSON.parse(args).id;
+          return JSON.stringify(action === "daemon" ? { state: "notInstalled" } :
+            snapshot(switched || first));
+        },
+      },
+    },
+  });
+  await app.waitFor("text:client.et.net");
+  await app.press("label:Copy Magic DNS address");
+  expect(app.clipboard()).toBe("client.et.net");
+  await app.press("label:Switch connection");
+  await app.press("Travel");
+  await app.press("Cancel");
+  expect(switched).toBe("");
+  await app.press("label:Switch connection");
+  await app.press("Travel");
+  await app.press("Connect");
+  await app.waitFor("Travel");
+  expect(switched).toBe(second);
 });
