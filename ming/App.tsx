@@ -11,6 +11,7 @@ import {
   openUrl,
   platform,
   Scroll,
+  type ScrollRef,
   signal,
   Storage,
   Text,
@@ -277,8 +278,9 @@ function App() {
     void Clipboard.writeText(value).then(() => { void toast(t("copied"), { kind: "success", id: "copied" }); }).catch(() => error.set("failed"));
   }
   type ServiceState = "notInstalled" | "running" | "stopped" | "unknown";
-  type ServiceAction = "install" | "start" | "stop" | "uninstall";
+  type ServiceAction = "install" | "start" | "stop" | "uninstall" | "upgrade";
   const serviceState = signal<ServiceState>("unknown");
+  const serviceUpgrade = signal(false);
   const serviceActive = () => serviceState() === "running";
   const background = signal<Status | null>(null);
   const backgroundActive = () => background() !== null;
@@ -288,7 +290,7 @@ function App() {
   const confirmLogout = signal(false);
   const resumeStartup = signal(false);
   const rememberLogin = signal(false);
-  const { Panel, release } = services(() => !!username());
+  const { Telemetry, Updates, release } = services(() => !!username());
   let auth = 0,
     reading = false;
   const machine = (async () => {
@@ -314,6 +316,7 @@ function App() {
     candidate = "",
     checkingWifi = false;
   if (isAvailable) {
+    void checkServiceUpgrade();
     effect(() => {
       const timer = setInterval(() => {
         if (!busy()) void readService();
@@ -563,6 +566,14 @@ function App() {
       if (request === serviceRequest) serviceState.set("unknown");
     }
   }
+  async function checkServiceUpgrade() {
+    try {
+      const installed = await call("daemon", { op: "inspect" });
+      serviceUpgrade.set(installed?.updateAvailable === true);
+    } catch {
+      serviceUpgrade.set(false);
+    }
+  }
   async function manageService() {
     const op = pendingService();
     pendingService.set(null);
@@ -572,8 +583,10 @@ function App() {
       const result = await call("daemon", { op });
       serviceState.set(result.state);
       update(await call("status"));
+      if (op === "upgrade") void toast(t("serviceUpgraded"), { kind: "success" });
     } finally {
       await readService();
+      await checkServiceUpgrade();
     }
   }
   async function connect(action: string) {
@@ -765,6 +778,10 @@ function App() {
     });
   });
   function backToNetworkList() {
+    if (page() === 3) {
+      navigate(2);
+      return true;
+    }
     if (page() !== 1) return false;
     if (details()) details.set(null);
     else if (selected()) selected.set(null);
@@ -775,7 +792,9 @@ function App() {
   if (platform.os === "android") BackHandler.on("press", backToNetworkList);
   if (isAvailable) keymap.bind("mod+,", () => navigate(2));
 
+  let content: ScrollRef | undefined;
   function navigate(index: number) {
+    if (page() !== index) content?.scrollTo({ y: 0, animated: false });
     page.set(index);
     error.set(null);
   }
@@ -796,14 +815,15 @@ function App() {
               <Image src={mark} style={{ width: 32, height: 32 }} />
               <Text class="text-xl font-bold text-foreground">{t("brand")}</Text>
             </View>
-            <Navigation sidebar current={page()} onChange={navigate} />
+            <Navigation sidebar current={Math.min(page(), 2)} onChange={navigate} />
           </View>
         )}
         <View class="flex-1 min-w-0">
           <View class="border-b border-border bg-card">
             <View class="w-full self-center flex-row items-center justify-between gap-3"
               style={{ maxWidth: 1280, paddingHorizontal: desktop() ? 28 : 16, paddingVertical: desktop() ? 20 : 12 }}>
-              <Text class="flex-1 text-2xl font-bold text-foreground">{t(destinations[page()].title)}</Text>
+              {page() === 3 && <IconAction icon="chevron-left" label={t("back")} onPress={() => navigate(2)} />}
+              <Text class="flex-1 text-2xl font-bold text-foreground">{t(page() === 3 ? "about" : destinations[page()].title)}</Text>
               <Badge accessibilityLiveRegion="polite" variant={
                 connecting() ? "warning" : displayed().state === "running" ? "success" :
                   displayed().state === "fault" ? "destructive" : online() || backgroundActive() ? "warning" : "secondary"
@@ -812,12 +832,18 @@ function App() {
               </Badge>
             </View>
           </View>
-          <Scroll testID="content" class="flex-1">
+          <Scroll testID="content" class="flex-1" ref={(scroll) => { content = scroll; }}>
             <View class="w-full self-center gap-5"
               style={{ maxWidth: 1280, paddingHorizontal: desktop() ? 28 : 16, paddingVertical: desktop() ? 24 : 16 }}>
-          {release() && page() !== 2 && (
+          {release() && page() !== 3 && (
             <Button variant="outline"
-              onPress={() => page.set(2)}>{t("available") + " " + release()!.version}</Button>
+              onPress={() => navigate(3)}>{t("available") + " " + release()!.version}</Button>
+          )}
+          {page() === 0 && serviceUpgrade() && (
+            <Button variant="outline" icon="download" class="self-start" disabled={busy()}
+              testID="upgradeService" onPress={() => pendingService.set("upgrade")}>
+              {t("upgradeService")}
+            </Button>
           )}
           {error() && (
             <Notice
@@ -1497,15 +1523,36 @@ function App() {
                 )}
                 </View>
                 </Section>
-                <Section title={t("privacyUpdates")}><Panel /></Section>
-                <Section title={t("about")}>
-                  <Text>{t("version")} {appInfo().version ?? "—"} · EasyTier 2.7.1</Text>
-                </Section>
+                <Section title={t("privacyUpdates")}><Telemetry /></Section>
+                <Button variant="outline" icon="info" iconEnd="chevron-right" testID="about"
+                  class="self-start" onPress={() => navigate(3)}>{t("about")}</Button>
+              </View>
+            )}
+            {page() === 3 && (
+              <View class="gap-5" style={{ maxWidth: 640 }}>
+                <Card>
+                  <CardContent class="gap-3">
+                    <View class="flex-row items-center gap-3">
+                      <Image src={mark} style={{ width: 48, height: 48 }} />
+                      <View class="gap-1">
+                        <Text class="text-xl font-bold text-foreground">{t("brand")}</Text>
+                        <Text class="text-sm text-muted-foreground">{t("version")} {appInfo().version ?? "—"}</Text>
+                      </View>
+                    </View>
+                  </CardContent>
+                </Card>
+                <Section title={t("softwareUpdates")}><Updates /></Section>
+                {serviceUpgrade() && (
+                  <Section title={t("systemService")}>
+                    <Button variant="outline" icon="download" class="self-start" testID="upgradeService"
+                      disabled={busy()} onPress={() => pendingService.set("upgrade")}>{t("upgradeService")}</Button>
+                  </Section>
+                )}
               </View>
             )}
             </View>
           </Scroll>
-          {!desktop() && <Navigation current={page()} onChange={navigate} />}
+          {!desktop() && <Navigation current={Math.min(page(), 2)} onChange={navigate} />}
         </View>
       </View>
       <Toaster />
@@ -1546,6 +1593,7 @@ function App() {
       <ConfirmAction
         open={!!pendingService()}
         title={t(
+          pendingService() === "upgrade" ? "upgradeService" :
           pendingService() === "install"
             ? "installService"
             : pendingService() === "uninstall"
@@ -1555,6 +1603,7 @@ function App() {
                 : "stopService",
         )}
         body={t(
+          pendingService() === "upgrade" ? "upgradeServiceHelp" :
           pendingService() === "install"
             ? "installHelp"
             : pendingService() === "uninstall"
@@ -1564,8 +1613,8 @@ function App() {
                 : "stopServiceHelp",
         )}
         danger={pendingService() === "stop" || pendingService() === "uninstall"}
-        confirm={t(pendingService() === "uninstall" ? "uninstallAction" :
-          pendingService() === "stop" ? "stopAction" : "confirm")}
+        confirm={t(pendingService() === "upgrade" ? "upgradeServiceAction" :
+          pendingService() === "uninstall" ? "uninstallAction" : pendingService() === "stop" ? "stopAction" : "confirm")}
         cancel={t("cancel")}
         onCancel={() => pendingService.set(null)}
         onConfirm={() => run(manageService)}

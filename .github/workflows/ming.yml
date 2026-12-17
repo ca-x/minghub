@@ -114,6 +114,7 @@ jobs:
           case "$RUNNER_OS" in
             Linux)
               install -m 755 cli/target/release/ming-cli .nsh/out/ming/ming-cli
+              printf 'app.minghub.ming\n' > .nsh/out/ming/.ming-portable
               tar -czf .nsh/out/ming.tar.gz -C .nsh/out ming
               ;;
             Windows)
@@ -143,9 +144,11 @@ jobs:
             android) cp *.apk release/ming-android-arm64-debug.apk ;;
           esac
           if [[ -n "$MING_UPDATE_PUBLIC_KEY" ]]; then
+            version=$(python -c 'import json; print(json.load(open("../../nsh.json"))["version"])')
             case "$TARGET" in
-              linux|macos) cp ming-*-"$TARGET"-*.tar.gz release/ ;;
-              windows) cp ming.zip "release/$(basename ming-*-windows-x86_64.zip)" ;;
+              linux) cp ming.tar.gz "release/ming-$version-linux-x86_64.tar.gz" ;;
+              macos) COPYFILE_DISABLE=1 tar -czf "release/ming-$version-macos-aarch64.tar.gz" ming.app ;;
+              windows) cp ming.zip "release/ming-$version-windows-x86_64.zip" ;;
             esac
           fi
       - uses: actions/upload-artifact@v4
@@ -264,6 +267,19 @@ jobs:
           printf '%s' "$UPDATE_KEY" > "$key"
           python3 ming/update-config.py
           version=${GITHUB_REF_NAME#ming-v}
+          python3 - "packages/ming-$version-windows-x86_64.zip" <<'PY'
+          import sys
+          import zipfile
+          from pathlib import PureWindowsPath
+
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              entries = [(PureWindowsPath(entry.filename).as_posix(), entry.file_size)
+                         for entry in archive.infolist()]
+              for name in ("ming/ming.exe", "ming/ming-cli.exe"):
+                  candidates = [(path, size) for path, size in entries if path.casefold() == name.casefold()]
+                  if len(candidates) != 1 or candidates[0][0] != name or not candidates[0][1]:
+                      raise SystemExit(f"Missing or ambiguous update executable: {name}")
+          PY
           "$(find tool -type f -name nsh -print -quit)" update-manifest --entry ming --out packages \
             --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
             --key "$key" packages/ming-"$version"-{linux-x86_64.tar.gz,macos-aarch64.tar.gz,windows-x86_64.zip}
@@ -275,4 +291,4 @@ jobs:
           cd packages
           sha256sum * > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
-            --title "鸣台 · $GITHUB_REF_NAME" --notes "iOS 未签名，Android 使用调试签名。" *
+            --title "鸣台 · $GITHUB_REF_NAME" --notes-from-tag *

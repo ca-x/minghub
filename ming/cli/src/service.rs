@@ -1,6 +1,7 @@
 //! System services are explicit. Never launch a user-writable executable at boot.
 use super::*;
 use ming_native::snapshot::{Runtime, Snapshot};
+use semver::Version;
 use service_manager::ServiceStatus;
 use std::{path::Path, sync::OnceLock, time::Duration};
 #[cfg(windows)]
@@ -294,6 +295,199 @@ fn register() -> Result<()> {
     Ok(())
 }
 
+async fn installed_version() -> Result<Option<Version>> {
+    if !installed() {
+        return Ok(None);
+    }
+    let mut command = tokio::process::Command::new(program());
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let output = tokio::time::timeout(
+        Duration::from_secs(3),
+        command.arg("--version").kill_on_drop(true).output(),
+    )
+    .await??;
+    ensure!(
+        output.status.success(),
+        "cannot read the installed service version"
+    );
+    let text = std::str::from_utf8(&output.stdout)?;
+    let version = text
+        .trim()
+        .strip_prefix("ming-cli ")
+        .context("unexpected service version")?;
+    Ok(Some(Version::parse(version)?))
+}
+
+pub async fn update_available() -> Result<bool> {
+    if !dir().join("runtime").is_dir() || !dir().join("state/machine").is_file() {
+        return Ok(false);
+    }
+    let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
+    Ok(installed_version()
+        .await?
+        .is_some_and(|installed| installed < current))
+}
+
+fn stage_program(source: &Path, destination: &Path) -> Result<atomic_write_file::AtomicWriteFile> {
+    let mut options = atomic_write_file::AtomicWriteFile::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o755);
+    }
+    let mut output = options.open(destination)?;
+    std::io::copy(&mut File::open(source)?, &mut output)?;
+    Ok(output)
+}
+
+#[cfg(target_os = "macos")]
+fn check_definition() -> Result<()> {
+    ensure!(
+        fs::read_to_string(DEFINITION)?.contains(program().to_str().context("service path")?),
+        "unexpected service definition"
+    );
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn suspend_for_upgrade() -> Result<()> {
+    control("stop")?;
+    ensure!(
+        matches!(status()?, ServiceStatus::Stopped(_)),
+        "shutdown not confirmed"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn suspend_for_upgrade() -> Result<()> {
+    check_definition()?;
+    // Boot out the job without unlinking its plist so KeepAlive cannot restart it mid-update.
+    let result = std::process::Command::new("/bin/launchctl")
+        .args(["bootout", "system/app.minghub.ming-cli"])
+        .status()?;
+    ensure!(result.success(), "launchctl bootout failed");
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn resume_after_upgrade() -> Result<()> {
+    control("start")
+}
+
+#[cfg(target_os = "macos")]
+fn resume_after_upgrade() -> Result<()> {
+    let result = std::process::Command::new("/bin/launchctl")
+        .args(["bootstrap", "system", DEFINITION])
+        .status()?;
+    ensure!(result.success(), "launchctl bootstrap failed");
+    Ok(())
+}
+
+async fn restart_and_wait() -> Result<()> {
+    #[cfg(windows)]
+    {
+        let old_status = dir().join("runtime/status.json");
+        match fs::remove_file(old_status) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    resume_after_upgrade()?;
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < end {
+        if status()? == ServiceStatus::Running && service_status::read(&dir()).is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    bail!("updated service did not publish its startup status")
+}
+
+/// Replaces only the installed executable and restores its prior running state.
+pub async fn upgrade() -> Result<()> {
+    let destination = program();
+    let root = dir();
+    let state = root.join("state");
+    ensure!(root.is_dir(), "the system service is not installed");
+    for path in [&root, &state, &root.join("runtime"), &destination] {
+        let metadata = fs::symlink_metadata(path)?;
+        ensure!(
+            !metadata.file_type().is_symlink(),
+            "unexpected service path"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            ensure!(
+                metadata.uid() == 0 && metadata.mode() & 0o022 == 0,
+                "untrusted service path"
+            );
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            ensure!(
+                metadata.file_attributes() & 0x400 == 0,
+                "unexpected service reparse point"
+            );
+        }
+    }
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(state.join("upgrade.lock"))?;
+    lock.try_lock()
+        .context("another service update is in progress")?;
+    if !update_available().await? {
+        return Ok(());
+    }
+
+    let staged = stage_program(&env::current_exe()?, &destination)?;
+    let backup = tempfile::NamedTempFile::new_in(&state)?;
+    fs::copy(&destination, backup.path())?;
+    backup.as_file().sync_all()?;
+    let was_running = status()? == ServiceStatus::Running;
+    if was_running {
+        suspend_for_upgrade()?;
+    }
+
+    if let Err(error) = staged.commit() {
+        if was_running {
+            resume_after_upgrade()
+                .context("restarting the original service after a failed replacement")?;
+        }
+        return Err(error.into());
+    }
+    if was_running && let Err(error) = restart_and_wait().await {
+        let rollback = (|| -> Result<()> {
+            #[cfg(target_os = "macos")]
+            if status().is_ok() {
+                suspend_for_upgrade()?;
+            }
+            #[cfg(not(target_os = "macos"))]
+            if status()? == ServiceStatus::Running {
+                suspend_for_upgrade()?;
+            }
+            stage_program(backup.path(), &destination)?.commit()?;
+            resume_after_upgrade()?;
+            Ok(())
+        })();
+        if let Err(rollback_error) = rollback {
+            let (_, backup) = backup.keep()?;
+            bail!(
+                "service update failed ({error:#}); rollback failed ({rollback_error:#}); previous executable saved at {}",
+                backup.display()
+            );
+        }
+        return Err(error.context("restored the previous service executable"));
+    }
+    Ok(())
+}
+
 pub fn private_write(file: &Path, bytes: &[u8]) -> Result<()> {
     let mut options = atomic_write_file::AtomicWriteFile::options();
     #[cfg(unix)]
@@ -356,6 +550,28 @@ async fn serve() -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn staging_and_rollback_preserve_service_state_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let executable = dir.path().join("ming-cli");
+        let candidate = dir.path().join("candidate");
+        let backup = dir.path().join("backup");
+        let identity = dir.path().join("machine");
+        fs::write(&executable, b"old binary")?;
+        fs::copy(&executable, &backup)?;
+        fs::write(&candidate, b"new binary")?;
+        fs::write(&identity, b"device identity")?;
+
+        let staged = stage_program(&candidate, &executable)?;
+        assert_eq!(fs::read(&executable)?, b"old binary");
+        staged.commit()?;
+        assert_eq!(fs::read(&executable)?, b"new binary");
+        stage_program(&backup, &executable)?.commit()?;
+        assert_eq!(fs::read(&executable)?, b"old binary");
+        assert_eq!(fs::read(&identity)?, b"device identity");
+        Ok(())
+    }
+
+    #[test]
     fn service_waits_for_network_and_keeps_secrets_out_of_unit() {
         assert!(UNIT.contains("After=network-online.target"));
         assert!(UNIT.contains("Wants=network-online.target"));
@@ -400,7 +616,10 @@ pub fn snapshot() -> Result<Value> {
 // process arguments, service definitions or environment variables.
 pub fn elevate(action: &str, setup: Option<(&str, Uuid, &str)>, desktop: bool) -> Result<()> {
     ensure!(
-        matches!(action, "install" | "uninstall" | "start" | "stop"),
+        matches!(
+            action,
+            "install" | "uninstall" | "start" | "stop" | "upgrade"
+        ),
         "invalid"
     );
     let exe = env::current_exe()?;

@@ -231,6 +231,7 @@ pub async fn command(action: &str, rest: &[&str]) -> Result<()> {
             service::install(&read_link(config)?, machine, &name, &owner)?;
         }
         ("uninstall", []) => service::control(action)?,
+        ("upgrade", []) => service::upgrade().await?,
         ("start" | "stop", []) if service::installed() && !running()? => service::control(action)?,
         ("status", [] | ["--json"]) => {
             let mut snapshot = managed_status()?;
@@ -285,15 +286,16 @@ pub async fn command(action: &str, rest: &[&str]) -> Result<()> {
         }
         _ => bail!(tr("请查看 ming-cli --help", "see ming-cli --help")),
     }
-    if io::stdout().is_terminal() {
-        if let Some(result) = match action {
+    if io::stdout().is_terminal()
+        && let Some(result) = match action {
             "install" => Some("installedService"),
+            "upgrade" => Some("serviceUpgraded"),
             "stop" => Some("daemonStopped"),
             "uninstall" => Some("uninstalledService"),
             _ => None,
-        } {
-            println!("{}", t(result));
         }
+    {
+        println!("{}", t(result));
     }
     Ok(())
 }

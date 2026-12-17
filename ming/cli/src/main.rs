@@ -142,6 +142,13 @@ async fn main() -> Result<()> {
     language::init(&mut args)?;
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
+        ["--desktop-service", "inspect"] => {
+            println!(
+                "{}",
+                json!({ "updateAvailable": service::update_available().await? })
+            );
+            Ok(())
+        }
         ["--desktop-service", op] => {
             if *op == "install" {
                 let mut bytes = Vec::new();

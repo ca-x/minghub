@@ -2,7 +2,7 @@
 
 鸣台是 MingHub 的图形客户端，使用 NSH、nsh-longbridge 和 EasyTier。终端客户端 `ming-cli` 与图形版共享 Rust 连接核心和中英文词典。
 
-[下载鸣台 0.1.10](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.10) · [平台验证范围](REVIEW.md)
+[下载鸣台 0.1.11](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.11) · [平台验证范围](REVIEW.md)
 
 推荐配合 MingHub 0.3.25 或更新版本使用。Android 包使用调试签名，iOS 包未签名，两者仅供测试。
 
@@ -46,7 +46,7 @@ TCP 链接 `tcp://host:22020/token` 和对应二维码包含长期凭据，请�
 ### 后台连接
 
 - 只在登录后连接时，打开「登录时启动」，在安全保存凭据后选「打开鸣台时恢复连接」。打开托盘后，最小化或关闭窗口可保留会话，从托盘退出会断开前台连接。
-- 需要重启后自动接入时，连接一次，在「连接 → 高级 → 系统服务」点加号安装并批准系统授权。服务接管同一设备，应用退出后会继续运行。服务运行状态与网络连通性分开判断。停止服务后可以手动连接。卸载会删除服务的程序副本和独立凭据，退出账号只清除当前用户的登录信息。更新服务程序或更换接入链接时请卸载再安装。
+- 需要重启后自动接入时，连接一次，在「连接 → 高级 → 系统服务」点加号安装并批准系统授权。服务接管同一设备，应用退出后会继续运行。服务运行状态与网络连通性分开判断。停止服务后可以手动连接。卸载会删除服务的程序副本和独立凭据，退出账号只清除当前用户的登录信息。新版客户端发现旧服务时会提示「更新后台服务」。确认系统授权后，原先运行的服务会短暂断开再启动，设备身份与凭据会保留。旧服务如果缺少状态目录，或需要更换接入链接，请先卸载再安装。
 - Linux 需要 TUN 时可选「授权并重连」，由 systemd 和 Polkit 为本次网络进程授予 CAP_NET_ADMIN。请确认系统存在 /dev/net/tun，桌面会话有授权代理。图形版安装服务需要 pkexec。
 
 ## 终端
@@ -67,6 +67,7 @@ ming-cli --lang en check-update
 ming-cli daemon start --config /path/to/private-link
 ming-cli daemon install --config /path/to/private-link
 ming-cli daemon status --json
+ming-cli daemon upgrade
 ming-cli daemon stop
 ming-cli daemon uninstall
 ming-cli daemon run --config /path/to/private-link
@@ -112,6 +113,8 @@ bash ming/test-hub.sh
 跨网联调在允许创建用户和网络命名空间的 Linux 上运行。构建服务端和 ming-cli 的调试二进制后，在仓库根目录执行 `unshare -Urn python3 ming/test-cross-network.py`。
 
 独立工作流 [ming.yml](../.github/workflows/ming.yml) 支持手动触发和 `ming-v*` 标签。保持 nsh.json、ming-native 和 ming-cli 的版本一致。标签构建通过后自动发布客户端 Release，仓库的 Latest 继续指向服务端版本。当前 Android 为调试签名，iOS 为未签名应用包，不能直接分发给最终用户。
+
+在「设置 → 关于」查看当前版本并检查更新。开启「自动安装更新」后，鸣台会下载通过 NSH 签名验证的更新，并在正常退出时安装。Linux 的官方便携压缩包支持自更新，软件包请由原包管理器更新。Windows 自更新沿用 `ming.exe`，改过名的副本可手动更新。移动端通过发布页获取安装包。
 
 如需桌面自更新，用 `nsh keygen` 生成专用签名密钥。将公钥文件内容配置为仓库变量 `MING_UPDATE_PUBLIC_KEY`，私钥内容配置为 Actions 密钥 `MING_UPDATE_SECRET_KEY`，切勿提交私钥。客户端固定公钥，签名清单按发布标签获取。轮换公钥前需安排旧版本的升级路径。
 

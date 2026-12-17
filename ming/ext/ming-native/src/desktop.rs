@@ -152,7 +152,7 @@ pub async fn daemon(action: &str, setup: Option<Value>) -> Result<Value> {
     ensure!(
         matches!(
             action,
-            "status" | "install" | "uninstall" | "start" | "stop"
+            "status" | "inspect" | "install" | "uninstall" | "start" | "stop" | "upgrade"
         ),
         "invalid"
     );
@@ -177,7 +177,11 @@ pub async fn daemon(action: &str, setup: Option<Value>) -> Result<Value> {
         pipe.write_all(data.to_string().as_bytes()).await?;
     }
     let output = tokio::time::timeout(
-        Duration::from_secs(if action == "status" { 5 } else { 120 }),
+        Duration::from_secs(if matches!(action, "status" | "inspect") {
+            5
+        } else {
+            120
+        }),
         child.wait_with_output(),
     )
     .await??;

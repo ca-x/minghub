@@ -124,6 +124,8 @@ test("rotation keeps navigation and long addresses reachable", async () => {
   expect(app.layout("id:connect")?.clipped).toBe(false);
   await app.press("设置");
   await app.scroll("id:content", 1000);
+  await app.press("id:about");
+  await app.scroll("id:content", 105);
   expect(app.layout("id:updates")?.clipped).toBe(false);
   await app.setViewport(320, 568);
   expect(app.layout("网络")?.clipped).toBe(false);
@@ -217,11 +219,56 @@ test("manual update check never installs an unsigned build", async () => {
     },
   });
   await app.press("Settings");
+  await app.press("id:about");
+  expect(app.texts().some((text) => /^Version \d+\.\d+\.\d+$/.test(text))).toBe(true);
   await app.press("id:updates");
   await app.waitFor("View release");
   expect(app.texts().join(" ").includes("2.0.0")).toBe(true);
-  expect(app.layout("DOWNLOAD AND INSTALL ON QUIT")).toBe(null);
+  expect(app.layout("Download and install on quit")).toBe(null);
 });
+for (const mode of ["desktop", "managed", "renamedWindows"] as const) {
+  test(`about respects the ${mode} installation update policy`, async () => {
+    const calls: string[] = [];
+    const app = await open("./App.tsx", {
+      width: 1080,
+      height: 950,
+      platform: mode === "renamedWindows" ? "windows" : "linux",
+      locale: "en-US",
+      storage: { autoInstall: "1" },
+      modules: {
+        "ming-native": {
+          "Ming.command": (action: string) => JSON.stringify(
+            action === "updateMode" ? { mode } : action === "updates" ? {
+              version: "2.0.0",
+              url: "https://github.com/ca-x/minghub/releases/tag/ming-v2.0.0",
+              manifest: "https://github.com/ca-x/minghub/releases/download/ming-v2.0.0/latest.json",
+            } : {},
+          ),
+        },
+        "nsh/updater": {
+          checkForUpdate: () => { calls.push("check"); return { version: "2.0.0", canInstall: true }; },
+          downloadUpdate: () => { calls.push("download"); },
+          installOnQuit: () => { calls.push("stage"); },
+        },
+      },
+    });
+    await app.press("Settings");
+    await app.press("id:about");
+    if (mode === "desktop") {
+      await app.waitFor("Ready to install on quit");
+      expect(calls.join(",")).toBe("check,download,stage");
+      await app.press("id:autoInstall");
+      await app.waitUntil(() => app.storage().autoInstall === "0");
+    } else {
+      await app.press("id:updates");
+      await app.waitFor("View release");
+      expect(calls.length).toBe(0);
+      expect(app.layout("id:autoInstall")).toBe(null);
+    }
+    await app.press("label:Back");
+    await app.waitFor("Appearance and language");
+  });
+}
 test("desktop menu reads back both changes", async () => {
   const toggles: boolean[] = [];
   const app = await open("./App.tsx", {
@@ -293,6 +340,7 @@ test("desktop service requires consent and prevents duplicate foreground connect
         "Ming.command": (action: string, params: string) => {
           if (action === "daemon") {
             const { op } = JSON.parse(params);
+            if (op === "inspect") return JSON.stringify({ updateAvailable: false });
             if (op !== "status") {
               changes.push(op);
               state =
@@ -347,6 +395,34 @@ test("desktop service requires consent and prevents duplicate foreground connect
   }
   await app.waitFor("id:installService");
   expect(changes.join(",")).toBe("resume,install,stop,start,uninstall");
+});
+test("a background service upgrade requires explicit confirmation", async () => {
+  let upgraded = false;
+  const app = await open("./App.tsx", {
+    width: 1080, height: 800, platform: "linux", locale: "en-US",
+    modules: {
+      "ming-native": {
+        "Ming.command": (action: string, input: string) => {
+          if (action === "daemon") {
+            const { op } = JSON.parse(input);
+            if (op === "inspect") return JSON.stringify({ updateAvailable: !upgraded });
+            if (op === "upgrade") upgraded = true;
+            return JSON.stringify({ state: "stopped" });
+          }
+          return JSON.stringify({ state: "offline" });
+        },
+      },
+    },
+  });
+  await app.waitFor("id:upgradeService");
+  await app.press("id:upgradeService");
+  await app.press("Cancel");
+  expect(upgraded).toBe(false);
+  await app.press("id:upgradeService");
+  await app.press("Update service");
+  await app.waitFor("Background service updated");
+  expect(upgraded).toBe(true);
+  await app.waitUntil(() => app.layout("id:upgradeService") === null);
 });
 test("localized desktop tooltips and keyboard", async () => {
   const app = await open("./App.tsx", {

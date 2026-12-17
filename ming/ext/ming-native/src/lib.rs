@@ -1,18 +1,18 @@
-#[cfg(feature = "gui")]
-mod files;
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(feature = "gui")]
-mod menu;
 #[cfg(target_os = "android")]
 mod android;
 mod console;
 #[cfg(feature = "gui")]
 mod desktop;
 pub mod engine;
+#[cfg(feature = "gui")]
+mod files;
 #[cfg(any(target_os = "ios", all(test, not(feature = "gui"))))]
 mod ios;
 pub mod link;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(feature = "gui")]
+mod menu;
 pub mod snapshot;
 pub mod update;
 #[cfg(feature = "gui")]
@@ -85,6 +85,10 @@ mod gui {
         /// Execute one serialized client operation and return JSON.
         pub async fn command(action: String, params: String) -> String {
             background(async move {
+                if action == "updateMode" {
+                    return json!({ "mode": blocking(super::update::install_mode).await.unwrap_or("manual") })
+                        .to_string();
+                }
                 if action == "updates" {
                     return super::update::check()
                         .await
