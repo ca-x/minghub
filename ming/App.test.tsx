@@ -10,6 +10,7 @@ test("settings and language", async () => {
   expect(app.texts()).toContain("鸣台");
   await app.press("网络");
   expect(app.texts()).toContain("控制台地址");
+  expect(app.texts()).toContain("这是 MingHub Web 控制台的网址，用于浏览器授权登录和管理网络。");
 });
 test("shows only the server until consent", async () => {
   const link =
@@ -45,7 +46,7 @@ for (const runtime of ["foreground", "temporary", "systemService"]) {
         rx: runtime === "foreground" ? 1023 : 1024 ** 3,
         tx: runtime === "foreground" ? 1024 : 1024 ** 4, latency: 2300,
         routes: [
-          { host: "Test-peer", ip: "10.77.1.3", direct: true, protocol: "UDP", latency: 1200, loss: 0, subnets: ["192.168.1.0/24"] },
+          { host: "Test-peer", ip: "10.77.1.3/24", direct: true, protocol: "UDP", latency: 1200, loss: 0, subnets: ["192.168.1.0/24"] },
           { host: "Relay-only", ip: null, direct: true, subnets: [] },
         ],
       }],
@@ -61,7 +62,8 @@ for (const runtime of ["foreground", "temporary", "systemService"]) {
         },
       },
     });
-    await app.waitFor("text:10.77.1.2/24");
+    await app.waitFor("text:10.77.1.2");
+    expect(app.texts().some((text) => text.includes("10.77.1.2/24"))).toBe(false);
     expect(app.texts()).toContain("Studio-local");
     expect(app.texts()).toContain(runtime === "foreground" ? "1023 B" : "1.0 GiB");
     expect(app.texts()).toContain(runtime === "foreground" ? "1.0 KiB" : "1.0 TiB");
@@ -70,7 +72,10 @@ for (const runtime of ["foreground", "temporary", "systemService"]) {
     if (runtime === "foreground") {
       await app.press("Copy IP");
       await app.waitFor("Copied");
-      expect(app.clipboard()).toBe("10.77.1.2/24");
+      expect(app.clipboard()).toBe("10.77.1.2");
+      await app.press("10.77.1.3");
+      await app.waitFor("Copied");
+      expect(app.clipboard()).toBe("10.77.1.3");
     }
   });
 }

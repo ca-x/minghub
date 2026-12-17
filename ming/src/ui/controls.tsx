@@ -163,7 +163,7 @@ export function NetworkRows(props: {
       {props.rows.length === 0 && <EmptyResults title={props.empty} />}
       {props.rows.map((row) => (
           <Button variant="ghost" iconEnd="chevron-right"
-            class="w-full justify-between px-3 py-2 border-b border-border"
+            class="w-full justify-between rounded-md px-3 py-2 border-b border-border transition-colors duration-fast hover:bg-muted active:bg-accent"
             style={{ minHeight: 56, height: "auto" }} accessibilityLabel={row.title}
             onPress={() => props.onSelect(row.id)}>
             <View class="flex-1 min-w-0 gap-1">

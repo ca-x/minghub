@@ -122,6 +122,7 @@
   "restore": "显示主窗口",
   "quit": "退出",
   "hub": "控制台地址",
+  "hubHelp": "这是 MingHub Web 控制台的网址，用于浏览器授权登录和管理网络。",
   "login": "浏览器登录",
   "logout": "退出并忘记连接",
   "register": "注册并连接本机",

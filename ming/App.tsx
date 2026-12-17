@@ -3,6 +3,8 @@ import { services } from "./src/ui/services";
 import {
   appInfo,
   Clipboard,
+  createMotion,
+  token,
   windowSize,
   effect,
   Image,
@@ -121,6 +123,8 @@ const configValue = (value: string | boolean) =>
         ? t("off")
         : String(value ?? "—");
 
+const ipv4Address = (value: string) => value.split("/", 1)[0];
+
 type Entry = { id: string; time: string; state: TranslationKey };
 type Removal = {
   action: "remove" | "delete";
@@ -154,8 +158,8 @@ function Navigation(props: { sidebar?: boolean; current: number; onChange: (inde
           size={props.sidebar ? "md" : "lg"}
           icon={props.sidebar ? entry.icon : undefined}
           class={props.sidebar
-            ? props.current === index ? "justify-start bg-accent" : "justify-start"
-            : props.current === index ? "flex-1 px-0 bg-accent" : "flex-1 px-0"}
+            ? props.current === index ? "justify-start bg-accent transition-colors duration-fast" : "justify-start transition-colors duration-fast"
+            : props.current === index ? "flex-1 px-0 bg-accent transition-colors duration-fast" : "flex-1 px-0 transition-colors duration-fast"}
           style={props.sidebar ? undefined : { minHeight: 52, height: "auto" }}
           accessibilityLabel={t(entry.title)} onPress={() => props.onChange(index)}>
           {props.sidebar ? <Text class="text-sm font-medium text-foreground">{t(entry.title)}</Text> :
@@ -185,8 +189,8 @@ function LocalConnection(props: {
     <View class="gap-3" testID="localConnection">
       {rows().filter((row) => row.ip).map((row) => (
         <View class="flex-row flex-wrap items-center gap-2">
-          <Text class="text-2xl font-bold text-foreground">{row.ip}</Text>
-          <Button variant="outline" size="sm" onPress={() => props.copy(row.ip!)}>{t("copyIp")}</Button>
+          <Text class="text-2xl font-bold text-foreground">{ipv4Address(row.ip!)}</Text>
+          <Button variant="outline" size="sm" onPress={() => props.copy(ipv4Address(row.ip!))}>{t("copyIp")}</Button>
         </View>
       ))}
       {props.controls}
@@ -221,8 +225,8 @@ function PeerPaths(props: { snapshot: Status; copy: (value: string) => void }) {
                   <Badge variant="outline">{t(peer.direct ? "pathDirect" : "pathVia")}</Badge>
                 </View>
                 <View class="flex-row flex-wrap items-center gap-2">
-                  <Button variant="ghost" size="sm" iconEnd="copy" onPress={() => props.copy(peer.ip!)}>
-                    {peer.ip!}
+                  <Button variant="ghost" size="sm" iconEnd="copy" onPress={() => props.copy(ipv4Address(peer.ip!))}>
+                    {ipv4Address(peer.ip!)}
                   </Button>
                   <Text class="text-sm text-muted-foreground">{[
                     peer.protocol, peer.latency == null ? "" : (peer.latency / 1000).toFixed(1) + " ms",
@@ -243,6 +247,7 @@ function App() {
   const split = () => desktop() && windowSize().width >= 1000;
   const compact = () => windowSize().width < 380;
   const page = signal(0),
+    pageMotion = createMotion(),
     input = signal(""),
     name = signal("ming-" + platform.os),
     hub = signal("");
@@ -349,7 +354,7 @@ function App() {
   }
   const endpoints = () =>
     (status().rows ?? [])
-      .flatMap(({ ip }) => ip ? [{ value: ip.split("/")[0], title: ip }] : []);
+      .flatMap(({ ip }) => ip ? [{ value: ipv4Address(ip), title: ipv4Address(ip) }] : []);
   const query = signal(""),
     editing = signal(false),
     confirmGateway = signal(false),
@@ -659,6 +664,7 @@ function App() {
     nodes.set([...result.nodes].sort((a: Node, b: Node) => Number(b.status === "online") - Number(a.status === "online")));
     routes.set(result.routes.map((r: { cidr: string }) => r.cidr));
     selected.set(net);
+    animatePageChange();
   }
   async function loadDevices() {
     const devices: { id: string; hostname: string; os: string }[] =
@@ -691,6 +697,7 @@ function App() {
       phase: data.apply_status,
       routes: data.assigned_subnet_routes.map((r: { cidr: string }) => r.cidr),
     });
+    animatePageChange();
   }
   function cancel() {
     auth++;
@@ -759,7 +766,8 @@ function App() {
   }
   if (isAvailable) effect(() => {
     const snapshot = displayed();
-    const ip = snapshot.rows?.find((row) => row.ip)?.ip ?? null;
+    const localIp = snapshot.rows?.find((row) => row.ip)?.ip;
+    const ip = localIp ? ipv4Address(localIp) : null;
     trayConnection.set({
       state: t(snapshot.state),
       ip,
@@ -783,8 +791,8 @@ function App() {
       return true;
     }
     if (page() !== 1) return false;
-    if (details()) details.set(null);
-    else if (selected()) selected.set(null);
+    if (details()) closeNodeDetails();
+    else if (selected()) closeNetworkDetails();
     else if (verification()) cancel();
     else return false;
     return true;
@@ -793,10 +801,29 @@ function App() {
   if (isAvailable) keymap.bind("mod+,", () => navigate(2));
 
   let content: ScrollRef | undefined;
+  function animatePageChange() {
+    void pageMotion.play({
+      duration: token("duration"),
+      easing: "easeOut",
+      keyframes: [
+        { opacity: 0.88, translateY: 4 },
+        { opacity: 1, translateY: 0 },
+      ],
+    });
+  }
   function navigate(index: number) {
     if (page() !== index) content?.scrollTo({ y: 0, animated: false });
     page.set(index);
+    animatePageChange();
     error.set(null);
+  }
+  function closeNodeDetails() {
+    details.set(null);
+    animatePageChange();
+  }
+  function closeNetworkDetails() {
+    selected.set(null);
+    animatePageChange();
   }
   return (
     <View
@@ -834,7 +861,7 @@ function App() {
           </View>
           <Scroll testID="content" class="flex-1" ref={(scroll) => { content = scroll; }}>
             <View class="w-full self-center gap-5"
-              style={{ maxWidth: 1280, paddingHorizontal: desktop() ? 28 : 16, paddingVertical: desktop() ? 24 : 16 }}>
+              style={{ maxWidth: 1280, paddingHorizontal: desktop() ? 28 : 16, paddingVertical: desktop() ? 24 : 16, ...pageMotion.style }}>
           {release() && page() !== 3 && (
             <Button variant="outline"
               onPress={() => navigate(3)}>{t("available") + " " + release()!.version}</Button>
@@ -1146,12 +1173,13 @@ function App() {
               </View>
             )}
             {page() === 1 && (
-              <View class="gap-4" style={{ maxWidth: 820 }}>
+              <View class="gap-4" style={{ maxWidth: split() ? 1120 : 820 }}>
                 {files.draft() && !selected() && <FilePreview />}
                 {!username() && !code() && (
-                  <View class="gap-3">
+                  <View class="gap-3" style={{ maxWidth: split() ? 560 : undefined }}>
                     <TextField
                       label={t("hub")}
+                      hint={t("hubHelp")}
                       placeholder="https://hub.example.com"
                       value={hub()}
                       keyboardType="url"
@@ -1228,11 +1256,11 @@ function App() {
                         <IconAction
                           icon="chevron-left"
                           label={t("back")}
-                          onPress={() => details.set(null)}
+                          onPress={closeNodeDetails}
                         />
                       ) : (
                         <Button variant="outline"
-                          onPress={() => details.set(null)}>{t("back")}</Button>
+                          onPress={closeNodeDetails}>{t("back")}</Button>
                       )}
                       <SummaryCard
                         class="flex-1"
@@ -1260,8 +1288,8 @@ function App() {
                     </View>
                     <Button variant="outline"
                       onPress={() =>
-                        copy(details()!.node.ipv4_addr)
-                      }>{t("copyIp") + " · " + details()!.node.ipv4_addr}</Button>
+                        copy(ipv4Address(details()!.node.ipv4_addr))
+                      }>{t("copyIp") + " · " + ipv4Address(details()!.node.ipv4_addr)}</Button>
                     {isAvailable && details()!.node.id !== local() && (
                       <View class="flex-row gap-2">
                         {["ssh", "rdp"].map((protocol) => (
@@ -1271,7 +1299,7 @@ function App() {
                             onPress={() =>
                               run(async () => {
                                 await call("remote", {
-                                  ip: details()!.node.ipv4_addr,
+                                  ip: ipv4Address(details()!.node.ipv4_addr),
                                   protocol,
                                 });
                               })
@@ -1319,8 +1347,8 @@ function App() {
                                           n.provides_exit && n.id !== local(),
                                       )
                                       .map((n) => ({
-                                        title: n.hostname + " · " + n.ipv4_addr,
-                                        value: n.ipv4_addr,
+                                        title: n.hostname + " · " + ipv4Address(n.ipv4_addr),
+                                        value: ipv4Address(n.ipv4_addr),
                                       })),
                                   ]}
                                   onChange={({ value }) => exitNode.set(value ?? "")}
@@ -1361,11 +1389,13 @@ function App() {
                       )}
                       details={Object.entries(details()!.config).map(
                         ([k, v]) =>
-                          k === "p2p_mode"
-                            ? configValue(v)
-                            : typeof v === "boolean"
-                              ? t(v ? "on" : "off")
-                              : String(v ?? "—"),
+                          k === "ipv4" && typeof v === "string"
+                            ? ipv4Address(v)
+                            : k === "p2p_mode"
+                              ? configValue(v)
+                              : typeof v === "boolean"
+                                ? t(v ? "on" : "off")
+                                : String(v ?? "—"),
                       )}
                     />
                     )}
@@ -1382,11 +1412,11 @@ function App() {
                         <IconAction
                           icon="chevron-left"
                           label={t("back")}
-                          onPress={() => selected.set(null)}
+                          onPress={closeNetworkDetails}
                         />
                       ) : (
                         <Button variant="outline"
-                          onPress={() => selected.set(null)}>{t("back")}</Button>
+                          onPress={closeNetworkDetails}>{t("back")}</Button>
                       )}
                       <SummaryCard
                         class="flex-1"
@@ -1423,7 +1453,7 @@ function App() {
                     <NetworkRows label={t("nodes")}
                       rows={filtered().map((n) => ({
                         id: n.id, title: n.hostname,
-                        description: [n.id === local() ? t("device") : "", n.ipv4_addr, t(n.status)].filter(Boolean).join(" · "),
+                        description: [n.id === local() ? t("device") : "", ipv4Address(n.ipv4_addr), t(n.status)].filter(Boolean).join(" · "),
                       }))}
                       empty={t("noNodes")}
                       onSelect={(id) => {

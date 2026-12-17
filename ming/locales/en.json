@@ -122,6 +122,7 @@
   "restore": "Show window",
   "quit": "Quit",
   "hub": "Console URL",
+  "hubHelp": "MingHub web console URL for browser sign-in and network management.",
   "login": "Sign in via browser",
   "logout": "Sign out and forget connection",
   "register": "Register and connect this device",
