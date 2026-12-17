@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Button, Card, Switch } from 'animal-island-ui'
 import {
-  ArrowUpCircleIcon, CrownIcon,
+  ArrowUpCircleIcon, CloseIcon, CrownIcon,
   FileLockIcon, InfoIcon, LeafIcon, ShieldCheckIcon, UploadIcon,
 } from 'naive-icons'
 import { brand, t } from './locale'
@@ -88,7 +88,7 @@ export function About({ version, license, lazycat, install, renew }: {
         </section>
         <small>{plan.inactive ? t('授权已失效，当前按免费额度运行') : t('同一机器加入多个网络只计一次。')}</small>
         {createPortal(<div className={lazycat ? 'lazycat-license-layer' : undefined}>
-          <dialog ref={dialog} aria-labelledby="upgrade-title" aria-modal={lazycat || undefined}
+          <dialog ref={dialog} className="license-upgrade-dialog" aria-labelledby="upgrade-title" aria-modal={lazycat || undefined}
             onKeyDown={event => {
               if (lazycat && event.key === 'Escape' && !event.defaultPrevented) dialog.current?.close()
             }}
@@ -98,33 +98,39 @@ export function About({ version, license, lazycat, install, renew }: {
               report('')
               if (picker.current) picker.current.value = ''
             }}>
-            <CherryPurchase renew={renew} host={license.host || location.hostname} install={async body => { await install(body); dialog.current?.close() }} />
-            <form onSubmit={async event => {
-              event.preventDefault()
-              if (!file || busy) return
-              setBusy(true)
-              try {
-                if (file.size > 8192) throw Error(t('授权文件过大'))
-                await install(await file.text())
-                dialog.current?.close()
-              } catch (cause) {
-                report(cause instanceof Error ? cause.message : t('操作失败'))
-              } finally { setBusy(false) }
-            }}>
+            <div className="license-upgrade-heading">
               <h2 id="upgrade-title">{t('升级授权')}</h2>
-              <p>{t('同一机器跨网络只计一次。导入签发给本机域名或 IPv4 的 .vk 文件。')}</p>
-              <input hidden ref={picker} type="file" accept=".vk" onChange={event => {
-                choose(event.target.files?.[0]); report('')
-              }} />
-              <Button type="dashed" icon={<FileLockIcon />} disabled={busy} onClick={() => picker.current?.click()}>
-                {file?.name ?? t('选择授权文件')}
-              </Button>
-              {error && <p role="alert">{error}</p>}
-              <div className="row spread">
-                <Button disabled={busy} onClick={() => dialog.current?.close()}>{t('关闭')}</Button>
-                <Button icon={<UploadIcon />} type="primary" htmlType="submit" loading={busy} disabled={!file || busy}>{t('导入授权')}</Button>
-              </div>
-            </form>
+              <Button htmlType="button" type="text" icon={<CloseIcon />} autoFocus
+                aria-label={t('关闭')} title={t('关闭')} onClick={() => dialog.current?.close()} />
+            </div>
+            <div className="license-upgrade-content">
+              <CherryPurchase renew={renew} host={license.host || location.hostname} install={async body => { await install(body); dialog.current?.close() }} />
+              <form onSubmit={async event => {
+                event.preventDefault()
+                if (!file || busy) return
+                setBusy(true)
+                try {
+                  if (file.size > 8192) throw Error(t('授权文件过大'))
+                  await install(await file.text())
+                  dialog.current?.close()
+                } catch (cause) {
+                  report(cause instanceof Error ? cause.message : t('操作失败'))
+                } finally { setBusy(false) }
+              }}>
+                <h3>{t('导入授权')}</h3>
+                <p>{t('同一机器跨网络只计一次。导入签发给本机域名或 IPv4 的 .vk 文件。')}</p>
+                <input hidden ref={picker} type="file" accept=".vk" onChange={event => {
+                  choose(event.target.files?.[0]); report('')
+                }} />
+                <Button type="dashed" icon={<FileLockIcon />} disabled={busy} onClick={() => picker.current?.click()}>
+                  {file?.name ?? t('选择授权文件')}
+                </Button>
+                {error && <p role="alert">{error}</p>}
+                <div className="row spread">
+                  <Button icon={<UploadIcon />} type="primary" htmlType="submit" loading={busy} disabled={!file || busy}>{t('导入授权')}</Button>
+                </div>
+              </form>
+            </div>
           </dialog>
         </div>, document.body)}
       </> : <p>{t('请联系实例管理员查看设备额度或更换授权。')}</p>}

@@ -1579,9 +1579,52 @@ dialog::backdrop {
   position: fixed;
   inset: 0;
   margin: auto;
-  max-height: 92dvh;
+}
+.license-upgrade-dialog {
+  box-sizing: border-box;
+  width: min(560px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  overflow: hidden;
   overscroll-behavior: contain;
 }
+.license-upgrade-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.license-upgrade-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.license-upgrade-heading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--animal-border-color-light);
+}
+.license-upgrade-heading h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+.license-upgrade-heading button { min-width: 44px; }
+.license-upgrade-content {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+}
+.license-upgrade-content > form {
+  max-width: none;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--animal-border-color-light);
+}
+.license-upgrade-content > form h3,
+.license-upgrade-content > form p { margin: 0; }
 .policy-entry {
   padding-top: 12px;
   border-top: 1px solid var(--animal-border-color);
@@ -1614,7 +1657,7 @@ dialog::backdrop {
   nav:has(button:nth-of-type(7)) button { padding-inline: 2px; font-size: 13px; flex-direction: column; }
   nav:has(button:nth-of-type(7)) button:first-of-type { grid-column: span 2; }
 }
-html:has(dialog[open]) {
+html:has(dialog[open]:not(.license-upgrade-dialog), .lazycat-license-layer > dialog[open]) {
   overflow: hidden;
 }
 button:focus-visible {
