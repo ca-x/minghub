@@ -241,7 +241,7 @@ function PeerPaths(props: { snapshot: Status; copy: (value: string) => void }) {
     <Section title={t("nodes")}>
       {props.snapshot.legacy ? <Notice message={t("serviceReinstallStatus")} /> :
         peers().length ? (
-          <View class="rounded-lg border border-border bg-card px-4">
+          <View class="rounded-lg border border-border bg-muted/40 px-4">
             {peers().map((peer, index) => (
               <View class={index ? "gap-1 border-t border-border py-3" : "gap-1 py-3"}>
                 <View class="flex-row flex-wrap items-center gap-2">
@@ -1299,23 +1299,26 @@ function App() {
               <View class="gap-4" style={{ maxWidth: split() ? 1120 : 820 }}>
                 {files.draft() && !selected() && <FilePreview />}
                 {!username() && !code() && (
-                  <View class="gap-3" style={{ maxWidth: split() ? 560 : undefined }}>
-                    <TextField
-                      label={t("hub")}
-                      hint={t("hubHelp")}
-                      placeholder="https://hub.example.com"
-                      value={hub()}
-                      keyboardType="url"
-                      size="lg"
-                      onChange={({ value }) => hub.set(value.trim())}
-                    />
-                    <Button
-                      testID="login"
-                      variant="default"
-                      size="lg"
-                      disabled={busy() || !hub()}
-                      onPress={() => run(login)}>{t("login")}</Button>
-                  </View>
+                  <Card style={{ maxWidth: split() ? 560 : undefined }}>
+                    <CardContent class="gap-3">
+                      <Text class="text-lg font-bold text-foreground">{t("hubCardTitle")}</Text>
+                      <TextField
+                        label={t("hub")}
+                        hint={t("hubHelp")}
+                        placeholder="https://hub.example.com"
+                        value={hub()}
+                        keyboardType="url"
+                        size="lg"
+                        onChange={({ value }) => hub.set(value.trim())}
+                      />
+                      <Button
+                        testID="login"
+                        variant="default"
+                        size="lg"
+                        disabled={busy() || !hub()}
+                        onPress={() => run(login)}>{t("login")}</Button>
+                    </CardContent>
+                  </Card>
                 )}
                 {!!code() && (
                   <View class="gap-3">
@@ -1339,7 +1342,8 @@ function App() {
                         isAvailable ? "flex-row items-center gap-2" : "gap-2"
                       }
                     >
-                      <Button variant="outline"
+                      <Button variant="default"
+                        size={mobile ? "lg" : "md"}
                         class={isAvailable ? "flex-1" : ""}
                         disabled={
                           busy() || online() || backgroundActive() || invalidName()

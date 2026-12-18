@@ -134,6 +134,7 @@ export function Preferences() {
         <Section title={t("startupBackground")}>
           <SettingRow
             label={t("startup")}
+            hint={t("startupHint")}
             checked={startup()}
             onChange={async ({ checked: value }) => {
               try {
@@ -147,6 +148,7 @@ export function Preferences() {
           />
           <SettingRow
             label={t("tray")}
+            hint={t("trayHint")}
             checked={tray()}
             onChange={({ checked: value }) => {
               tray.set(value);
@@ -155,6 +157,7 @@ export function Preferences() {
           />
           <SettingRow
             label={t("menuSend")}
+            hint={t("menuSendHint")}
             checked={menuSend()}
             disabled={changing()}
             onChange={({ checked: value }) => menu(value)}

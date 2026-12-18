@@ -2,33 +2,33 @@
 
 鸣台是 MingHub 的图形客户端，使用 NSH、nsh-longbridge 和 EasyTier。终端客户端 `ming-cli` 与图形版共享 Rust 连接核心和中英文词典。
 
-[下载鸣台 0.1.15](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.15) · [平台验证范围](REVIEW.md)
+[下载鸣台 0.1.16](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.16) · [平台验证范围](REVIEW.md)
 
 推荐配合 MingHub 0.3.25 或更新版本使用。Android 包使用调试签名，iOS 包未签名，两者仅供测试。
 
 ## 界面预览
 
-鸣台 0.1.15 在 Linux 上的原生界面，使用示例数据。
+鸣台 0.1.16 在 Linux 上的原生界面，使用示例数据。
 
 | 接入设备 | 控制台登录 |
 | --- | --- |
-| ![接入设备](../docs/screenshots/ming-setup-v0.1.15.png) | ![控制台登录](../docs/screenshots/ming-login-v0.1.15.png) |
+| ![接入设备](../docs/screenshots/ming-setup-v0.1.16.png) | ![控制台登录](../docs/screenshots/ming-login-v0.1.16.png) |
 
 | 连接与切换 | 网络列表 |
 | --- | --- |
-| ![连接与切换](../docs/screenshots/ming-overview-v0.1.15.png) | ![网络列表](../docs/screenshots/ming-networks-v0.1.15.png) |
+| ![连接与切换](../docs/screenshots/ming-overview-v0.1.16.png) | ![网络列表](../docs/screenshots/ming-networks-v0.1.16.png) |
 
 | 设备列表 | 设备详情 |
 | --- | --- |
-| ![设备列表](../docs/screenshots/ming-list-v0.1.15.png) | ![设备详情](../docs/screenshots/ming-device-v0.1.15.png) |
+| ![设备列表](../docs/screenshots/ming-list-v0.1.16.png) | ![设备详情](../docs/screenshots/ming-device-v0.1.16.png) |
 
 | 文件收发 | 设置 |
 | --- | --- |
-| ![文件收发](../docs/screenshots/ming-receive-v0.1.15.png) | ![设置](../docs/screenshots/ming-settings-v0.1.15.png) |
+| ![文件收发](../docs/screenshots/ming-receive-v0.1.16.png) | ![设置](../docs/screenshots/ming-settings-v0.1.16.png) |
 
 | 关于 | 窄屏连接 |
 | --- | --- |
-| ![关于](../docs/screenshots/ming-about-v0.1.15.png) | <img src="../docs/screenshots/ming-mobile-v0.1.15.png" width="280" alt="窄屏深色连接页"> |
+| ![关于](../docs/screenshots/ming-about-v0.1.16.png) | <img src="../docs/screenshots/ming-mobile-v0.1.16.png" width="280" alt="窄屏深色连接页"> |
 
 ## 接入一台设备
 
@@ -106,7 +106,7 @@ ming-cli daemon run --config /path/to/private-link
 
 ## 构建和测试
 
-需要 Rust stable、protoc、Python 3、NSH 0.10.0。先按 [服务端构建说明](../docs/build.md) 准备环境。在仓库根目录运行以下命令。
+需要 Rust stable、protoc、Python 3、NSH 0.10.1。先按 [服务端构建说明](../docs/build.md) 准备环境。在仓库根目录运行以下命令。
 
 ```sh
 python3 scripts/prepare.py

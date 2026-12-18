@@ -88,10 +88,12 @@ export function SummaryCard(props: {
 
 export function Section(props: { title: string; children: ReturnType<typeof View> | ReturnType<typeof View>[] }) {
   return (
-    <View class="gap-3">
-      <Text class="text-lg font-bold text-foreground">{props.title}</Text>
-      {props.children}
-    </View>
+    <Card>
+      <CardHeader>
+        <CardTitle class="font-semibold">{props.title}</CardTitle>
+      </CardHeader>
+      <CardContent class="gap-3">{props.children}</CardContent>
+    </Card>
   );
 }
 

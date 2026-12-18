@@ -10,23 +10,23 @@
 
 ## 鸣台客户端与 ming-cli
 
-[下载鸣台 0.1.15](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.15) · [客户端使用指南](ming/README.md)
+[下载鸣台 0.1.16](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.16) · [客户端使用指南](ming/README.md)
 
 在「连接」里查看延迟和直连、中继状态，在「网络」里查找设备。没有桌面的服务器可以用 `ming-cli` 启停后台服务，退出终端界面后连接仍可保持。
 
 桌面连接页，使用示例数据
 
-![鸣台连接页](docs/screenshots/ming-overview-v0.1.15.png)
+![鸣台连接页](docs/screenshots/ming-overview-v0.1.16.png)
 
 | 网络列表 | 设备详情 |
 | --- | --- |
-| ![网络与 Magic DNS 后缀](docs/screenshots/ming-networks-v0.1.15.png) | ![设备状态与地址复制](docs/screenshots/ming-device-v0.1.15.png) |
+| ![网络与 Magic DNS 后缀](docs/screenshots/ming-networks-v0.1.16.png) | ![设备状态与地址复制](docs/screenshots/ming-device-v0.1.16.png) |
 
 [查看完整客户端截图](ming/README.md#界面预览)
 
 <details><summary>窄屏深色预览</summary>
 
-<img src="docs/screenshots/ming-mobile-v0.1.15.png" width="320" alt="连接状态、虚拟地址、流量与底部导航">
+<img src="docs/screenshots/ming-mobile-v0.1.16.png" width="320" alt="连接状态、虚拟地址、流量与底部导航">
 
 </details>
 

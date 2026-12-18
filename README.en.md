@@ -10,37 +10,37 @@ Manage EasyTier devices at home, at work and on the road from one server. Approv
 
 ## ming and ming-cli
 
-[Download ming 0.1.15](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.15) · [Client guide (Chinese)](ming/README.md)
+[Download ming 0.1.16](https://github.com/ca-x/minghub/releases/tag/ming-v0.1.16) · [Client guide (Chinese)](ming/README.md)
 
 Use ming to check latency, see which peers connect directly and find devices on your network. On a headless server, use `ming-cli` to start or stop the daemon. It keeps running when you quit the terminal interface.
 
 Desktop connection view with sample data
 
-![ming](docs/screenshots/ming-overview-en-v0.1.15.png)
+![ming](docs/screenshots/ming-overview-en-v0.1.16.png)
 
 | Networks | Device details |
 | --- | --- |
-| ![Network list and Magic DNS domains](docs/screenshots/ming-networks-en-v0.1.15.png) | ![Device status and copyable addresses](docs/screenshots/ming-device-en-v0.1.15.png) |
+| ![Network list and Magic DNS domains](docs/screenshots/ming-networks-en-v0.1.16.png) | ![Device status and copyable addresses](docs/screenshots/ming-device-en-v0.1.16.png) |
 
 <details><summary>More client screenshots</summary>
 
 | Device setup | Console sign-in |
 | --- | --- |
-| ![Device setup](docs/screenshots/ming-setup-en-v0.1.15.png) | ![Console sign-in](docs/screenshots/ming-login-en-v0.1.15.png) |
+| ![Device setup](docs/screenshots/ming-setup-en-v0.1.16.png) | ![Console sign-in](docs/screenshots/ming-login-en-v0.1.16.png) |
 
 | Device list | File transfers |
 | --- | --- |
-| ![Device list](docs/screenshots/ming-list-en-v0.1.15.png) | ![File transfers](docs/screenshots/ming-receive-en-v0.1.15.png) |
+| ![Device list](docs/screenshots/ming-list-en-v0.1.16.png) | ![File transfers](docs/screenshots/ming-receive-en-v0.1.16.png) |
 
 | Settings | About |
 | --- | --- |
-| ![Settings](docs/screenshots/ming-settings-en-v0.1.15.png) | ![About](docs/screenshots/ming-about-en-v0.1.15.png) |
+| ![Settings](docs/screenshots/ming-settings-en-v0.1.16.png) | ![About](docs/screenshots/ming-about-en-v0.1.16.png) |
 
 </details>
 
 <details><summary>Compact dark preview</summary>
 
-<img src="docs/screenshots/ming-mobile-en-v0.1.15.png" width="320" alt="Connection state, virtual address, traffic and bottom navigation">
+<img src="docs/screenshots/ming-mobile-en-v0.1.16.png" width="320" alt="Connection state, virtual address, traffic and bottom navigation">
 
 </details>
 

@@ -1,8 +1,8 @@
 {
   "name": "ming",
   "id": "app.minghub.ming",
-  "version": "0.1.15",
-  "build": 12,
+  "version": "0.1.16",
+  "build": 13,
   "theme": "theme.json",
   "schemes": [
     "ming"
@@ -12,7 +12,7 @@
       "path": "ext/ming-native"
     },
     "nsh-extra": {
-      "version": "=0.10.0",
+      "version": "=0.10.1",
       "features": [
         "camera",
         "share"
