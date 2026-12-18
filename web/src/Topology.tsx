@@ -1,8 +1,11 @@
 import { rate } from './traffic'
 import { t } from './locale'
-import { Button, Card, Select, Tag } from 'animal-island-ui'
+import { Badge } from '@cloudflare/kumo/components/badge'
+import { Button } from '@cloudflare/kumo/components/button'
+import { LayerCard } from '@cloudflare/kumo/components/layer-card'
+import { Select } from '@cloudflare/kumo/components/select'
 import { useEffect, useEffectEvent, useState } from 'react'
-import type { Snapshot } from './main'
+import type { Snapshot } from './types'
 
 type Device = { id: string; hostname: string; displayName?: string; ip: string }
 type Link = Snapshot['links'][number]
@@ -86,11 +89,12 @@ export function Topology({
   const previous = samples?.previous
   const peers = [...new Set(current?.links.map((link) => link.peer))]
   return (
-    <Card>
+    <LayerCard className="p-5">
       <div className="stack">
         <div className="row spread">
           <h2>{t('网络拓扑')}</h2>
           <Button
+            variant={active ? 'secondary' : 'primary'}
             disabled={!source}
             onClick={() => {
               toggle(!active)
@@ -105,21 +109,19 @@ export function Topology({
           <small>{t('批准设备并等待上线后，可在这里查看连接和下一跳。')}</small>
         ) : (
           <>
-            <label>
-              {t('观察设备')}
-              <Select
-                value={id}
-                onChange={(value) => {
-                  choose(value)
-                  update(undefined)
-                  warn(false)
-                }}
-                options={candidates.map((node) => ({
-                  key: node.id,
-                  label: `${node.displayName || node.hostname} · ${node.ip}`,
-                }))}
-              />
-            </label>
+            <Select
+              label={t('观察设备')}
+              value={id}
+              onValueChange={(value) => {
+                choose(value ?? '')
+                update(undefined)
+                warn(false)
+              }}
+              items={candidates.map((node) => ({
+                value: node.id,
+                label: `${node.displayName || node.hostname} · ${node.ip}`,
+              }))}
+            />
             {active && !current && (
               <small role="status">
                 {error ? t('暂时无法读取实例，正在重试…') : t('正在读取连接…')}
@@ -128,7 +130,7 @@ export function Topology({
             {current && (
               <div className="fabric stack">
                 <div className="row spread">
-                  <Tag color="app-teal">Peer {current.peer}</Tag>
+                  <Badge variant="info">Peer {current.peer}</Badge>
                   <small>
                     {peers.length} {t('个直连对端 ·')}{' '}
                     {new Date(current.time * 1000).toLocaleTimeString()}
@@ -202,6 +204,6 @@ export function Topology({
           </>
         )}
       </div>
-    </Card>
+    </LayerCard>
   )
 }

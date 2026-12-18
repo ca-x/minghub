@@ -1,9 +1,12 @@
-import { useMemo, useState } from 'react'
-import { Button, Card } from 'animal-island-ui'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Button } from '@cloudflare/kumo/components/button'
+import { Badge } from '@cloudflare/kumo/components/badge'
+import { LayerCard } from '@cloudflare/kumo/components/layer-card'
 import { t } from './locale'
-import type { Overview } from './main'
+import type { Overview } from './types'
 import type { Endpoint, Protocol } from './RelayEndpoints'
 import { results } from './NetworkActions'
+import { ArrowRightIcon, RouteIcon } from './icons'
 
 type RelayTarget = {
   key: string
@@ -24,6 +27,8 @@ type Props = {
 }
 type Run = { done: number; total: number; errors: { key: string; label: string; reason: string }[]; active: string }
 type Check = { status?: string; error?: string; checkedAt?: number }
+type TornNote = { id: number; target: RelayTarget; status: 'normal' | 'error'; reason: string; tone: number }
+type FlipNote = { id: number; target: RelayTarget; status: 'normal' | 'error' | 'unchecked'; reason: string; index: number; total: number; tone: number }
 
 function endpoints(network: Overview['networks'][number], site?: NonNullable<Overview['sites']>[number]): Endpoint[] {
   if (site) {
@@ -49,6 +54,40 @@ function portOf(endpoint: string) {
 }
 function familyOf(endpoint: string): 'ipv4' | 'ipv6' {
   try { return new URL(endpoint).hostname.includes(':') ? 'ipv6' : 'ipv4' } catch { return 'ipv4' }
+}
+
+function reasonOf(report?: Check) {
+  if (!report || (report.status === 'ok' && !report.error)) return ''
+  return report.error || results[report.status as keyof typeof results] || report.status || ''
+}
+
+function statusOf(report?: Check): 'normal' | 'error' | 'unchecked' {
+  if (!report) return 'unchecked'
+  return report.status === 'ok' && !report.error ? 'normal' : 'error'
+}
+
+function NoteSheet({ target, status, reason, children }: {
+  target: RelayTarget
+  status: 'normal' | 'error' | 'unchecked'
+  reason?: string
+  children?: ReactNode
+}) {
+  const family = target.family === 'ipv4' ? 'IPv4' : 'IPv6'
+  const label = status === 'error' ? t('异常') : status === 'normal' ? t('正常') : t('未检测')
+  return <>
+    <span className="relay-note-tape" aria-hidden="true" />
+    <span className="relay-note-top">
+      <span className="relay-note-tags">
+        <Badge variant={target.protocol === 'tcp' ? 'info' : 'purple'}>{target.protocol.toUpperCase()}</Badge>
+        <Badge variant="outline">{family}</Badge>
+      </span>
+      <Badge variant={status === 'error' ? 'error' : status === 'normal' ? 'success' : 'warning'}>{label}</Badge>
+    </span>
+    <strong className="relay-note-title">{target.name}</strong>
+    <span className="relay-note-endpoint">{`${target.protocol.toUpperCase()} ${target.family.toUpperCase()}:${target.port}`}</span>
+    {reason ? <span className="relay-note-reason">{reason}</span> : null}
+    {children}
+  </>
 }
 
 export function RelayOverview({ data, request, locate }: Props) {
@@ -78,6 +117,17 @@ export function RelayOverview({ data, request, locate }: Props) {
   const [run, setRun] = useState<Run>()
   const [retry, setRetry] = useState<RelayTarget[]>([])
   const [latest, setLatest] = useState<Record<string, Check>>({})
+  const [noteKey, setNoteKey] = useState<string>()
+  const [flipping, setFlipping] = useState<FlipNote>()
+  const [torn, setTorn] = useState<TornNote[]>([])
+  const flipSequence = useRef(0)
+  const flipTimer = useRef<number | undefined>(undefined)
+  const tearSequence = useRef(0)
+  const tearTimers = useRef<number[]>([])
+  useEffect(() => () => {
+    clearTimeout(flipTimer.current)
+    tearTimers.current.forEach(clearTimeout)
+  }, [])
   const reports = (target: RelayTarget) => latest[target.key] ?? data.checks?.[target.network]?.[target.node]?.[`${target.protocol}/${target.family}`] ?? data.checks?.[target.network]?.[target.node]?.[target.protocol]
   const byNode = new Map<string, { node: string; name: string; builtin: boolean; online: boolean; rows: RelayTarget[] }>()
   for (const target of targets) {
@@ -100,6 +150,30 @@ export function RelayOverview({ data, request, locate }: Props) {
     return { ...node, state, checkedAt: Math.max(0, ...checked.map(result => result?.checkedAt ?? 0)) }
   })
   const counts = Object.fromEntries(['normal', 'partial', 'offline', 'unchecked'].map(state => [state, summary.filter(row => row.state === state).length])) as Record<string, number>
+  const abnormalities = targets.filter(target => {
+    const report = reports(target)
+    return !report || report.status !== 'ok' || !!report.error
+  })
+  const abnormalKeys = useRef<Set<string>>(new Set())
+  abnormalKeys.current = new Set(abnormalities.map(target => target.key))
+  const front = abnormalities.find(target => target.key === noteKey) ?? abnormalities[0]
+  const frontIndex = front ? abnormalities.indexOf(front) : 0
+  const frontKey = useRef('')
+  frontKey.current = front?.key ?? ''
+
+  function flipNote() {
+    if (flipping || abnormalities.length < 2 || !front) return
+    const index = abnormalities.indexOf(front)
+    const next = abnormalities[(index + 1) % abnormalities.length]
+    const report = reports(front)
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const id = ++flipSequence.current
+      setFlipping({ id, target: front, status: statusOf(report), reason: reasonOf(report), index, total: abnormalities.length, tone: index % 4 })
+      clearTimeout(flipTimer.current)
+      flipTimer.current = window.setTimeout(() => setFlipping(undefined), 450)
+    }
+    setNoteKey(next.key)
+  }
 
   async function runChecks(list: RelayTarget[]) {
     if (run && run.done < run.total) return
@@ -113,19 +187,39 @@ export function RelayOverview({ data, request, locate }: Props) {
         const target = jobs[cursor++]
         result.active = `${target.name} · ${target.protocol.toUpperCase()} ${target.family.toUpperCase()}:${target.port}`
         setRun({ ...result, errors: [...result.errors] })
+        let checked: Check | undefined
+        let failure = ''
         try {
-          const checked: Check = target.builtin
+          const outcome: Check = target.builtin
             ? await request(`check/${target.network}/${target.protocol}/${target.family}`, {})
             : await request(`sites/check/${target.network}/${target.node}/${target.protocol}/${target.family}`, {})
-          setLatest(old => ({ ...old, [target.key]: checked }))
-          if (checked.status !== 'ok' || checked.error) {
-            const reason = checked.error || results[checked.status as keyof typeof results] || checked.status || t('检查失败')
+          checked = outcome
+          setLatest(old => ({ ...old, [target.key]: outcome }))
+          if (outcome.status !== 'ok' || outcome.error) {
+            const reason = outcome.error || results[outcome.status as keyof typeof results] || outcome.status || t('检查失败')
             throw Error(reason)
           }
         } catch (error) {
-          const reason = error instanceof Error ? error.message : t('检查失败')
-          result.errors.push({ key: target.key, label: `${target.name} · ${target.protocol.toUpperCase()} ${target.family.toUpperCase()}:${target.port}`, reason })
+          failure = error instanceof Error ? error.message : t('检查失败')
+          result.errors.push({ key: target.key, label: `${target.name} · ${target.protocol.toUpperCase()} ${target.family.toUpperCase()}:${target.port}`, reason: failure })
         } finally {
+          const resolved = !!checked && checked.status === 'ok' && !checked.error
+          if (abnormalKeys.current.has(target.key)) {
+            if (!resolved && frontKey.current === target.key) {
+              const index = abnormalities.findIndex(item => item.key === target.key)
+              setNoteKey(abnormalities.length > 1 && index >= 0 ? abnormalities[(index + 1) % abnormalities.length].key : undefined)
+            }
+            if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+              const id = ++tearSequence.current
+              const noteIndex = abnormalities.findIndex(item => item.key === target.key)
+              setTorn(old => [...old, { id, target, status: resolved ? 'normal' : 'error', reason: resolved ? '' : (failure || checked?.error || ''), tone: noteIndex >= 0 ? noteIndex % 4 : 0 }])
+              const timer = window.setTimeout(() => {
+                setTorn(old => old.filter(note => note.id !== id))
+                tearTimers.current = tearTimers.current.filter(item => item !== timer)
+              }, 630)
+              tearTimers.current.push(timer)
+            }
+          }
           result.done++
           setRun({ ...result, errors: [...result.errors] })
         }
@@ -136,14 +230,35 @@ export function RelayOverview({ data, request, locate }: Props) {
     setRun({ ...result })
     setRetry(result.errors.map(error => jobs.find(target => target.key === error.key)).filter((target): target is RelayTarget => !!target))
   }
-  const abnormalities = targets.filter(target => {
-    const report = reports(target)
-    return !report || report.status !== 'ok' || !!report.error
-  })
-  return <Card className="relay-overview">
-    <h3>{t('中继状态总览')}</h3>
+  return <LayerCard className="relay-overview stack p-5">
+    <div className="relay-overview-head">
+      <div className="stack">
+        <h3>{t('中继状态总览')}</h3>
+        <p className="relay-overview-meta">
+          {t('内置中继')} {summary.filter(item => item.builtin).length} · {t('自建中继')} {summary.filter(item => !item.builtin).length} · {t('合计')} {summary.length}
+          {' · '}{t('最近检测')} {Math.max(0, ...summary.map(item => item.checkedAt)) ? new Date(Math.max(...summary.map(item => item.checkedAt)) * 1000).toLocaleString() : t('未检测')}
+        </p>
+      </div>
+      <div className="row wrap">
+        <Button variant="primary" loading={!!run && run.done < run.total} disabled={!targets.length || (!!run && run.done < run.total) || data.user.role !== 'admin'} onClick={() => void runChecks(targets)}>
+          {run && run.done < run.total ? `${t('检查进度')} ${run.done}/${run.total}` : t('一键全自检')}
+        </Button>
+        {run && run.done === run.total && run.errors.length > 0 && <Button variant="ghost" onClick={() => void runChecks(retry)}>{t('重试失败项')} · {run.errors.length}</Button>}
+      </div>
+    </div>
+    {run && run.done < run.total && (
+      <div className="relay-check-progress" role="status" aria-live="polite">
+        <div className="relay-check-progress-meta">
+          <span>{t('检查进度')} {run.done} / {run.total}</span>
+          {run.active && <small>{run.active}</small>}
+        </div>
+        <div className="relay-check-track" aria-hidden="true">
+          <span style={{ transform: `scaleX(${run.total ? run.done / run.total : 0})` }} />
+        </div>
+      </div>
+    )}
     <div className="relay-overview-counts">
-      {(['normal', 'partial', 'offline', 'unchecked'] as const).map(state => <Button key={state} type="text" htmlType="button"
+      {(['normal', 'partial', 'offline', 'unchecked'] as const).map(state => <Button key={state} variant="ghost" type="button"
         className="relay-overview-count" data-state={state} onClick={() => {
           const target = summary.find(item => item.state === state)?.rows[0]
           if (target) locate(target)
@@ -151,25 +266,53 @@ export function RelayOverview({ data, request, locate }: Props) {
         <strong>{counts[state] ?? 0}</strong><span>{t(state === 'normal' ? '正常' : state === 'partial' ? '部分异常' : state === 'offline' ? '离线' : '未检测')}</span>
       </Button>)}
     </div>
-    <p>{t('内置中继')} {summary.filter(item => item.builtin).length} · {t('自建中继')} {summary.filter(item => !item.builtin).length} · {t('合计')} {summary.length}
-      {' · '}{t('最近检测')} {Math.max(0, ...summary.map(item => item.checkedAt)) ? new Date(Math.max(...summary.map(item => item.checkedAt)) * 1000).toLocaleString() : t('未检测')}</p>
-    <div className="row">
-      <Button disabled={!targets.length || !!run && run.done < run.total || data.user.role !== 'admin'} onClick={() => void runChecks(targets)}>
-        {run && run.done < run.total ? `${t('检查进度')} ${run.done}/${run.total}` : t('一键全自检')}
-      </Button>
-      {run && run.done === run.total && run.errors.length > 0 && <Button type="text" onClick={() => void runChecks(retry)}>{t('重试失败项')} · {run.errors.length}</Button>}
-      {run?.active && <span aria-live="polite">{run.active}</span>}
-    </div>
     {run?.errors.length ? <ul className="relay-overview-errors" aria-live="polite">
-      {run.errors.map((error, i) => <li key={error.key}><Button type="text" htmlType="button" onClick={() => {
+      {run.errors.map((error) => <li key={error.key}><Button variant="ghost" size="xs" type="button" onClick={() => {
         const target = targets.find(item => item.key === error.key)
         if (target) locate(target)
       }}>{error.label}</Button> · {error.reason}</li>)}
     </ul> : null}
-    {abnormalities.length > 0 && <div className="relay-overview-abnormal">
-      {abnormalities.slice(0, 8).map(target => <Button key={target.key} type="text" htmlType="button" onClick={() => locate(target)}>
-        {target.name} · {target.protocol.toUpperCase()} {target.family.toUpperCase()}:{target.port}
-      </Button>)}
+    {(abnormalities.length > 0 || torn.length > 0) && <div className="relay-overview-abnormal stack">
+      <div className="relay-abnormal-head">
+        <strong>{t('待检测或异常项')}</strong>
+        <Badge variant="outline">{abnormalities.length}</Badge>
+      </div>
+      <div className="relay-abnormal-body">
+        <div className="relay-note-deck" role="group" aria-roledescription={t('便签堆叠')} aria-label={t('待检测或异常项')}>
+          {abnormalities.length > 1 && <>
+            <span className="relay-note-paper relay-note-back relay-note-back-2" data-tone="2" aria-hidden="true" />
+            <span className="relay-note-paper relay-note-back relay-note-back-1" data-tone="1" aria-hidden="true" />
+          </>}
+          {front && <button key={front.key} type="button" className="relay-note-paper relay-note-front" data-tone={frontIndex % 4} onClick={flipNote}
+            aria-label={`${front.name} · ${front.protocol.toUpperCase()} ${front.family.toUpperCase()}:${front.port} · ${frontIndex + 1} / ${abnormalities.length} · ${t('下一张便签')}`}>
+            <NoteSheet target={front} status={statusOf(reports(front))} reason={reasonOf(reports(front))}>
+              <span className="relay-note-foot">
+                <span className="relay-note-count"><strong>{frontIndex + 1}</strong><small>/ {abnormalities.length}</small></span>
+                {abnormalities.length > 1 && <ArrowRightIcon className="relay-note-next" size={15} />}
+              </span>
+            </NoteSheet>
+          </button>}
+          {front && <Button className="relay-note-locate" variant="ghost" shape="square" size="sm" icon={<RouteIcon />}
+            aria-label={t('查看路径')} title={t('查看路径')} onClick={() => locate(front)} />}
+          {flipping && <div key={flipping.id} className="relay-note-paper relay-note-flip" data-tone={flipping.tone} aria-hidden="true">
+            <NoteSheet target={flipping.target} status={flipping.status} reason={flipping.reason}>
+              <span className="relay-note-foot">
+                <span className="relay-note-count"><strong>{flipping.index + 1}</strong><small>/ {flipping.total}</small></span>
+              </span>
+            </NoteSheet>
+          </div>}
+          {torn.map(note => <div key={note.id} className="relay-note-torn-wrap" aria-hidden="true">
+            <div className="relay-note-paper relay-note-torn" data-tone={note.tone}>
+              <NoteSheet target={note.target} status={note.status} reason={note.reason} />
+            </div>
+            <span className="relay-note-tear-scrap" data-tone={note.tone} />
+          </div>)}
+        </div>
+        <div className="relay-abnormal-aside">
+          <p>{t('逐一查看待检测或异常项。')}</p>
+          <small>{t('检查完成后自动撕下。')}</small>
+        </div>
+      </div>
     </div>}
-  </Card>
+  </LayerCard>
 }

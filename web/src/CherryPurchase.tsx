@@ -1,4 +1,5 @@
-import { Button, Card } from "animal-island-ui";
+import { Button } from "@cloudflare/kumo/components/button";
+import { LayerCard } from "@cloudflare/kumo/components/layer-card";
 import { PurchasePanel, type ConfirmationProps } from "@lib-x/cherrystore-sdk";
 export function CherryPurchase(props: {
   renew: () => Promise<unknown>;
@@ -35,7 +36,7 @@ export function CherryPurchase(props: {
 // Keep confirmation inside the upgrade dialog's top layer.
 function PurchaseConfirmation({ title, message, back, accept, dismiss }: ConfirmationProps) {
   return (
-    <Card>
+    <LayerCard className="p-4">
       <div className="cherry-confirm" role="group" aria-label={title} onKeyDown={event => {
         if (event.key === "Escape") {
           event.stopPropagation();
@@ -44,9 +45,9 @@ function PurchaseConfirmation({ title, message, back, accept, dismiss }: Confirm
         }
       }}>
         <p>{message}</p>
-        <Button htmlType="button" autoFocus onClick={dismiss}>{back}</Button>
-        <Button htmlType="button" danger onClick={accept}>{title}</Button>
+        <Button variant="secondary" type="button" autoFocus onClick={dismiss}>{back}</Button>
+        <Button variant="destructive" type="button" onClick={accept}>{title}</Button>
       </div>
-    </Card>
+    </LayerCard>
   );
 }

@@ -1,8 +1,11 @@
 import { useId, useState } from 'react'
-import { Button, Input, Modal, Tag } from 'animal-island-ui'
-import { ActivityIcon, EditIcon, TrashIcon } from 'naive-icons'
+import { Badge } from '@cloudflare/kumo/components/badge'
+import { Button } from '@cloudflare/kumo/components/button'
+import { Input } from '@cloudflare/kumo/components/input'
+import { ActivityIcon, EditIcon, TrashIcon } from './icons'
 import { t } from './locale'
 import { Address } from './Address'
+import { Modal } from './ui'
 
 export const results = {
   ok: t('EasyTier 握手成功'),
@@ -61,31 +64,34 @@ export function DeviceAddress({ address, subnet, editable, online, running, pend
       setBusy(false)
     }
   }
-  return <div className="row">
-    <span>{t('虚拟 IP')} · {address ? <Address>{address}</Address> : t('尚未分配')}</span>
-    {editable && <Button size="small" icon={<EditIcon />} onClick={() => {
-      setLast(address.split('.').at(-1) ?? '')
-      setError('')
-      setOpen(true)
-    }}>{t(address ? '修改地址' : '指定地址')}</Button>}
-    {pending && <small role="status">{online ? t('等待设备应用新地址') : t('设备重连后应用新地址')}</small>}
-    {!pending && online && running && <small role="status">{t('地址已生效')}</small>}
-    <Modal open={open} title={t('修改地址')} typewriter={false} width="min(440px, 92vw)"
-      maskClosable={!busy} onClose={() => { if (!busy) setOpen(false) }} footer={<div className="row">
-        <Button disabled={busy} onClick={() => setOpen(false)}>{t('取消')}</Button>
-        <Button type="primary" htmlType="submit" form={formId} loading={busy} disabled={busy}>{t('保存地址')}</Button>
+  return <>
+    <div className="device-setting-row">
+      <div className="device-setting-copy">
+        <span className="device-setting-label">{t('虚拟 IP')}</span>
+        <strong className={address ? undefined : 'is-empty'}>{address ? <Address>{address}</Address> : t('尚未分配')}</strong>
+        {pending && <small role="status">{online ? t('等待设备应用新地址') : t('设备重连后应用新地址')}</small>}
+        {!pending && online && running && <small role="status">{t('地址已生效')}</small>}
+      </div>
+      {editable && <Button className="device-setting-action" variant="secondary" size="sm" icon={<EditIcon />} onClick={() => {
+        setLast(address.split('.').at(-1) ?? '')
+        setError('')
+        setOpen(true)
+      }}>{t(address ? '修改地址' : '指定地址')}</Button>}
+    </div>
+    <Modal open={open} onOpenChange={next => { if (!busy) setOpen(next) }}
+      title={t(address ? '修改地址' : '指定地址')} size="sm" dismissDisabled={busy}
+      footer={<div className="row end">
+        <Button variant="secondary" disabled={busy} onClick={() => setOpen(false)}>{t('取消')}</Button>
+        <Button variant="primary" type="submit" form={formId} loading={busy} disabled={busy}>{t('保存地址')}</Button>
       </div>}>
-      <form id={formId} className="device-address-form" onSubmit={event => { event.preventDefault(); void submit() }}>
-        <label>
-          {t('地址末段')} · {subnet}.
-          <Input type="number" required min={2} max={254} autoFocus value={last}
-            disabled={busy} onChange={event => setLast(event.target.value)} />
-        </label>
+      <form id={formId} className="stack" onSubmit={event => { event.preventDefault(); void submit() }}>
+        <Input label={`${t('地址末段')} · ${subnet}.`} type="number" required min={2} max={254} autoFocus value={last}
+          disabled={busy} onChange={event => setLast(event.target.value)} />
         {requiresApply && <small>{online ? t('修改会重新下发配置，连接可能短暂中断。') : t('设备重连后应用新地址')}</small>}
-        {error && <span role="alert">{error}</span>}
+        {error && <span className="form-error" role="alert">{error}</span>}
       </form>
     </Modal>
-  </div>
+  </>
 }
 
 export function PeerCheck({ check }: { check: () => Promise<Check> }) {
@@ -106,12 +112,12 @@ export function PeerCheck({ check }: { check: () => Promise<Check> }) {
       setBusy(false)
     }
   }
-  return <div className="row" aria-live="polite">
-    <Button icon={<ActivityIcon />} loading={busy} disabled={busy} onClick={probe}>
+  return <div className="row wrap" aria-live="polite">
+    <Button variant="secondary" size="sm" icon={<ActivityIcon />} loading={busy} disabled={busy} onClick={probe}>
       {result ? t('重新检查') : t('检查节点')}
     </Button>
     {error || (result && <>
-      <Tag color={result.status === 'ok' ? 'app-green' : 'app-orange'}>{results[result.status]}</Tag>
+      <Badge variant={result.status === 'ok' ? 'success' : 'warning'}>{results[result.status]}</Badge>
       <small>{t('服务器侧检查')} · {time}{result.elapsedMs != null && ` · ${result.elapsedMs} ms`}</small>
       {result.families && <AddressChecks families={result.families} />}
     </>)}
@@ -142,20 +148,20 @@ export function DeleteNetwork({ name, embedded, blocked, busy, remove }: {
       setPending(false)
     }
   }
-  return <div className="row">
-    <Button icon={<TrashIcon />} danger disabled={busy || blocked || pending}
+  return <div className="row wrap">
+    <Button variant="secondary-destructive" size="sm" icon={<TrashIcon />} disabled={busy || blocked || pending}
       onClick={() => { setError(''); setOpen(true) }}>{t('删除网络')}</Button>
     {blocked && <small>{hint}</small>}
-    <Modal open={open} title={t('删除网络')} typewriter={false} width="min(440px, 92vw)"
-      maskClosable={!pending} onClose={() => { if (!pending) setOpen(false) }}
-      footer={<div className="row">
-        <Button disabled={pending} onClick={() => setOpen(false)}>{t('取消')}</Button>
-        <Button danger disabled={pending || blocked} loading={pending} onClick={submit}>{t('确认删除')}</Button>
+    <Modal open={open} onOpenChange={next => { if (!pending) setOpen(next) }}
+      title={t('删除网络')} size="sm" dismissDisabled={pending}
+      footer={<div className="row end">
+        <Button variant="secondary" disabled={pending} onClick={() => setOpen(false)}>{t('取消')}</Button>
+        <Button variant="destructive" disabled={pending || blocked} loading={pending} onClick={submit}>{t('确认删除')}</Button>
       </div>}>
       <div className="stack">
         <strong>{t('永久删除「')}{name}{t('」及其设备和策略？')}</strong>
         <span>{embedded ? t('内置中继将停止，离线设备上的配置不会自动清除。') : t('只删除鸣枢中的网络，不影响外部节点。')}</span>
-        {(error || blocked) && <span role="alert">{error || hint}</span>}
+        {(error || blocked) && <span className="form-error" role="alert">{error || hint}</span>}
       </div>
     </Modal>
   </div>

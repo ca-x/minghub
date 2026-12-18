@@ -9,8 +9,11 @@
         const theme = localStorage.getItem('theme')
         const palette = localStorage.getItem('palette')
         const dark = theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
-        document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-        if (palette) document.documentElement.dataset.palette = palette
+        const known = ['forest', 'kumo', 'fedramp', 'geek', 'industrial', 'quiet', 'calm']
+        const active = known.includes(palette) ? palette : 'forest'
+        document.documentElement.dataset.theme = active === 'fedramp' ? 'fedramp' : 'kumo'
+        document.documentElement.dataset.mode = dark ? 'dark' : 'light'
+        document.documentElement.dataset.palette = active
         const meta = document.querySelector('meta[name="color-scheme"]')
         if (meta) meta.content = theme === 'dark' ? 'dark' : theme === 'light' ? 'light' : 'light dark'
       } catch {}

@@ -1,8 +1,10 @@
 import { useConfirmation } from './Confirmation'
-import { useEffect, useId, useRef, useState } from 'react'
-import { Button, Radio } from 'animal-island-ui'
-import { GlobeIcon, MonitorIcon, MoonIcon, PaletteIcon, SunIcon } from 'naive-icons'
+import { useEffect, useState } from 'react'
+import { Button } from '@cloudflare/kumo/components/button'
+import { Radio } from '@cloudflare/kumo/components/radio'
+import { GlobeIcon, MonitorIcon, MoonIcon, PaletteIcon, SunIcon } from './icons'
 import { messages } from './messages'
+import { Modal } from './ui'
 
 const english = (localStorage.getItem('language') ?? navigator.language).startsWith('en')
 export const t = (key: keyof typeof messages) => (english ? messages[key] : key)
@@ -67,6 +69,8 @@ const themes = ['system', 'light', 'dark'] as const
 type ThemePreference = (typeof themes)[number]
 const palettes = [
   { id: 'forest', label: '原版', hint: '柔和森林绿' },
+  { id: 'kumo', label: 'Kumo 默认', hint: '官方中性灰与品牌蓝' },
+  { id: 'fedramp', label: 'FedRAMP', hint: '高对比石板蓝与浅色边框' },
   { id: 'geek', label: '极客', hint: '深墨终端绿' },
   { id: 'industrial', label: '工业', hint: '石墨钢灰与警示橙' },
   { id: 'quiet', label: '素雅', hint: '冷灰瓷白低饱和' },
@@ -89,9 +93,11 @@ function storedPalette(): PaletteId {
 function applyTheme() {
   const preference = storedTheme()
   const dark = preference === 'dark' || (preference !== 'light' && system.matches)
+  const palette = storedPalette()
   const root = document.documentElement
-  root.dataset.theme = dark ? 'dark' : 'light'
-  root.dataset.palette = storedPalette()
+  root.dataset.theme = palette === 'fedramp' ? 'fedramp' : 'kumo'
+  root.dataset.mode = dark ? 'dark' : 'light'
+  root.dataset.palette = palette
   const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
   if (meta) meta.content = preference === 'dark' ? 'dark' : preference === 'light' ? 'light' : 'light dark'
 }
@@ -101,8 +107,7 @@ window.addEventListener('storage', applyTheme)
 
 export function Preferences() {
   const ask = useConfirmation()
-  const dialog = useRef<HTMLDialogElement>(null)
-  const titleId = useId()
+  const [open, setOpen] = useState(false)
   const [theme, setTheme] = useState<ThemePreference>(storedTheme)
   const [palette, setPalette] = useState<PaletteId>(storedPalette)
   useEffect(() => {
@@ -126,8 +131,10 @@ export function Preferences() {
     applyTheme()
   }
   return (
-    <div className="row preferences">
+    <div className="preferences">
       <Button
+        variant="ghost"
+        shape="square"
         icon={<GlobeIcon />}
         aria-label={languageLabel}
         title={languageLabel}
@@ -146,61 +153,60 @@ export function Preferences() {
         }}
       />
       <Button
+        variant="ghost"
+        shape="square"
         icon={<PaletteIcon />}
         aria-label={t('外观设置')}
         title={t('外观设置')}
-        onClick={() => dialog.current?.showModal()}
+        onClick={() => setOpen(true)}
       />
-      <dialog ref={dialog} className="appearance-dialog" aria-labelledby={titleId}>
-        <div className="stack">
-          <h2 id={titleId}>{t('外观')}</h2>
-          <div className="stack">
-            <strong>{t('配色主题')}</strong>
-            <Radio
-              direction="vertical"
-              value={palette}
-              onChange={(value) => choosePalette(String(value) as PaletteId)}
-              options={palettes.map((item) => ({
-                value: item.id,
-                label: (
+      <Modal
+        open={open}
+        onOpenChange={setOpen}
+        title={t('外观')}
+        size="sm"
+        footer={
+          <div className="row spread appearance-footer">
+            <small>{t('主题和明暗模式保存在此浏览器中。')}</small>
+            <Button variant="secondary" onClick={() => setOpen(false)}>{t('关闭')}</Button>
+          </div>
+        }
+      >
+        <div className="appearance-body">
+          <Radio.Group
+            legend={t('配色主题')}
+            orientation="vertical"
+            appearance="card"
+            value={palette}
+            onValueChange={(value) => choosePalette(value as PaletteId)}
+          >
+            {palettes.map((item) => (
+              <Radio.Item
+                key={item.id}
+                value={item.id}
+                label={
                   <span className="theme-choice">
                     <span className="theme-swatch" data-palette={item.id} aria-hidden="true" />
-                    <span className="theme-copy">
-                      <strong>{t(item.label)}</strong>
-                      <small>{t(item.hint)}</small>
-                    </span>
+                    <span>{t(item.label)}</span>
                   </span>
-                ),
-              }))}
-            />
-          </div>
-          <div className="stack">
-            <strong>{t('明暗模式')}</strong>
-            <Radio
-              value={theme}
-              onChange={(value) => chooseTheme(String(value) as ThemePreference)}
-              options={[
-                {
-                  value: 'system',
-                  label: <span className="mode-choice"><MonitorIcon aria-hidden="true" />{t('跟随系统')}</span>,
-                },
-                {
-                  value: 'light',
-                  label: <span className="mode-choice"><SunIcon aria-hidden="true" />{t('浅色')}</span>,
-                },
-                {
-                  value: 'dark',
-                  label: <span className="mode-choice"><MoonIcon aria-hidden="true" />{t('深色')}</span>,
-                },
-              ]}
-            />
-          </div>
-          <div className="row appearance-footer">
-            <small>{t('主题和明暗模式保存在此浏览器中。')}</small>
-            <Button onClick={() => dialog.current?.close()}>{t('关闭')}</Button>
-          </div>
+                }
+                description={t(item.hint)}
+              />
+            ))}
+          </Radio.Group>
+          <Radio.Group
+            legend={t('明暗模式')}
+            orientation="horizontal"
+            appearance="segmented"
+            value={theme}
+            onValueChange={(value) => chooseTheme(value as ThemePreference)}
+          >
+            <Radio.Item value="system" label={<span className="mode-choice"><MonitorIcon />{t('跟随系统')}</span>} />
+            <Radio.Item value="light" label={<span className="mode-choice"><SunIcon />{t('浅色')}</span>} />
+            <Radio.Item value="dark" label={<span className="mode-choice"><MoonIcon />{t('深色')}</span>} />
+          </Radio.Group>
         </div>
-      </dialog>
+      </Modal>
     </div>
   )
 }

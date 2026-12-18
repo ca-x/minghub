@@ -1,9 +1,11 @@
-import { Button, Collapse, Tag } from 'animal-island-ui'
+import { Badge } from '@cloudflare/kumo/components/badge'
+import { Button } from '@cloudflare/kumo/components/button'
+import { Collapsible } from '@cloudflare/kumo/components/collapsible'
 import { useRef, useState } from 'react'
 import { Address } from './Address'
 import { AddressChecks, results } from './NetworkActions'
 import { t } from './locale'
-import type { Snapshot } from './main'
+import type { Snapshot } from './types'
 
 export const protocols = ['tcp', 'udp', 'wg', 'ws', 'wss', 'quic', 'faketcp'] as const
 export type Protocol = (typeof protocols)[number]
@@ -95,7 +97,7 @@ export function RelayEndpoints({
           {t('监听状态与控制台自检独立。公网可达性需从外网验证。')}
         </small>
         {check && (
-          <Button disabled={!!pending} onClick={() => probe(endpoints)}>
+          <Button variant="secondary" size="sm" disabled={!!pending} onClick={() => probe(endpoints)}>
             {pending ? pending.toUpperCase() + '…' : t('自检')}
           </Button>
         )}
@@ -120,12 +122,12 @@ export function RelayEndpoints({
         const addressFamily = family === 'ipv4' ? 'IPv4' : 'IPv6'
         const checking = pending === key
         return (
-          <div key={key} data-endpoint={key} id={idPrefix ? `${idPrefix}-${p}${family === 'ipv6' ? '-ipv6' : ''}` : undefined}>
-            <Collapse
-              className="endpoint"
-              question={
+          <div key={key} className="endpoint-wrap" data-endpoint={key} data-checking={checking || undefined} data-state={outcome}
+            id={idPrefix ? `${idPrefix}-${p}${family === 'ipv6' ? '-ipv6' : ''}` : undefined}>
+            <Collapsible.Root className="endpoint">
+              <Collapsible.Trigger className="endpoint-trigger">
                 <span className="endpoint-summary">
-                  <Tag>{protocol} · {addressFamily}</Tag>
+                  <Badge variant="outline">{protocol} · {addressFamily}</Badge>
                   <small aria-live="polite" data-result={checking ? 'unknown' : outcome}>
                     {!ep.enabled
                       ? t('已停用')
@@ -134,9 +136,8 @@ export function RelayEndpoints({
                         : r?.error || (r ? results[r.status] : t('未知'))}
                   </small>
                 </span>
-              }
-              answer={
-                <div className="stack endpoint-details" aria-busy={checking}>
+              </Collapsible.Trigger>
+              <Collapsible.Panel className="stack endpoint-details" aria-busy={checking}>
                   <div className="stack">
                     <div>{t('监听地址')} · <Address>{ep.listen}</Address></div>
                     {ep.enabled && <div>{actual}{snapshot && ' · ' + new Date(snapshot.time * 1000).toLocaleString()}</div>}
@@ -165,20 +166,19 @@ export function RelayEndpoints({
                   )}
                   {check && ep.enabled && (
                     <div>
-                      <Button disabled={!!pending} onClick={() => probe([ep])}>
+                      <Button variant="secondary" size="sm" disabled={!!pending} onClick={() => probe([ep])}>
                         {t('重新检查')} · {protocol} · {addressFamily}
                       </Button>
                     </div>
                   )}
-                </div>
-              }
-            />
+              </Collapsible.Panel>
+            </Collapsible.Root>
           </div>
         )
       })}
       {inspect && (
         <div className="row">
-          <Button disabled={!!pending} onClick={refresh}>
+          <Button variant="secondary" size="sm" disabled={!!pending} onClick={refresh}>
             {t('刷新实际监听')}
           </Button>
           {unavailable && <small>{t('未取得实例快照，请确认客户端已启动并保持连接后重试。')}</small>}

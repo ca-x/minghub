@@ -167,7 +167,7 @@ Approve both devices on one network. In **Tunnels → Add service**, select the 
 
 Open HTTP/HTTPS loopback links or launch the downloaded RDP file **on the source device**. The console does not proxy web pages or remote desktops.
 
-![SSH tunnel from a laptop to a NAS](docs/screenshots/tunnels.png)
+![HTTP tunnel from a laptop to a NAS](docs/screenshots/tunnels.png)
 
 The listener binds to `127.0.0.1` on the source. No extra router or LazyCat port mapping is needed. Other local users may reach the listener, so keep authentication enabled. The client must support port forwarding and the destination service must accept connections via its virtual IP. Changes sync at the next heartbeat and may briefly reconnect the client. Enabled does not mean reachable: check local port conflicts, the destination firewall, listening address and network policy.
 
@@ -230,7 +230,7 @@ Choose an online device and select **View traffic**. Samples arrive every four s
 
 Locally running wide console and relay status overview
 
-![MingHub 0.3.35 relay status overview with IPv4 and IPv6 listeners and a one-click check](docs/screenshots/relay-overview-v0.3.35.png)
+![MingHub relay status overview with status totals, issue notes and a one-click check](docs/screenshots/relay.png)
 
 Active connections match approved devices by virtual IP within the same network. Each connection retains its Peer ID, protocol and latency. Blue and green bars show cumulative bytes received and sent, scaled to the largest one-way total in the current network. Select **Rates** on a built-in relay to see bytes per second between samples. Missing samples, counter resets and long gaps show a dash.
 

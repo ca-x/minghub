@@ -1,7 +1,9 @@
-import { Button, Input, Modal, Table } from 'animal-island-ui'
-import { EditIcon, SearchIcon } from 'naive-icons'
+import { Button } from '@cloudflare/kumo/components/button'
+import { Input } from '@cloudflare/kumo/components/input'
 import { useId, useState } from 'react'
+import { EditIcon, SearchIcon } from './icons'
 import { t } from './locale'
+import { DataTable, Modal } from './ui'
 
 type Move = { id: string; hostname: string; from: string; to: string; host: number }
 type Rule = { target: string; field: string; from: string; to: string }
@@ -73,7 +75,7 @@ export function SubnetMigration({ cidr, preview, apply }: {
   const moves = plan?.preview.moves ?? []
   const deviceName = (id: string) => moves.find(row => row.id === id)?.hostname || id
 
-  return <div className="row">
+  return <div className="row wrap">
     <span>{t('当前虚拟网段')} · {cidr}</span>
     <Button icon={<EditIcon />} onClick={() => {
       setNext('')
@@ -83,18 +85,18 @@ export function SubnetMigration({ cidr, preview, apply }: {
       setError('')
       setOpen(true)
     }}>{t('修改网段')}</Button>
-    <Modal open={open} title={t('修改虚拟网段')} typewriter={false} width="min(760px, 94vw)"
-      maskClosable={!applying} onClose={() => { if (!applying) setOpen(false) }}
-      footer={<div className="row">
-        <Button disabled={applying} onClick={() => setOpen(false)}>{t('取消')}</Button>
-        <Button icon={<SearchIcon />} form={formId} htmlType="submit" disabled={disabled} loading={busy}>{t('预览')}</Button>
-        <Button type="primary" disabled={disabled || edited || !plan || !!plan.preview.problems.length}
+    <Modal open={open} onOpenChange={next => { if (!applying) setOpen(next) }}
+      title={t('修改虚拟网段')} size="lg" dismissDisabled={applying}
+      footer={<div className="row end wrap">
+        <Button variant="secondary" disabled={applying} onClick={() => setOpen(false)}>{t('取消')}</Button>
+        <Button variant="secondary" icon={<SearchIcon />} form={formId} type="submit" disabled={disabled} loading={busy}>{t('预览')}</Button>
+        <Button variant="primary" disabled={disabled || edited || !plan || !!plan.preview.problems.length}
           loading={applying} onClick={save}>{t('迁移网段')}</Button>
       </div>}>
       <section className="stack subnet-preview">
         <form id={formId} onSubmit={e => { e.preventDefault(); void load() }}>
-          <label>{t('新网段')}<Input required disabled={disabled} value={next} placeholder="10.30.0.0/24"
-            onChange={e => { setNext(e.target.value); setEdited(true) }} /></label>
+          <Input label={t('新网段')} required disabled={disabled} value={next} placeholder="10.30.0.0/24"
+            onChange={e => { setNext(e.target.value); setEdited(true) }} />
         </form>
         <small>{t('在线设备可能短暂断开。离线设备重连后应用新地址。')}</small>
         {error && <p role="alert">{error}</p>}
@@ -105,20 +107,17 @@ export function SubnetMigration({ cidr, preview, apply }: {
             {t(problems[problem.code] ?? '操作失败')}{problem.detail && ` ${problem.detail}`}
           </li>)}
         </ul>}
-        {!!moves.length && <Table rowKey="id" striped={false} columns={[
-          { title: t('设备'), dataIndex: 'device' },
-          { title: t('原地址'), dataIndex: 'from' },
-          { title: t('新地址'), dataIndex: 'to' },
-          { title: t('主机号'), dataIndex: 'host' },
-        ]} dataSource={moves.map(row => ({
-          id: row.id, device: row.hostname || row.id, from: row.from, to: row.to,
-          host: <Input type="number" min={2} max={254} size="small" disabled={disabled}
+        {!!moves.length && <DataTable rows={moves} rowKey={row => row.id} columns={[
+          { header: t('设备'), cell: row => row.hostname || row.id },
+          { header: t('原地址'), cell: row => row.from },
+          { header: t('新地址'), cell: row => row.to },
+          { header: t('主机号'), cell: row => <Input type="number" min={2} max={254} size="sm" disabled={disabled}
             aria-label={`${t('主机号')} ${row.hostname || row.id}`}
             value={hosts[row.id] ?? row.host} onChange={e => {
               setHosts(current => ({ ...current, [row.id]: Number(e.target.value) }))
               setEdited(true)
-            }} />,
-        }))} />}
+            }} /> },
+        ]} />}
         {!!plan?.preview.rules.length && <div className="stack">
           <strong>{t('受影响的规则')}</strong>
           <ul>{plan.preview.rules.map((rule, i) => <li key={i}>

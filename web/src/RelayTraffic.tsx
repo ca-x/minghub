@@ -1,10 +1,13 @@
 import { peerNames } from './relayPeers'
 import { useState } from 'react'
-import { ArrowDownLeftIcon, ArrowUpRightIcon } from 'naive-icons'
+import { Badge } from '@cloudflare/kumo/components/badge'
+import { Button } from '@cloudflare/kumo/components/button'
+import { Meter } from '@cloudflare/kumo/components/meter'
+import { ArrowDownLeftIcon, ArrowUpRightIcon } from './icons'
 import { rate } from './traffic'
-import { Progress, Button, Table, Tag } from 'animal-island-ui'
 import { t } from './locale'
-import type { Overview, Snapshot } from './main'
+import type { Overview, Snapshot } from './types'
+import { DataTable } from './ui'
 
 export type RelayConnection = Omit<Snapshot['links'][number], 'loss'> & {
   ip?: string | null
@@ -57,21 +60,21 @@ function TrafficBar({
   const suffix = perSecond ? '/s' : ''
   return (
     <div
-      className="traffic-bar"
+      className={`traffic-bar ${sent ? 'traffic-tx' : 'traffic-rx'}`}
       title={value == null ? label : label + ' ' + value.toLocaleString() + ' B' + suffix}
     >
       <Direction sent={sent} />
       <span>{value == null ? '—' : volume(value) + suffix}</span>
-      <div aria-hidden="true">
-        <Progress
-          size="small"
-          showInfo={false}
-          color={sent ? 'var(--mh-traffic-tx)' : 'var(--mh-traffic-rx)'}
-          percent={(100 * (value ?? 0)) / peak}
-          duration={0.25}
-          aria-label={label}
-        />
-      </div>
+      <Meter
+        className="traffic-meter"
+        label={label}
+        value={Math.min(peak, value ?? 0)}
+        max={peak}
+        showValue={false}
+        aria-label={label}
+        trackClassName="traffic-meter-track"
+        indicatorClassName={sent ? 'traffic-meter-tx' : 'traffic-meter-rx'}
+      />
     </div>
   )
 }
@@ -119,8 +122,8 @@ export function RelayTraffic({ network, devices, links, routes, count, time }: P
             {(['total', 'rate'] as const).map((value) => (
               <Button
                 key={value}
-                size="small"
-                type="text"
+                variant="ghost"
+                size="xs"
                 aria-pressed={mode === value}
                 onClick={() => setMode(value)}
               >
@@ -140,40 +143,31 @@ export function RelayTraffic({ network, devices, links, routes, count, time }: P
           role="region"
           aria-label={t('按本网络最大单向数值对比')}
         >
-          <Table
-            rowKey="id"
-            striped={false}
-            rowClassName="traffic-row"
+          <DataTable
+            rows={rows}
+            rowKey={link => link.id}
             columns={[
-              { title: t('设备'), dataIndex: 'device' },
-              { title: t('协议'), dataIndex: 'protocol' },
-              { title: t('延迟'), dataIndex: 'latency', align: 'right' },
-              { title: <Direction />, dataIndex: 'received', align: 'right' },
-              { title: <Direction sent />, dataIndex: 'sent', align: 'right' },
-            ]}
-            dataSource={rows.map((link) => ({
-              id: link.id,
-              device: (
+              { header: t('设备'), cell: link => (
                 <div className="traffic-peer">
                   <strong>{link.name || 'Peer ' + link.peer}</strong>
                   {link.name && <small>Peer {link.peer}</small>}
                 </div>
-              ),
-              protocol: (
+              ) },
+              { header: t('协议'), cell: link => (
                 <div className="traffic-path">
-                  <Tag>{link.protocol?.toUpperCase() || t('未知协议')}</Tag>
+                  <Badge variant="outline">{link.protocol?.toUpperCase() || t('未知协议')}</Badge>
                   {link.addressFamily !== undefined && <small>{link.addressFamily ?? t('地址族未知')}</small>}
                   {link.primary && <small>{t('当前路径')}</small>}
                 </div>
-              ),
-              latency: (
+              ) },
+              { header: t('延迟'), align: 'right', cell: link => (
                 <span className="traffic-latency" title={t('延迟')}>
                   {link.latency ? (link.latency / 1000).toFixed(1) + ' ms' : '—'}
                 </span>
-              ),
-              received: <TrafficBar value={link.rx} peak={peak} perSecond={perSecond} />,
-              sent: <TrafficBar sent value={link.tx} peak={peak} perSecond={perSecond} />,
-            }))}
+              ) },
+              { header: <Direction />, align: 'right', cell: link => <TrafficBar value={link.rx} peak={peak} perSecond={perSecond} /> },
+              { header: <Direction sent />, align: 'right', cell: link => <TrafficBar sent value={link.tx} peak={peak} perSecond={perSecond} /> },
+            ]}
           />
         </div>
       )}

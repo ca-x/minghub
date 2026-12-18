@@ -1,9 +1,13 @@
 import { RelayTraffic } from './RelayTraffic'
 import { useConfirmation } from './Confirmation'
-import { Button, Input, Select, Switch, Tag } from 'animal-island-ui'
+import { Badge } from '@cloudflare/kumo/components/badge'
+import { Button } from '@cloudflare/kumo/components/button'
+import { Input } from '@cloudflare/kumo/components/input'
+import { Select } from '@cloudflare/kumo/components/select'
+import { Switch } from '@cloudflare/kumo/components/switch'
 import { useState } from 'react'
 import { t } from './locale'
-import type { Overview, Snapshot } from './main'
+import type { Overview, Snapshot } from './types'
 import { RelayEndpoints, protocols, type Endpoint, type Protocol } from './RelayEndpoints'
 import { Address } from './Address'
 
@@ -202,21 +206,17 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
   return (
     <div className="stack relay-sites">
       {net.embedded && (
-        <>
-          <div className="row spread">
-            <div className="row">
-              <span className="relay-status" data-state={status} role="img" aria-label={statusLabel} title={statusLabel}>
-                <span aria-hidden="true">{status === 'unknown' ? '?' : status === 'unbound' ? '−' : ''}</span>
-              </span>
+        <section className="relay-builtin stack">
+          <div className="relay-site-head">
+            <div className="row wrap">
               <strong>{t('内置中继')} · {net.shared ? t('共享端口') : t('独立端口')}</strong>
-              <Tag>{t(liveListeners == null ? 'IPv6 状态未知' : liveListeners.some((url) => url.includes('://[')) ? 'IPv6 已监听' : 'IPv6 未启用')}</Tag>
+              <Badge variant={status === 'listening' ? 'success' : status === 'unbound' ? 'warning' : 'secondary'}>{statusLabel}</Badge>
+              <Badge variant="outline">{t(liveListeners == null ? 'IPv6 状态未知' : liveListeners.some((url) => url.includes('://[')) ? 'IPv6 已监听' : 'IPv6 未启用')}</Badge>
             </div>
             {admin && host && (
-              <div className="row">
-                <Button disabled={busy} onClick={() => begin(null, true)}>
-                  {t('配置内置协议')}
-                </Button>
-              </div>
+              <Button variant="secondary" size="sm" disabled={busy} onClick={() => begin(null, true)}>
+                {t('配置内置协议')}
+              </Button>
             )}
           </div>
           <RelayEndpoints
@@ -247,14 +247,15 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
               </p>
             </details>
           )}
-        </>
+        </section>
       )}
-      <div className="row spread">
-        <strong>
-          {t('自建中继')} · {sites.length}
-        </strong>
+      <div className="relay-site-head relay-custom-head">
+        <div className="stack">
+          <strong>{t('自建中继')} · {sites.length}</strong>
+          {!sites.length && <small>{t('暂无自建中继')}</small>}
+        </div>
         {admin && (
-          <Button disabled={busy} onClick={() => begin(null)}>
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => begin(null)}>
             {t('添加中继')}
           </Button>
         )}
@@ -318,10 +319,10 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
             <Select
               aria-label={t('中继设备')}
               value={node}
-              onChange={choose}
-              options={[
-                ...(host ? [{ key: 'new', label: t('部署新中继 · Linux') }] : []),
-                ...available.map((d) => ({ key: d.id, label: (d.displayName || d.hostname) + ' · ' + d.ip })),
+              onValueChange={value => choose(value ?? 'new')}
+              items={[
+                ...(host ? [{ value: 'new', label: t('部署新中继 · Linux') }] : []),
+                ...available.map((d) => ({ value: d.id, label: (d.displayName || d.hostname) + ' · ' + d.ip })),
               ]}
             />
           )}
@@ -363,7 +364,7 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
                     <strong>{p === 'faketcp' ? 'FakeTCP' : p.toUpperCase()}</strong>
                     <div className="row">
                       {(['ipv4', 'ipv6'] as const).filter((family) => !configured.includes(family)).map((family) => (
-                        <Button key={family} htmlType="button" disabled={!!unavailable}
+                        <Button key={family} variant="secondary" size="xs" type="button" disabled={!!unavailable}
                           onClick={() => patch(p, family, { enabled: true })}>
                           {t('添加')} {family === 'ipv4' ? 'IPv4' : 'IPv6'}
                         </Button>
@@ -379,26 +380,22 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
                           disabled={!!(unavailable || (isBuiltin && p === 'faketcp' && !data.fakeTcp)) && !ep.enabled}
                           checked={ep.enabled}
                           aria-label={`${p.toUpperCase()} ${family}`}
-                          onChange={(enabled) => patch(p, family, { enabled })}
+                          onCheckedChange={(enabled) => patch(p, family, { enabled })}
                         />
                         <strong>{family === 'ipv4' ? 'IPv4' : 'IPv6'}</strong>
-                        {ep.original && !ep.enabled && <Button htmlType="button" onClick={() =>
+                        {ep.original && !ep.enabled && <Button variant="ghost" size="xs" type="button" onClick={() =>
                           setDraft((old) => old.filter((item) => endpointKey(item) !== endpointKey(ep)))
                         }>{t('移除配置')}</Button>}
                       </div>
                       {ep.enabled && <>
                         <div className="relay-fields">
-                          <label>
-                            {t('监听地址')} · {p.toUpperCase()} · {family === 'ipv4' ? 'IPv4' : 'IPv6'}
-                            <Input name={`${p}_${family}`} required value={ep.listen}
-                              onChange={(event) => patch(p, family, { listen: event.target.value })} />
-                          </label>
-                          <label>
-                            {t('公网映射')} · {p.toUpperCase()} · {family === 'ipv4' ? 'IPv4' : 'IPv6'}
-                            <Input name={`public_${p}_${family}`} required value={ep.public}
+                          <Input label={`${t('监听地址')} · ${p.toUpperCase()} · ${family === 'ipv4' ? 'IPv4' : 'IPv6'}`}
+                            name={`${p}_${family}`} required value={ep.listen}
+                            onChange={(event) => patch(p, family, { listen: event.target.value })} />
+                          <Input label={`${t('公网映射')} · ${p.toUpperCase()} · ${family === 'ipv4' ? 'IPv4' : 'IPv6'}`}
+                            name={`public_${p}_${family}`} required value={ep.public}
                               placeholder={family === 'ipv6' ? `${p}://[2001:4860::1]:43111` : `${p}://relay.example.org:43111`}
                               onChange={(event) => patch(p, family, { public: event.target.value })} />
-                          </label>
                         </div>
                         {p !== 'tcp' && p !== 'udp' && <details>
                           <summary>{t('确认支持此协议的设备')} · {
@@ -411,7 +408,7 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
                               <Switch disabled={!!clientProtocols}
                                 checked={clientProtocols ? clientProtocols.includes(p) : ep.clients.includes(device.id)}
                                 aria-label={`${p} ${device.displayName || device.hostname}`}
-                                onChange={(enabled) => patch(p, family, { clients: enabled
+                                onCheckedChange={(enabled) => patch(p, family, { clients: enabled
                                   ? [...ep.clients, device.id]
                                   : ep.clients.filter((id) => id !== device.id) })} />
                               {device.displayName || device.hostname} · {device.os} · {device.version}
@@ -425,16 +422,14 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
               )
             })}
           {!isBuiltin && (
-            <label>
-              {t('优先级（0–999）')}
-              <Input
-                name="priority"
-                inputMode="numeric"
-                pattern="[0-9]{1,3}"
-                required
-                defaultValue={String(edit?.priority ?? 100)}
-              />
-            </label>
+            <Input
+              label={t('优先级（0–999）')}
+              name="priority"
+              inputMode="numeric"
+              pattern="[0-9]{1,3}"
+              required
+              defaultValue={String(edit?.priority ?? 100)}
+            />
           )}
           <div className="stack">
             <strong>{t('待放行或映射的端口')}</strong>
@@ -448,13 +443,13 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
           </div>
           <div className="row">
             <Button
-              type="primary"
-              htmlType="submit"
+              variant="primary"
+              type="submit"
               disabled={busy || (!isBuiltin && ((!node && !edit) || !draft.some((ep) => ep.enabled)))}
             >
               {t('保存设置')}
             </Button>
-            <Button htmlType="button" onClick={() => setEdit(undefined)}>
+            <Button variant="secondary" type="button" onClick={() => setEdit(undefined)}>
               {t('取消')}
             </Button>
           </div>
@@ -478,8 +473,8 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
             journalctl -u {unit} -n 50
           </code>
           <div className="row">
-            <Button onClick={() => copy(script)}>{t('复制部署脚本')}</Button>
-            <Button onClick={() => setScript('')}>{t('关闭')}</Button>
+            <Button variant="secondary" size="sm" onClick={() => copy(script)}>{t('复制部署脚本')}</Button>
+            <Button variant="ghost" size="sm" onClick={() => setScript('')}>{t('关闭')}</Button>
           </div>
         </div>
       )}
@@ -492,13 +487,13 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
               <strong>
                 {device?.displayName || device?.hostname || s.node.slice(0, 8)} · #{s.priority}
               </strong>
-              <Tag>
+              <Badge variant={!s.enabled ? 'secondary' : device && data.now - device.seen < 20 && device.running && !device.failed ? 'success' : 'warning'}>
                 {!s.enabled
                   ? t('已停用')
                   : device && data.now - device.seen < 20 && device.running && !device.failed
                     ? t('运行中')
                     : t('未就绪')}
-              </Tag>
+              </Badge>
             </div>
             <RelayEndpoints
               key={net.revision + JSON.stringify([current(s), s.enabled])}
@@ -528,18 +523,18 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
             </small>
             {admin && (
               <div className="row">
-                <Button disabled={busy} onClick={() => begin(s)}>
+                <Button variant="secondary" size="sm" disabled={busy} onClick={() => begin(s)}>
                   {t('编辑')}
                 </Button>
-                <Button disabled={busy} onClick={() => act(s.enabled ? 'pause' : 'resume', s.node)}>
+                <Button variant="secondary" size="sm" disabled={busy} onClick={() => act(s.enabled ? 'pause' : 'resume', s.node)}>
                   {s.enabled ? t('停用') : t('恢复')}
                 </Button>
                 {s.dedicated && (
-                  <Button disabled={busy || !host} onClick={() => act('rotate', s.node)}>
+                  <Button variant="secondary" size="sm" disabled={busy || !host} onClick={() => act('rotate', s.node)}>
                     {t('轮换密钥')}
                   </Button>
                 )}
-                <Button disabled={busy} onClick={() => act('revoke', s.node)}>
+                <Button variant="secondary-destructive" size="sm" disabled={busy} onClick={() => act('revoke', s.node)}>
                   {t('撤销中继')}
                 </Button>
               </div>
@@ -555,13 +550,15 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
               value={selected}
               placeholder={t('选择设备')}
               aria-label={t('选择设备')}
-              options={nodes.map((d) => ({ key: d.id, label: (d.displayName || d.hostname) + ' · ' + d.ip }))}
-              onChange={(id) => {
-                select(id)
+              items={nodes.map((d) => ({ value: d.id, label: (d.displayName || d.hostname) + ' · ' + d.ip }))}
+              onValueChange={(id) => {
+                select(id ?? '')
                 setSnapshot(undefined)
               }}
             />
             <Button
+              variant="secondary"
+              size="sm"
               disabled={!selected || busy}
               onClick={() =>
                 run(async () => {

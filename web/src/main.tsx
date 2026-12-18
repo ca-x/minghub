@@ -1,7 +1,7 @@
 import { useConfirmation, Confirmations } from './Confirmation'
 import { RelayTraffic, type RelayConnection } from './RelayTraffic'
 import { CrossNetworks } from './CrossNetworks'
-import { RelaySites,type Site } from "./RelaySites"
+import { RelaySites, type Site } from './RelaySites'
 import { t, Preferences, brand } from './locale'
 import { AccessOptions } from './AccessOptions'
 import { DeletedDevices } from './DeletedDevices'
@@ -10,679 +10,142 @@ import { useLoginGuard } from './useLoginGuard'
 import { apiUrl, apiBase } from './endpoint'
 import { About, NetworkOption, type License } from './Settings'
 import { ClientGuide } from './ClientGuide'
+import { Badge } from '@cloudflare/kumo/components/badge'
+import { Button } from '@cloudflare/kumo/components/button'
+import { Checkbox } from '@cloudflare/kumo/components/checkbox'
+import { Input } from '@cloudflare/kumo/components/input'
+import { LayerCard } from '@cloudflare/kumo/components/layer-card'
+import { Radio } from '@cloudflare/kumo/components/radio'
+import { Select } from '@cloudflare/kumo/components/select'
+import { Switch } from '@cloudflare/kumo/components/switch'
+import { Tabs } from '@cloudflare/kumo/components/tabs'
+import { KumoLocaleProvider } from '@cloudflare/kumo/utils'
+import '@fontsource-variable/geist'
+import '@fontsource-variable/geist-mono'
 import {
-  ActivityIcon, AuditIcon, CheckIcon, CopyIcon, EditIcon, ExpandIcon, FileClockIcon, InfoIcon, KeyIcon,
-  LoginIcon, LogoutIcon, MinimizeIcon, PlusIcon, RadioTowerIcon, RefreshIcon, RouterIcon, SaveIcon,
-  TrashIcon, UserCircleIcon, UserMinusIcon, UserPlusIcon, UsersIcon, UserXIcon,
-} from 'naive-icons'
-import 'animal-island-ui/style'
-import { Button, Card, Checkbox, Input, Radio, Select, Switch, Tag } from 'animal-island-ui'
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
+  ActivityIcon, AppWindowMacIcon, AppWindowsIcon, AppleIcon, AuditIcon, CheckIcon, CopyIcon, EditIcon, ExpandIcon, FileClockIcon, InfoIcon, KeyIcon,
+  LoginIcon, LogoutIcon, MinimizeIcon, MonitorIcon, PlusIcon, RadioTowerIcon, RefreshIcon, RouterIcon, SaveIcon,
+  SmartphoneIcon, TerminalIcon, TrashIcon, UserCircleIcon, UserMinusIcon, UserPlusIcon, UsersIcon, UserXIcon,
+} from './icons'
+import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import logo from '../../logo.png'
 import './style.css'
 import { Topology } from './Topology'
-import { PolicyEditor } from './PolicyEditor'
 import { ServiceTunnels, type Tunnel } from './ServiceTunnels'
-import { TerminalIcon } from 'naive-icons'
 import { Sessions, type Session } from './Sessions'
-import { QRCodeCanvas } from 'qrcode.react'
-import { QrCodeIcon } from 'naive-icons'
-import { AuditLog, WireGuard, PolicyDiff } from './NetworkTools'
+import { AuditLog, WireGuard } from './NetworkTools'
 import { DeleteNetwork, DeviceAddress, PeerCheck } from './NetworkActions'
 import { Address, AddressEditor, AddressPreference, AddressPrivacy } from './Address'
 import { RelayOverview } from './RelayOverview'
+import { AccessCode, MingInvite } from './components/Invite'
+import { Diagnostics } from './components/Diagnostics'
+import { EmbeddedCredentials, NetworkCredentials } from './components/Credentials'
+import { Policy } from './components/Policy'
+import type { Device, DeviceSort, DeviceView, Network, Overview, Snapshot } from './types'
+import { compareIp, date, dnsName, fileCapacity, online, pages, relativeTime, roles } from './utils'
+import { Modal } from './ui'
 
-type Network = {
-  mesh: string
-  id: number
-  name: string
-  subnet: string
-  peer: string
-  transports?: import('./RelayEndpoints').Endpoint[] | null
-  embedded: boolean
-  shared: boolean | null
-  ip_mode: 'ipv4' | 'ipv6' | 'dual_stack'
-  no_tun: boolean
-  disable_p2p: boolean
-  revision: number
-}
-type DeviceView = 'info' | 'diagnostics' | 'policy'
-type DeviceSort = 'name-asc' | 'name-desc' | 'seen-asc' | 'seen-desc' | 'source-ip-asc' | 'source-ip-desc' | 'virtual-ip-asc' | 'virtual-ip-desc'
-type Device = {
-  id: string
-  network: number
-  hostname: string
-  displayName?: string
-  note: string | null
-  os: string
-  os_version: string
-  os_distribution: string
-  version: string
-  machine: string
-  ip: string
-  status: string
-  seen: number
-  created_at?: number | null
-  source_ip?: string | null
-  running: boolean
-  failed: boolean
-}
-type User = { name: string; nickname: string | null; role: string; workspace: string }
-export type Overview = {
-  checks?: Record<number,Record<string,import('./RelayEndpoints').Reports>>
-  fakeTcp?:boolean
-  sites?: Site[]
-  lazycat?: boolean
-  maskAddresses: boolean | null
-  workspaceName: string | null
-  files?: { mib: number; revision: number; usage?: { reserved: number; available: number; capacity: number } | null }
-  tier: number
-  tunnels: Tunnel[]
-  sshCa: boolean
-  terminal: Session[] | null
-  sshSubject: string | null
-  version: string
-  license: License | null
-  user: User
-  networks: Network[]
-  devices: Device[]
-  pendingLimit?: number
-  pendingAddresses?: string[]
-  deadlines?: Record<string, number>
-  members: User[]
-  audit: { id: number; actor: string; time: number; event: string }[]
-  policies: { target: string; body: string }[]
-  peers: Record<
-    number,
-    {
-      count: number
-      listeners?: string[]
-      connections: RelayConnection[]
-      latencies?: Record<string, number>
-    }
-  >
-  host: string | null
-  defaultHost: string | null
-  port: number
-  now: number
-}
-const roles: Record<string, string> = {
-  admin: t('管理员'),
-  viewer: t('只读成员'),
-  operator: t('运维成员'),
-  owner: t('独立工作区'),
-}
-function fileCapacity(size: number) {
-  const GiB = 1024 ** 3
-  return size >= GiB ? `${(size / GiB).toLocaleString(undefined, { maximumFractionDigits: 1 })} GiB`
-    : `${Math.floor(size / 1024 ** 2).toLocaleString()} MiB`
-}
-const date = (seconds: number) =>
-  new Date(seconds * 1000).toLocaleString(document.documentElement.lang, { hour12: false })
-const relativeFormat = new Intl.RelativeTimeFormat(document.documentElement.lang, { numeric: 'auto', style: 'short' })
-const relativeTime = (seconds: number, now: number) => {
-  const diff = Math.max(0, now - seconds)
-  if (diff < 60) return relativeFormat.format(-Math.round(diff), 'second')
-  if (diff < 3600) return relativeFormat.format(-Math.round(diff / 60), 'minute')
-  if (diff < 86400) return relativeFormat.format(-Math.round(diff / 3600), 'hour')
-  return relativeFormat.format(-Math.round(diff / 86400), 'day')
-}
-const pages = [t('网络与设备'), t('中继监控'), t('工作区成员'), t('审计日志'), t('关于'), t('个人设置'), t('服务穿透'), t('跨网互通')]
 const navigation = [[0, RouterIcon], [1, RadioTowerIcon], [7, RouterIcon], [6, TerminalIcon], [2, UsersIcon], [3, AuditIcon], [4, InfoIcon]] as const
-const online = (data: Overview, node: Device) => data.now - node.seen < 20
 
-function numericIp(value: string): bigint | undefined {
-  let address = value.split('%')[0]
-  if (!address.includes(':')) {
-    const parts = address.split('.')
-    if (parts.length !== 4 || parts.some(part => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return
-    return parts.reduce((result, part) => (result << 8n) | BigInt(Number(part)), 0n)
-  }
-  if (address.includes('.')) {
-    const split = address.lastIndexOf(':')
-    const ipv4 = numericIp(address.slice(split + 1))
-    if (ipv4 === undefined) return
-    address = `${address.slice(0, split)}:${(ipv4 >> 16n).toString(16)}:${(ipv4 & 0xffffn).toString(16)}`
-  }
-  const halves = address.split('::')
-  if (halves.length > 2) return
-  const left = halves[0] ? halves[0].split(':') : []
-  const right = halves[1] ? halves[1].split(':') : []
-  const missing = 8 - left.length - right.length
-  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return
-  const parts = [...left, ...Array(halves.length === 2 ? missing : 0).fill('0'), ...right]
-  if (parts.length !== 8 || parts.some(part => !/^[\da-f]{1,4}$/i.test(part))) return
-  return parts.reduce((result, part) => (result << 16n) | BigInt(parseInt(part, 16)), 0n)
-}
-
-function compareIp(left: string, right: string): number {
-  const a = numericIp(left)
-  const b = numericIp(right)
-  if (a !== undefined && b !== undefined) return a < b ? -1 : a > b ? 1 : 0
-  if (a !== undefined) return -1
-  if (b !== undefined) return 1
-  return left.localeCompare(right, undefined, { numeric: true })
-}
-
-function dnsName(data: Overview, net: Network, node: Device) {
-  if (data.tier < 2 || node.status !== 'approved') return ''
-  const policy = (id: string) => JSON.parse(data.policies.find(row => row.target === id)?.body ?? '{}')
-  const fields = { ...policy(String(net.id)), ...policy(node.id) }
-  if (fields.enable_magic_dns !== true) return ''
-  const domain = data.tier === 3 ? fields.dns?.domain || 'et.net' : 'et.net'
-  const host = fields.hostname || node.hostname
-  return host ? `${host}.${domain.replace(/\.$/, '')}` : ''
-}
-
-function MingInvite({ id, server, endpoint, copy, request, timedKey }: { timedKey?: string, id: number, server: string, endpoint: string, copy: (link: string) => void, request: (path: string, body: object) => Promise<{ link: string, ttl: number }> }) {
-  const [link, setLink] = useState('')
-  const [pending, setPending] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const [deadline, setDeadline] = useState(0)
-  const [seconds, setSeconds] = useState(0)
-  useEffect(() => {
-    if (!deadline) return
-    function tick() {
-      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
-      setSeconds(left)
-      if (!left) { setLink(''); setDeadline(0) }
-    }
-    tick()
-    const timer = window.setInterval(tick, 1000)
-    return () => clearInterval(timer)
-  }, [deadline])
-  async function generate() {
-    setFailed(false)
-    setPending(true)
-    setLink('')
-    const start = Date.now()
-    try {
-      const result = await request(`ming/invite/${id}`, timedKey ? { timed_key: timedKey } : {})
-      if (!result.link.startsWith('ming://join?')) throw Error()
-      setDeadline(start + result.ttl * 1000)
-      setLink(result.link)
-    } catch { setFailed(true) }
-    finally { setPending(false) }
-  }
-  return <div className="stack">
-    <strong>{t('鸣台专用链接')}</strong>
-    <small>{t('用鸣台扫码，或把链接粘贴到 CLI 或桌面端。也可以在此浏览器打开鸣台。链接仅能使用一次。')}</small>
-    {link && seconds > 0 && <div className="access-qr">
-      <QRCodeCanvas value={link} size={320} level="M" marginSize={4} role="img" aria-label={t('设备接入二维码')} />
-      <Address>{link}</Address>
-      <small>{seconds} s</small>
-    </div>}
-    {failed && <small role="alert">{t('无法生成接入码，请检查 MINGHUB_PUBLIC_URL 和配置服务器地址。')}</small>}
-    <div className="row">
-      {link && <>
-        <Button type="primary" onClick={() => { if (Date.now() < deadline) location.assign(link) }}>{t('打开鸣台')}</Button>
-        {navigator.clipboard && <Button icon={<CopyIcon />} onClick={() => copy(link)}>{t('复制鸣台链接')}</Button>}
-      </>}
-      <Button loading={pending} icon={<QrCodeIcon />} onClick={generate}>{t('生成鸣台链接')}</Button>
-    </div>
-    <details>
-      <summary>{t('TCP 接入')}</summary>
-      <div className="address"><Address>{server}</Address></div>
-      <small>{t('只需能访问配置端口，无需登录控制台。将完整链接粘贴到鸣台的「连接 → 接入链接」，或用鸣台扫码。')}</small>
-      <div className="row">
-        {navigator.clipboard && <Button icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制 TCP 接入链接')}</Button>}
-        <AccessCode key={endpoint} endpoint={endpoint} />
-      </div>
-      <div className="address"><Address>{endpoint}</Address></div>
-    </details>
-  </div>
-}
-
-function AccessCode({ endpoint }: { endpoint: string }) {
-  const [shown, setShown] = useState(false)
-  return <div className="access-code">
-    <Button icon={<QrCodeIcon />} aria-expanded={shown} onClick={() => setShown(!shown)}>
-      {shown ? t('隐藏二维码') : t('显示二维码')}
-    </Button>
-    {shown && <div className="access-qr">
-      <QRCodeCanvas value={endpoint} size={320} level="M" marginSize={4} role="img" aria-label={t('设备接入二维码')} />
-      <small>{t('扫码获取配置服务器地址。二维码含接入密钥，请勿公开或分享截图。')}</small>
-    </div>}
-  </div>
-}
-
-export type Snapshot = {
-  listeners?:string[]
-  addresses?:string[]
-  virtualIpv6?: string | null
-  publicIpv6?: string | null
-  peer: number
-  time: number
-  running: boolean
-  revision: number | null
-  udp: string
-  tcp: string
-  routes: {
-    peer: number
-    via: number
-    ip: string | null
-    host: string
-    subnets: string[]
-    cost: number
-  }[]
-  links: {
-    id: string
-    peer: number
-    primary?:boolean
-    addressFamily?: 'IPv4' | 'IPv6' | null
-    protocol: string | null
-    latency: number | null
-    rx: number | null
-    tx: number | null
-    loss: number | null
-  }[]
-}
-
-function Diagnostics({ load, revision }: { load: () => Promise<Snapshot>; revision: number }) {
-  const [snapshot, show] = useState<Snapshot>()
-  const [busy, setBusy] = useState(false)
-  const [error, warn] = useState('')
-  async function refresh() {
-    setBusy(true)
-    warn('')
-    try {
-      show(await load())
-    } catch {
-      show(undefined)
-      warn(t('未取得实例快照，请确认客户端已启动并保持连接后重试。'))
-    } finally {
-      setBusy(false)
-    }
-  }
-  useEffect(() => { void refresh() }, [])
-  return (
-    <div className="stack">
-      <div className="row">
-        <Button icon={<ActivityIcon />} loading={busy} disabled={busy} onClick={refresh}>
-          {snapshot ? t('刷新诊断') : t('连接诊断')}
-        </Button>
-        {snapshot && <Button onClick={() => show(undefined)}>{t('收起')}</Button>}
-        {error && <small role="alert">{error}</small>}
-      </div>
-      {snapshot && (
-        <section className="snapshot stack" aria-label={t('实例快照')}>
-          <strong>
-            Peer {snapshot.peer} · {snapshot.running ? t('运行中') : t('未运行')} · {date(snapshot.time)}
-          </strong>
-          <small>
-            {t('最近下发版本')} {snapshot.revision ?? '—'} {t('/ 目标版本')} {revision} · UDP NAT{' '}
-            {snapshot.udp} · TCP NAT {snapshot.tcp}
-          </small>
-          <small>{t('虚拟 IPv6 地址')} · <Address>{snapshot.virtualIpv6 || t('未知')}</Address></small>
-          <small>{t('探测到的公网 IPv6')} · <Address>{snapshot.publicIpv6 || t('未知')}</Address></small>
-          <strong>
-            {t('活动连接 ·')} {snapshot.links.length}
-          </strong>
-          {snapshot.links.map((link, index) => (
-            <div key={index}>
-              <Tag color="app-green">{link.protocol || t('未知协议')}</Tag> Peer {link.peer} · {link.addressFamily ?? t('地址族未知')} ·{' '}
-              {link.latency ? `${(link.latency / 1000).toFixed(1)} ms` : t('延迟未知')} {t('· 丢包')}{' '}
-              {link.loss == null ? '—' : `${(link.loss * 100).toFixed(1)}%`}
-              <br />
-              <small>
-                {t('接收')} {link.rx?.toLocaleString() ?? '—'} {t('B · 发送')}{' '}
-                {link.tx?.toLocaleString() ?? '—'} B
-              </small>
-            </div>
-          ))}
-          <strong>
-            {t('路由 ·')} {snapshot.routes.length}
-          </strong>
-          {snapshot.routes.map((route, index) => (
-            <div className="route" key={index}>
-              <div>
-                {route.host || `Peer ${route.peer}`} · {route.ip || t('无虚拟地址')}
-                <br />
-                <small>
-                  Peer {route.peer} {route.subnets.join(' · ')}
-                </small>
-              </div>
-              <strong>
-                {route.peer === snapshot.peer
-                  ? t('本机')
-                  : !route.via
-                    ? t('下一跳未知')
-                    : route.peer === route.via
-                      ? t('直连')
-                      : `${t('经 Peer')} ${route.via} ${t('中转')}`}{' '}
-                {t('· 开销')} {route.cost}
-              </strong>
-            </div>
-          ))}
-          <small>{t('来自客户端的瞬时快照，每项最多 512 条。路由可见不代表业务端口可达。')}</small>
-        </section>
-      )}
-    </div>
-  )
-}
-
-function Policy({
-  data,
-  net,
-  node,
-  save,
-  request,
-  busy,
-}: {
-  data: Overview
-  net: Network
-  node?: Device
-  save: (body: object, done: () => void) => void
-  request: (
-    path: string,
-  ) => Promise<{ revision: number; time: number; replaced_by: string; body: string }[]>
-  busy: boolean
-}) {
-  const ask = useConfirmation()
-  const target = node?.id ?? String(net.id)
-  const original = data.policies.find((row) => row.target === target)?.body ?? '{}'
-  const [draft, edit] = useState<{ text: string; revision: number }>()
-  const [advanced, showAdvanced] = useState(false)
-  const [warning, warn] = useState('')
-  const [versions, list] = useState<Awaited<ReturnType<typeof request>>>()
-  const text = draft?.text ?? JSON.stringify(JSON.parse(original), null, 2)
-  function set(value: string) {
-    warn('')
-    edit({ text: value, revision: draft?.revision ?? net.revision })
-  }
-  function parse() {
-    const fields = JSON.parse(text)
-    if (!fields || Array.isArray(fields) || typeof fields !== 'object') throw Error()
-    return fields
-  }
-  function preset(value: object) {
-    try {
-      set(JSON.stringify({ ...parse(), ...value }, null, 2))
-    } catch {
-      warn(t('请先修正 JSON 格式'))
-    }
-  }
-  function submit() {
-    try {
-      const fields = parse()
-      save(
-        {
-          action: 'policy',
-          id: net.id,
-          device: node?.id,
-          fields,
-          revision: draft?.revision ?? net.revision,
-        },
-        () => {
-          edit(undefined)
-          list(undefined)
-        },
-      )
-    } catch {
-      warn(t('需要 JSON 对象，请检查字段、引号和逗号'))
-    }
-  }
-  const gateways = data.devices.filter(
-    (candidate) =>
-      candidate.network === net.id &&
-      candidate.id !== node?.id &&
-      candidate.status === 'approved' &&
-      JSON.parse(data.policies.find((row) => row.target === candidate.id)?.body ?? '{}')
-        .enable_exit_node === true,
-  )
-  let fields
-  try {
-    fields = parse()
-  } catch {
-    fields = null
-  }
-  const exits = Array.isArray(fields?.exit_nodes) ? fields.exit_nodes : []
-  const [lan, setLan] = useState('')
-  const advertised = Array.isArray(fields?.proxy_cidrs) ? fields.proxy_cidrs.map(String) : []
-  const inherited = node ? JSON.parse(data.policies.find(row => row.target === String(net.id))?.body ?? '{}') : undefined
-  function hostnameError(fields: { hostname?: unknown } | null) {
-    if (!node || !fields || !draft || data.tier < 2 || fields.hostname === JSON.parse(original).hostname) return ''
-    if (fields.hostname !== undefined && (typeof fields.hostname !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/i.test(fields.hostname))) {
-      return t('主机名限 1 至 32 个英文字母、数字或短横线，不能以短横线开头或结尾。')
-    }
-    const desired = fields.hostname ?? inherited.hostname ?? node.hostname
-    const names = new Map(data.policies.map(row => [row.target, JSON.parse(row.body).hostname]))
-    const conflict = data.devices.some(peer => peer.network === net.id && peer.id !== node.id && peer.status === 'approved' &&
-      String(names.get(peer.id) ?? inherited.hostname ?? peer.hostname).toLowerCase() === String(desired).toLowerCase())
-    return desired && conflict ? t('此网络已有设备使用该主机名，请换一个。') : ''
-  }
-  const hostError = hostnameError(fields)
-  const gatewaySettings = node && fields && !advanced ? (
-    <section className="snapshot stack">
-      <strong>{t('宣告局域网 · Advertise routes')}</strong>
-      <small>
-        {t('仅在能访问目标局域网的设备上设置私有 IPv4 网段。应用前请检查访问权限和网段冲突。')}
-      </small>
-      <Input
-        aria-label={t('局域网 CIDR')}
-        placeholder="192.168.10.0/24"
-        value={lan}
-        onChange={(event) => setLan(event.target.value)}
-      />
-      <div className="row">
-        <Button
-          disabled={!lan.trim()}
-          onClick={() => {
-            preset({ proxy_cidrs: [...new Set([...advertised, lan.trim()])] })
-            setLan('')
-          }}
-        >
-          {t('添加网段')}
-        </Button>
-        {advertised.map((cidr: string, index: number) => (
-          <Button
-            key={index}
-            onClick={() =>
-              preset({
-                proxy_cidrs: advertised.filter(
-                  (_: string, position: number) => position !== index,
-                ),
-              })
-            }
-          >
-            {cidr} ×
-          </Button>
-        ))}
-      </div>
-      <div className="row spread">
-        <strong>{t('允许作为出口节点')}</strong>
-        <Switch
-          aria-label={t('允许作为出口节点')}
-          checked={fields.enable_exit_node === true}
-          disabled={exits.length > 0}
-          onChange={(enabled) => preset({ enable_exit_node: enabled })}
-        />
-      </div>
-      {!fields.enable_exit_node && (
-        <>
-          <strong>{t('使用出口节点 · Exit node')}</strong>
-          <Select
-            aria-label={t('使用出口节点')}
-            value={exits.length ? String(exits[0]) : 'none'}
-            onChange={(ip) => preset({ exit_nodes: ip === 'none' ? [] : [ip] })}
-            options={[
-              { key: 'none', label: t('不使用出口') },
-              ...gateways.map((candidate) => ({
-                key: candidate.ip,
-                label: `${candidate.displayName || candidate.hostname} · ${candidate.ip}${online(data, candidate) ? '' : ' ' + t('· 离线')}`,
-              })),
-              ...(exits.length && !gateways.some((candidate) => candidate.ip === exits[0])
-                ? [{ key: String(exits[0]), label: `${t('不可用 ·')} ${exits[0]}` }]
-                : []),
-            ]}
-          />
-          {exits.length > 1 && <small>{t('已设置多个出口，重新选择将替换整个列表。')}</small>}
-        </>
-      )}
-      <small>
-        {t(
-          '出口能看到经它转发的流量。仅对进入 EasyTier 的流量生效，不会强制更改系统默认路由。修改后需在下方保存策略。',
-        )}
-      </small>
-    </section>
-  ) : null
-  const editor = (
-    <div className="stack">
-      <small>
-        {node ? t('同名字段优先使用设备值，列表整体替换。') : t('应用到本网络所有已批准设备。')}{' '}
-        {t('修改先存入草稿，点击「保存策略」后才会下发。')}
-      </small>
-      {advanced ? (
-        <label>{t('策略 JSON')}
-          <textarea rows={12} value={text} spellCheck={false} onChange={event => set(event.target.value)} />
-        </label>
-      ) : fields && (
-        <PolicyEditor gatewaySettings={gatewaySettings} fields={fields} subnet={net.subnet} tier={data.tier} relayOnly={net.disable_p2p}
-          inherited={inherited} deviceHost={node?.hostname} hostError={hostError}
-          update={preset} />
-      )}
-      <div className="row spread">
-        <Button type="text" size="small" onClick={() => {
-          if (!fields) return warn(t('请先修正 JSON 格式'))
-          warn('')
-          showAdvanced(!advanced)
-        }}>{advanced ? t('图形编辑') : t('高级 JSON')}</Button>
-        {draft && <small>{t('草稿未保存')}</small>}
-      </div>
-      {warning && <strong role="alert">{warning}</strong>}
-      {hostError && (advanced || !(fields?.enable_magic_dns ?? inherited?.enable_magic_dns)) && <strong role="alert">{hostError}</strong>}
-      {draft && draft.revision !== net.revision && (
-        <small>
-          {t('服务器已更新至版本')} {net.revision}
-          {t('，请重新载入后再编辑。')}
-        </small>
-      )}
-      <div className="row">
-        <Button
-          icon={<SaveIcon />}
-          type="primary"
-          disabled={busy || !draft || !!hostError || draft.revision !== net.revision}
-          onClick={submit}
-        >
-          {t('保存策略')}
-        </Button>
-        <Button
-          icon={<RefreshIcon />}
-          onClick={() => {
-            edit(undefined)
-            warn('')
-          }}
-        >
-          {t('重新载入')}
-        </Button>
-        <Button
-          icon={<FileClockIcon />}
-          onClick={async () => {
-            try {
-              list(await request(`history/${net.id}/${target}`))
-            } catch {
-              warn(t('无法获取历史版本'))
-            }
-          }}
-        >
-          {t('历史版本')}
-        </Button>
-      </div>
-      {versions && !versions.length && <small>{t('暂无历史版本')}</small>}
-      {versions?.map((version) => (
-        <div key={version.revision} className="row spread">
-          <small>
-            {t('版本')} {version.revision} · {date(version.time)} {t('由')} {version.replaced_by}{' '}
-            {t('替换')}
-          </small>
-          <Button
-            size="small"
-            onClick={async () => {
-              if (!draft || await ask(t('载入草稿'), t('用此版本替换当前草稿？保存后才会下发。'), String(version.revision), false))
-                set(JSON.stringify(JSON.parse(version.body), null, 2))
-            }}
-          >
-            {t('载入草稿')}
-          </Button>
-          {fields && <PolicyDiff current={fields} saved={JSON.parse(version.body)} update={preset} />}
-        </div>
-      ))}
-    </div>
-  )
-  if (node) return editor
-  return (
-    <details>
-      <summary>{t('网络策略')} {t('· ACL / 路由 / 端口转发')}</summary>
-      {editor}
-    </details>
-  )
-}
-
-function EmbeddedCredentials({ mesh, load, copy, busy }: {
-  mesh: string
-  load: (show: (value: string) => void) => void
-  copy: (value: string) => void
-  busy: boolean
-}) {
-  const [secret, setSecret] = useState('')
-  useEffect(() => {
-    if (!secret) return
-    const hide = () => setSecret('')
-    const timer = setTimeout(hide, 30000)
-    document.addEventListener('visibilitychange', hide)
-    return () => {
-      clearTimeout(timer)
-      document.removeEventListener('visibilitychange', hide)
-    }
-  }, [secret])
-  return <div className="stack">
-    <strong>{t('EasyTier 网络名')}</strong>
-    <div className="row spread">
-      <div className="address"><Address>{mesh}</Address></div>
-      <Button icon={<CopyIcon />} onClick={() => copy(mesh)}>{t('复制网络名')}</Button>
-    </div>
-    <small>{t('手动组网时使用这个网络名和密码。通过配置服务器接入时会自动下发。')}</small>
-    <div className="row">
-      <Button icon={<KeyIcon />} disabled={busy} onClick={() => secret ? setSecret('') : load(setSecret)}>
-        {secret ? t('隐藏网络密码') : t('查看网络密码')}
-      </Button>
-      {secret && <Button icon={<CopyIcon />} onClick={() => copy(secret)}>{t('复制网络密码')}</Button>}
-    </div>
-    {secret && <>
-      <div className="address" style={{ whiteSpace: 'pre-wrap' }}>{secret}</div>
-      <small>{t('30 秒后自动隐藏。持有网络凭据的设备可直接组网，请勿公开。')}</small>
-    </>}
-  </div>
-}
-
-function NetworkCredentials({ external }: { external: boolean }) {
-  const [networkName, setNetworkName] = useState('')
-  const joining = external && networkName.length > 0
-  return <>
-    <label>
-      {t('EasyTier 网络名')}
-      <Input name="network_name" value={networkName} maxLength={128} pattern=".*\S.*"
-        onChange={(event) => setNetworkName(event.target.value)}
-        placeholder={t(external ? '接入已有网络时填写' : '留空自动生成')} />
-      {external && <small>{t('使用对方提供的网络名和密码。通过公共节点新建网络时，网络名可留空。')}</small>}
-    </label>
-    <label>
-      {joining ? t('网络密码') : t('网络密码（可选）')}
-      <Input name="network_secret" type="password" autoComplete="new-password" required={joining}
-        maxLength={128} pattern=".*\S.*" placeholder={joining ? t('输入对方提供的网络密码') : t('留空自动生成')} />
-    </label>
-  </>
-}
 
 const LoginChallenge = lazy(() => import('./LoginChallenge'))
 const consoleHeaders = { 'X-MingHub-Console': location.protocol }
 const logoutKey = 'logout:' + apiBase.href
 
+function deviceOsKind(os: string) {
+  const value = os.toLowerCase()
+  if (value.includes('win')) return 'windows'
+  if (value.includes('mac') || value.includes('darwin') || value.includes('osx')) return 'macos'
+  if (value.includes('ios') || value.includes('ipados')) return 'ios'
+  if (value.includes('android')) return 'android'
+  if (value.includes('linux')) return 'linux'
+  if (value.includes('bsd') || value.includes('unix')) return 'unix'
+  return 'other'
+}
+
+function DeviceOsIcon({ os }: { os: string }) {
+  const kind = deviceOsKind(os)
+  if (kind === 'windows') return <AppWindowsIcon size={17} />
+  if (kind === 'macos') return <AppWindowMacIcon size={17} />
+  if (kind === 'ios') return <AppleIcon size={17} />
+  if (kind === 'android') return <SmartphoneIcon size={17} />
+  if (kind === 'linux' || kind === 'unix') return <TerminalIcon size={17} />
+  return <MonitorIcon size={17} />
+}
+
+function DeviceFieldEditor({
+  title,
+  label,
+  value,
+  displayValue,
+  placeholder,
+  description,
+  maxLength,
+  saveLabel,
+  save,
+}: {
+  title: string
+  label: string
+  value: string
+  displayValue?: string
+  placeholder: string
+  description: string
+  maxLength: number
+  saveLabel: string
+  save: (value: string) => Promise<void>
+}) {
+  const formId = useId()
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState(value)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (pending) return
+    setPending(true)
+    setError('')
+    try {
+      await save(draft.trim())
+      setOpen(false)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('操作失败'))
+    } finally {
+      setPending(false)
+    }
+  }
+  return <>
+    <div className="device-setting-row">
+      <div className="device-setting-copy">
+        <span className="device-setting-label">{title}</span>
+        <strong className={value ? undefined : 'is-empty'}>{value || displayValue || placeholder}</strong>
+        <small>{description}</small>
+      </div>
+      <Button className="device-setting-action" variant="secondary" size="sm" icon={<EditIcon />} onClick={() => {
+        setDraft(value)
+        setError('')
+        setOpen(true)
+      }}>{t('编辑')}</Button>
+    </div>
+    <Modal open={open} onOpenChange={next => { if (!pending) setOpen(next) }}
+      title={title} description={description} size="sm" dismissDisabled={pending}
+      footer={<div className="row end">
+        <Button variant="secondary" disabled={pending} onClick={() => setOpen(false)}>{t('取消')}</Button>
+        <Button variant="primary" type="submit" form={formId} loading={pending} disabled={pending}>{saveLabel}</Button>
+      </div>}>
+      <form id={formId} className="stack" onSubmit={submit}>
+        <Input label={label} value={draft} maxLength={maxLength} autoComplete="off" autoFocus
+          placeholder={displayValue || placeholder}
+          onChange={event => setDraft(event.target.value)} />
+        {error && <span className="form-error" role="alert">{error}</span>}
+      </form>
+    </Modal>
+  </>
+}
+
 function App() {
   const ask = useConfirmation()
   const [deviceCode, setDeviceCode] = useState(new URLSearchParams(location.search).get('device'))
-  const approvalDialog = useRef<HTMLDialogElement>(null)
   function dismissDeviceApproval() {
     const url = new URL(location.href)
     url.searchParams.delete('device')
@@ -695,15 +158,9 @@ function App() {
   const [view] = useState(() => history.state?.consoleView)
   const [wideLayout, setWideLayout] = useState(() => localStorage.getItem('minghub-console-width') === 'wide')
   const [data, setData] = useState<Overview>()
-  useEffect(() => {
-    const dialog = approvalDialog.current
-    if (deviceCode !== null && dialog && !dialog.open) {
-      dialog.showModal()
-      dialog.querySelector<HTMLButtonElement>('[data-approval-cancel]')?.focus()
-    }
-  }, [deviceCode, !!data])
   const [page, setPage] = useState<string>(pages[view?.page] ?? pages[0])
   const [relayQuery,filterRelays]=useState('')
+  const [relayTab, setRelayTab] = useState('overview')
   const [selected, select] = useState<number>(view?.network ?? 0)
   const [query, search] = useState('')
   const [deviceSort, setDeviceSort] = useState<DeviceSort>('seen-desc')
@@ -722,7 +179,8 @@ function App() {
   const [busy, setBusy] = useState(false)
   const [notice, notify] = useState('')
   const [role, setRole] = useState('viewer')
-  const invite = useRef<HTMLDialogElement>(null)
+  const [inviteOpen, setInviteOpen] = useState(false)
+  const inviteForm = useRef<HTMLFormElement>(null)
   const [inviteError, setInviteError] = useState('')
   const [create, setCreate] = useState(false)
   const [noTun, setNoTun] = useState(false)
@@ -919,7 +377,7 @@ function App() {
   const message = notice && (
     <div className="notice" role="status">
       {notice}
-      <Button type="text" onClick={() => notify('')}>
+      <Button variant="ghost" size="xs" onClick={() => notify('')}>
         {t('关闭')}
       </Button>
     </div>
@@ -934,8 +392,9 @@ function App() {
           <small>{t('用摇杆或方向键移动，用红色按钮或空格键抓取玩具，再移到出口放下。')}</small>
           <Suspense><LoginChallenge done={guard.done} /></Suspense>
         </div>}
-        <Card pattern="app-green">
+        <LayerCard className="login-card p-6">
           <form
+            className="stack"
             onSubmit={(event) => {
               const credentials = form(event)
               if (busy || guard.blocked) return
@@ -951,27 +410,22 @@ function App() {
             <img width="116" height="116" src={logo} alt="" />
             <h1>{brand}</h1>
             <p className="login-caption">{t('EasyTier 私有控制台')}</p>
-            <label>
-              {t('账号')}
-              <Input name="name" autoComplete="username" defaultValue="admin" required />
-            </label>
-            <label>
-              {t('密码')}
-              <Input
-                name="password"
-                type="password"
-                autoComplete="current-password"
-                required
-                placeholder={t('输入管理员或成员密码')}
-              />
-            </label>
+            <Input label={t('账号')} name="name" autoComplete="username" placeholder={t('输入账号')} required />
+            <Input
+              label={t('密码')}
+              name="password"
+              type="password"
+              autoComplete="current-password"
+              required
+              placeholder={t('输入管理员或成员密码')}
+            />
             {guard.blocked && !guard.challenge && <span role="status">{t('验证通过，{s} 秒后可重试。').replace('{s}', String(guard.remaining))}</span>}
-            <Button disabled={guard.blocked} icon={<LoginIcon />} type="primary" htmlType="submit" block loading={busy}>
+            <Button disabled={guard.blocked} icon={<LoginIcon />} variant="primary" type="submit" className="w-full" loading={busy}>
               {t('进入工作区')}
             </Button>
             {message}
           </form>
-        </Card>
+        </LayerCard>
       </main>
     )
 
@@ -1060,33 +514,56 @@ function App() {
       return next
     })
   }
+  const navItems = navigation.map(([index, Icon]) => {
+    if ((index === 6 && !editable) || (index === 7 && !canManageCrossNetworks)) return null
+    const active = page === pages[index]
+    return (
+      <Button
+        key={pages[index]}
+        className="nav-item"
+        variant={active ? 'secondary' : 'ghost'}
+        icon={<Icon />}
+        aria-label={pages[index]}
+        aria-current={active ? 'page' : undefined}
+        onClick={() => navigate(pages[index])}
+      >
+        {index === 0 || index === 7
+          ? <><span className="wide-name">{pages[index]}</span><span className="compact-name">{t(index === 0 ? '虚拟网络' : '跨网')}</span></>
+          : pages[index]}
+      </Button>
+    )
+  })
+  const workspace = data.workspaceName || (data.user.workspace === 'default' ? t('默认工作区') : data.user.workspace)
   return (
     <AddressPrivacy.Provider value={data.maskAddresses ?? false}>
     <main className={wideLayout ? 'console-wide' : undefined}>
-      <header>
-        <div className="brand">
-          <img width="58" height="58" src={logo} alt="" />
+      <header className="app-topbar">
+        <div className="brand mobile-brand">
+          <img width="34" height="34" src={logo} alt="" />
           <div>
             <h1>{brand}</h1>
-            <small>{data.workspaceName || (data.user.workspace === 'default' ? t('默认工作区') : data.user.workspace)} · EasyTier</small>
+            <small>{workspace}</small>
           </div>
         </div>
-        <div className="row">
+        <div className="topbar-actions">
           <Button
-            type="text"
-            icon={wideLayout ? <MinimizeIcon aria-hidden="true" /> : <ExpandIcon aria-hidden="true" />}
+            variant="ghost"
+            shape="square"
+            icon={wideLayout ? <MinimizeIcon /> : <ExpandIcon />}
             title={wideLayout ? t('标准宽度') : t('宽版布局')}
             aria-label={t('宽版布局')}
             aria-pressed={wideLayout}
             onClick={toggleWideLayout}
           />
           <Preferences />
-          <Button icon={<UserCircleIcon />} title={t('个人设置')} aria-label={`${t('个人设置')} · ${data.user.name}`}
-            type={page === pages[5] ? 'primary' : 'text'} onClick={() => navigate(pages[5])}>
+          <Button className="topbar-user" variant={page === pages[5] ? 'secondary' : 'ghost'} icon={<UserCircleIcon />}
+            title={t('个人设置')} aria-label={`${t('个人设置')} · ${data.user.name}`} onClick={() => navigate(pages[5])}>
             {data.user.nickname || data.user.name}
           </Button>
-          <Tag color="app-green">{roles[data.user.role]}</Tag>
+          <Badge variant="success">{roles[data.user.role]}</Badge>
           <Button
+            variant="ghost"
+            className="logout-button"
             icon={<LogoutIcon />}
             onClick={() => run(async () => {
               await request('logout', {})
@@ -1098,32 +575,30 @@ function App() {
           </Button>
         </div>
       </header>
-      <nav>
-        <div className="nav-glass" aria-hidden="true">
-          <span /><span /><span /><span />
-        </div>
-        {navigation.map(([index, Icon]) => (index === 6 && !editable) || (index === 7 && !canManageCrossNetworks) ? null : (
-          <Button
-            key={pages[index]}
-            icon={<Icon color="currentColor" />}
-            aria-label={pages[index]}
-            aria-current={page === pages[index] ? 'page' : undefined}
-            type={page === pages[index] ? 'primary' : 'text'}
-            onClick={() => navigate(pages[index])}
-          >
-            {index === 0 || index === 7
-              ? <><span className="wide-name">{pages[index]}</span><span className="compact-name">{t(index === 0 ? '虚拟网络' : '跨网')}</span></>
-              : pages[index]}
-          </Button>
-        ))}
-      </nav>
-      {deviceCode === null && message}
-      {deviceCode !== null && (
-        <dialog ref={approvalDialog} className="device-approval-dialog" aria-labelledby="device-approval-title"
-          onCancel={event => { event.preventDefault(); if (!busy) dismissDeviceApproval() }}>
-          <h2 id="device-approval-title">{t('授权客户端')}</h2>
-          <p>{t('请核对客户端上的设备码。仅允许本人发起的请求，授权后客户端可以使用当前账号的网络管理权限。')}</p>
-          <form onSubmit={(event) => {
+      <nav className="mobile-nav" aria-label={t('主导航')}>{navItems}</nav>
+      <div className="app-body">
+        <aside className="app-sidebar">
+          <div className="brand">
+            <img width="40" height="40" src={logo} alt="" />
+            <div>
+              <h1>{brand}</h1>
+              <small>{workspace} · EasyTier</small>
+            </div>
+          </div>
+          <nav className="app-nav" aria-label={t('主导航')}>{navItems}</nav>
+        </aside>
+        <div className="app-content">
+      {message}
+      <Modal open={deviceCode !== null} onOpenChange={next => { if (!next && !busy) dismissDeviceApproval() }}
+        title={t('授权客户端')}
+        description={t('请核对客户端上的设备码。仅允许本人发起的请求，授权后客户端可以使用当前账号的网络管理权限。')}
+        size="sm" dismissDisabled={busy}
+        footer={<div className="row end">
+          <Button variant="secondary" type="button" data-approval-cancel disabled={busy} onClick={dismissDeviceApproval}>{t('取消')}</Button>
+          <Button variant="secondary" type="submit" form="device-approval-form" value="no" disabled={busy}>{t('拒绝')}</Button>
+          <Button variant="primary" type="submit" form="device-approval-form" value="yes" disabled={busy}>{t('确认授权')}</Button>
+        </div>}>
+          <form id="device-approval-form" className="stack" onSubmit={(event) => {
             const { code } = form(event)
             const approve = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'yes'
             run(async () => {
@@ -1133,17 +608,10 @@ function App() {
             })
           }}>
             <p>{t('权限范围')} · {data.workspaceName || data.user.workspace} · {roles[data.user.role]}</p>
-            <Input name="code" required defaultValue={deviceCode} autoComplete="off" aria-label={t('设备码')} />
-            <div className="row">
-              <Button htmlType="button" data-approval-cancel disabled={busy} onClick={dismissDeviceApproval}>{t('取消')}</Button>
-              <Button htmlType="submit" value="no" disabled={busy}>{t('拒绝')}</Button>
-              <Button htmlType="submit" value="yes" type="primary" disabled={busy}>{t('确认授权')}</Button>
-            </div>
+            <Input label={t('设备码')} name="code" required defaultValue={deviceCode ?? ''} autoComplete="off" />
           </form>
-          {message}
-        </dialog>
-      )}
-      {(page === pages[0] || page === pages[1]) && <section className="stats">
+      </Modal>
+      {page === pages[0] && <section className="stats">
         {(() => {
           const embeddedCount = data.networks.filter(item => item.embedded).length
           const siteCount = new Set((data.sites ?? []).map(site => site.node)).size
@@ -1165,7 +633,7 @@ function App() {
       {page === pages[0] && (
         <section className="layout">
           <aside>
-            <Card>
+            <LayerCard className="p-4">
               <div className="stack">
                 <div className="client-guide-heading">
                   <h2>{t('我的网络')}</h2>
@@ -1174,7 +642,9 @@ function App() {
                 {data.networks.map((item) => (
                   <Button
                     key={item.id}
-                    type={item === net && !create ? 'primary' : 'default'}
+                    className="network-pick"
+                    variant={item === net && !create ? 'secondary' : 'ghost'}
+                    aria-current={item === net && !create ? 'true' : undefined}
                     onClick={() => {
                       select(item.id)
                       setCreate(false)
@@ -1187,7 +657,7 @@ function App() {
                 {editable && (
                   <Button
                     icon={<PlusIcon />}
-                    type="dashed"
+                    variant="outline"
                     onClick={() => {
                       setCreate(true)
                       setMode('shared')
@@ -1200,12 +670,13 @@ function App() {
                   </Button>
                 )}
               </div>
-            </Card>
+            </LayerCard>
           </aside>
           {!net || create ? (
             editable ? (
-              <Card>
+              <LayerCard className="p-5">
                 <form
+                  className="stack"
                   onSubmit={(event) => {
                     const values = form(event)
                     change(
@@ -1222,32 +693,26 @@ function App() {
                   }}
                 >
                   <h2>{t('创建虚拟网络')}</h2>
-                  <label>
-                    {t('网络显示名称')}
-                    <Input name="name" required maxLength={40} placeholder={t('例如：家庭实验室')} />
-                  </label>
+                  <Input label={t('网络显示名称')} name="name" required maxLength={40} placeholder={t('例如：家庭实验室')} />
                   {data.host && (
                     <div className="stack">
-                      <strong>{t('中继模式')}</strong>
-                      <Select aria-label={t('中继模式')} value={mode} onChange={setMode} options={[
-                        { key: 'shared', label: t('共享中继') }, { key: 'dedicated', label: t('独立中继') }, { key: 'external', label: t('外部中继') },
+                      <Select label={t('中继模式')} value={mode} onValueChange={value => setMode(value ?? 'shared')} items={[
+                        { value: 'shared', label: t('共享中继') }, { value: 'dedicated', label: t('独立中继') }, { value: 'external', label: t('外部中继') },
                       ]} />
-                      {mode !== 'external' && <label>{t('内置中继 IP 监听')}<Select aria-label={t('内置中继 IP 监听')} value={relayIpMode} onChange={value => setRelayIpMode(value as typeof relayIpMode)} options={[
-                        {key:'ipv4',label:'IPv4'}, {key:'ipv6',label:'IPv6'}, {key:'dual_stack',label:t('双栈')},
-                      ]} /></label>}
+                      {mode !== 'external' && <Select label={t('内置中继 IP 监听')} value={relayIpMode} onValueChange={value => setRelayIpMode((value ?? 'ipv4') as typeof relayIpMode)} items={[
+                        {value:'ipv4',label:'IPv4'}, {value:'ipv6',label:'IPv6'}, {value:'dual_stack',label:t('双栈')},
+                      ]} />}
                       {data.user.role === 'admin' && (
-                        <Checkbox value={configureSite ? ['site'] : []}
-                          options={[{ value: 'site', label: t('创建后配置自建中继') }]}
-                          onChange={(values) => setConfigureSite(values.length > 0)} />
+                        <Checkbox checked={configureSite} label={t('创建后配置自建中继')}
+                          onCheckedChange={checked => setConfigureSite(checked)} />
                       )}
                     </div>
                   )}
                   {mode === 'external' || !data.host ? (
-                    <label>
-                      {t('外部共享节点地址')}
-                      <Input name="peer" required placeholder="tcp://relay.example.com:11010" />
+                    <div className="stack">
+                      <Input label={t('外部共享节点地址')} name="peer" required placeholder="tcp://relay.example.com:11010" />
                       <small>{t('支持 wg:// 等 EasyTier 节点地址。原生 WireGuard 客户端请使用内置中继。')}</small>
-                    </label>
+                    </div>
                   ) : mode === 'shared' ? <p><Address>{data.host}</Address> · {t('多个网络共用一组 TCP 和 UDP 端口，各自使用独立密钥。')}</p> : (
                     <p>
                       {t('将在')} <Address>{data.host}</Address> {t('启动独立中继，请在创建后查看需映射的端口。')}
@@ -1255,24 +720,24 @@ function App() {
                   )}
                   <NetworkCredentials key={mode} external={mode === 'external' || !data.host} />
                   {settings(noTun, relayOnly, setNoTun, setRelayOnly)}
-                  <Button icon={<PlusIcon />} htmlType="submit" type="primary" loading={busy}>
+                  <Button icon={<PlusIcon />} type="submit" variant="primary" loading={busy}>
                     {t('创建网络')}
                   </Button>
                 </form>
-              </Card>
+              </LayerCard>
             ) : (
-              <Card>{t('请联系管理员创建网络。')}</Card>
+              <LayerCard className="p-5">{t('请联系管理员创建网络。')}</LayerCard>
             )
           ) : (
             <div className="stack" key={net.id}>
-              <Card pattern="app-green">
+              <LayerCard className="network-header p-5">
                 <div className="stack">
                   <div className="row spread">
-                    <div className="row"><h2>{net.name}</h2><Tag color="app-teal">{net.subnet}.0/24</Tag></div>
+                    <div className="row"><h2>{net.name}</h2><Badge variant="info">{net.subnet}.0/24</Badge></div>
                     <strong>{t('在线')} {devices.filter(node => online(data,node)).length} / {devices.length}</strong>
                   </div>
                   <div>{net.embedded ? net.shared ? t('共享中继') : t('独立中继') : t('外部中继')} · <Address>{net.peer}</Address></div>
-                  <Button htmlType="button" onClick={() => { filterRelays(net.name); navigate(pages[1]) }}>
+                  <Button variant="secondary" size="sm" onClick={() => { filterRelays(net.name); navigate(pages[1]) }}>
                     {t('查看此网络的中继')}
                   </Button>
                   {!net.embedded && canInvite && (
@@ -1283,7 +748,7 @@ function App() {
                       <div className="row">
                         <Button
                           icon={<KeyIcon />}
-                          type="primary"
+                          variant="primary"
                           loading={busy}
                           onClick={() => key ? hideAccess() : run(() => showAccess(net.id))}
                         >
@@ -1291,7 +756,7 @@ function App() {
                         </Button>
                         {key && <Button
                           icon={<RefreshIcon />}
-                          danger
+                          variant="secondary-destructive"
                           onClick={async () =>
                             await ask(t('轮换密钥'),
                               t('旧接入地址将失效，已有设备需更换地址。不会清除已保存的网络配置。'), net.name,
@@ -1305,7 +770,7 @@ function App() {
                         <div className="stack">
                           <div className="network-sections" role="group" aria-label={t('客户端类型')}>
                             {['core', 'pro', 'ming'].map(type => (
-                              <Button key={type} aria-pressed={client === type} type={client === type ? 'primary' : 'default'}
+                              <Button key={type} aria-pressed={client === type} variant={client === type ? 'secondary' : 'ghost'}
                                 onClick={() => setClient(type)}>{type === 'core' ? 'Core / GUI' : type === 'ming' ? t('鸣台') : 'EasyTier Pro'}</Button>
                             ))}
                           </div>
@@ -1318,12 +783,12 @@ function App() {
                                 <strong>{t('配置服务器地址')}</strong>
                                 <div className="row spread">
                                   <div className="address"><Address>{server}</Address></div>
-                                  <Button icon={<CopyIcon />} onClick={() => copy(server)}>{t('复制地址')}</Button>
+                                  <Button variant="secondary" size="sm" icon={<CopyIcon />} onClick={() => copy(server)}>{t('复制地址')}</Button>
                                 </div>
                                 <strong>Token</strong>
                                 <div className="row spread">
                                   <div className="address"><Address>{key}</Address></div>
-                                  <Button icon={<CopyIcon />} onClick={() => copy(key)}>{t('复制 Token')}</Button>
+                                  <Button variant="secondary" size="sm" icon={<CopyIcon />} onClick={() => copy(key)}>{t('复制 Token')}</Button>
                                 </div>
                                 <small>{t('在 EasyTier Pro 中分别填写配置服务器地址和 Token。请勿公开 Token。')}</small>
                               </> : <>
@@ -1331,8 +796,8 @@ function App() {
                                 <div className="address"><Address>{endpoint}</Address></div>
                                 <AccessCode key={endpoint} endpoint={endpoint} />
                                 <div className="row">
-                                  <Button icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制地址')}</Button>
-                                  <Button icon={<CopyIcon />} onClick={() => copy(`easytier-core --config-server '${endpoint}'`)}>
+                                  <Button variant="secondary" size="sm" icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制地址')}</Button>
+                                  <Button variant="secondary" size="sm" icon={<CopyIcon />} onClick={() => copy(`easytier-core --config-server '${endpoint}'`)}>
                                     {t('复制 CLI 命令')}
                                   </Button>
                                 </div>
@@ -1355,15 +820,15 @@ function App() {
                     ] as const).map(([value,label,Icon]) => {
                       if ((value === 'settings' && !editable) || (value === 'wireguard' && !(canInvite && net.embedded))) return null
                       if (value === 'deleted' && !canInvite) return null
-                      return <Button key={value} icon={<Icon />} aria-pressed={section === value} type={section === value ? 'primary' : 'default'}
+                      return <Button key={value} icon={<Icon />} aria-pressed={section === value} variant={section === value ? 'secondary' : 'ghost'}
                         onClick={() => { hideAccess(); setSection(value) }}>{label}</Button>
                     })}
                   </div>
                 </div>
-              </Card>
+              </LayerCard>
               {section === 'deleted' && canInvite && <DeletedDevices network={net.id} request={request} />}
               {section === 'wireguard' && canInvite && net.embedded && <WireGuard key={`${net.id}-${data.host}`} network={net.id} host={data.host ?? ''} request={request} />}
-              {editable && <div hidden={section !== 'settings'}><Card><div className="stack">
+              {editable && <div hidden={section !== 'settings'}><LayerCard className="p-5"><div className="stack">
                       {section === 'settings' && canInvite && <SubnetMigration cidr={net.subnet + '.0/24'}
                         preview={input => request(`network-subnet/${net.id}/preview`, input)}
                         apply={async input => {
@@ -1431,23 +896,23 @@ function App() {
                         request={request}
                         busy={busy}
                       />
-              </div></Card></div>}
+              </div></LayerCard></div>}
               {section === 'topology' && <Topology
                 key={net.id}
                 devices={devices.filter((node) => node.status === 'approved' && online(data, node))}
                 load={(id) => request(`inspect/${id}`, {})}
               />}
-              <div hidden={section !== 'devices'}><Card>
+              <div hidden={section !== 'devices'}><LayerCard className="p-5">
                 <div className="stack">
                   <div className="row spread">
                     <h2>
                       {t('设备 ·')} {visible.length} / {devices.length}
                     </h2>
                     <Select
-                      aria-label={t('设备状态')}
+                      label={t('设备状态')}
                       value={filter}
-                      onChange={setFilter}
-                      options={Object.entries({
+                      onValueChange={value => setFilter(value ?? 'all')}
+                      items={Object.entries({
                         all: t('全部状态'),
                         pending: t('待审批'),
                         paused: t('授权额度不足，已暂停'),
@@ -1456,25 +921,25 @@ function App() {
                         online: t('在线'),
                         offline: t('离线'),
                         failed: t('启动失败'),
-                      }).map(([key, label]) => ({ key, label }))}
+                      }).map(([value, label]) => ({ value, label }))}
                     />
                   </div>
                   <Input
                     type="search"
                     aria-label={t('搜索设备')}
-                    placeholder={t('搜索备注、主机名、虚拟 IP、系统、版本或机器 ID')}
+                    placeholder={t('搜索备注、主机名、IP 或系统')}
                     value={query}
                     onChange={(event) => search(event.target.value)}
                   />
-                  <Select aria-label={t('设备排序')} value={deviceSort} onChange={(value) => {
+                  <Select label={t('设备排序')} value={deviceSort} onValueChange={(value) => {
                     const sort = value as DeviceSort
                     setDeviceSort(sort)
                     localStorage.setItem(`minghub-device-sort:${data.user.name}`, sort)
-                  }} options={[
-                    {key:'name-asc',label:t('设备名称升序')}, {key:'name-desc',label:t('设备名称降序')},
-                    {key:'seen-desc',label:t('最近心跳优先')}, {key:'seen-asc',label:t('最早心跳优先')},
-                    {key:'source-ip-asc',label:t('心跳来源 IP 升序')}, {key:'source-ip-desc',label:t('心跳来源 IP 降序')},
-                    {key:'virtual-ip-asc',label:t('分配 IP 升序')}, {key:'virtual-ip-desc',label:t('分配 IP 降序')},
+                  }} items={[
+                    {value:'name-asc',label:t('设备名称升序')}, {value:'name-desc',label:t('设备名称降序')},
+                    {value:'seen-desc',label:t('最近心跳优先')}, {value:'seen-asc',label:t('最早心跳优先')},
+                    {value:'source-ip-asc',label:t('心跳来源 IP 升序')}, {value:'source-ip-desc',label:t('心跳来源 IP 降序')},
+                    {value:'virtual-ip-asc',label:t('分配 IP 升序')}, {value:'virtual-ip-desc',label:t('分配 IP 降序')},
                   ]} />
                   {!devices.length && (
                     <p>
@@ -1497,11 +962,11 @@ function App() {
                       {data.pendingLimit && pending.length >= data.pendingLimit ? ` · ${t('待审批已达上限')}` : ''}
                     </span>
                     <div className="row">
-                      <Button size="small" danger disabled={busy || !selectedPending.length}
+                      <Button size="sm" variant="secondary-destructive" disabled={busy || !selectedPending.length}
                         onClick={() => void rejectPending(selectedPending, false)}>
                         {t('拒绝所选')}{selectedPending.length ? ` (${selectedPending.length})` : ''}
                       </Button>
-                      <Button size="small" disabled={busy} onClick={() => void rejectPending(pending, true)}>{t('清空待审批')}</Button>
+                      <Button size="sm" variant="secondary" disabled={busy} onClick={() => void rejectPending(pending, true)}>{t('清空待审批')}</Button>
                     </div>
                   </div>}
                   <div className="device-list">
@@ -1511,6 +976,7 @@ function App() {
                     const expired = expires !== undefined && expires <= data.now
                     const active = panel?.id === node.id ? panel.view : undefined
                     const connected = online(data, node)
+                    const osKind = deviceOsKind(node.os)
                     const diagnose = connected && node.status === 'approved'
                     const latency = data.peers[net.id]?.latencies?.[node.ip]
                     const target = `device-${node.id}`
@@ -1532,14 +998,22 @@ function App() {
                       <div className="device-summary">
                         <button className="device-name" aria-expanded={active === 'info'} aria-controls={target}
                           onClick={() => toggle('info')}>
-                          <strong>{node.displayName || node.hostname || t('未命名设备')}</strong>
-                          {node.note && <span className="device-note">{node.note}</span>}
-                          <small>{virtualIp || t('尚未分配')} · {node.os} {node.version}</small>
+                          <span className="device-os-icon" data-os={osKind}>
+                            <DeviceOsIcon os={node.os} />
+                          </span>
+                          <span className="device-name-copy">
+                            <strong>{node.displayName || node.hostname || t('未命名设备')}</strong>
+                            {node.note && <span className="device-note">{node.note}</span>}
+                            <small>{virtualIp || t('尚未分配')} · {node.os} {node.version}</small>
+                          </span>
                         </button>
                         <div className="device-metrics">
-                          <span>{t('心跳')} <time dateTime={new Date(node.seen * 1000).toISOString()} title={date(node.seen)}>
-                            {relativeTime(node.seen, data.now)}
-                          </time></span>
+                          <span className="heartbeat">
+                            <i className="heartbeat-led" data-online={connected ? 'true' : 'false'} aria-hidden="true" />
+                            {t('心跳')} <time dateTime={new Date(node.seen * 1000).toISOString()} title={date(node.seen)}>
+                              {relativeTime(node.seen, data.now)}
+                            </time>
+                          </span>
                           <span>{t('延迟')} <b>
                             {connected && latency != null && latency > 0 ? <>
                               <svg key={node.seen} aria-hidden="true" width="21" height="14" viewBox="0 0 24 16">
@@ -1549,99 +1023,114 @@ function App() {
                           </b></span>
                         </div>
                         <div className="row">
-                          {expires !== undefined && <Tag color={expired ? 'app-orange' : 'app-teal'}>{expired ? t('已失效') : t('失效时间')} · {new Date(expires * 1000).toLocaleString(document.documentElement.lang, { dateStyle: 'short', timeStyle: 'short' })}</Tag>}
-                          {!expired && (node.status !== 'approved' || node.failed) ? <Tag color="app-orange">{node.status === 'pending' ? t('待审批') : node.status === 'paused' ? t('授权额度不足，已暂停') : node.status === 'revoked' ? t('已撤销') : t('启动失败')}</Tag> : null}
-                          <Tag color={connected ? 'app-green' : 'default'}>{connected ? t('在线') : t('离线')}</Tag>
+                          {expires !== undefined && <Badge variant={expired ? 'warning' : 'info'}>{expired ? t('已失效') : t('失效时间')} · {new Date(expires * 1000).toLocaleString(document.documentElement.lang, { dateStyle: 'short', timeStyle: 'short' })}</Badge>}
+                          {!expired && (node.status !== 'approved' || node.failed) ? <Badge variant="warning">{node.status === 'pending' ? t('待审批') : node.status === 'paused' ? t('授权额度不足，已暂停') : node.status === 'revoked' ? t('已撤销') : t('启动失败')}</Badge> : null}
+                          <Badge variant={connected ? 'success' : 'secondary'}>{connected ? t('在线') : t('离线')}</Badge>
                         </div>
                         <div className="device-actions">
-                          <Button size="small" type="text" aria-expanded={active === 'info'} aria-controls={target} onClick={() => toggle('info')}>{t('详情')}</Button>
-                          {diagnose && <Button size="small" type="text" aria-expanded={active === 'diagnostics'} aria-controls={target} onClick={() => toggle('diagnostics')}>{t('连接诊断')}</Button>}
-                          {editable && <Button size="small" type="text" aria-expanded={active === 'policy'} aria-controls={target} onClick={() => toggle('policy')}>{t('设备覆盖')}</Button>}
+                          <Button size="sm" variant={active === 'info' ? 'secondary' : 'ghost'} aria-expanded={active === 'info'} aria-controls={target} onClick={() => toggle('info')}>{t('详情')}</Button>
+                          {diagnose && <Button size="sm" variant={active === 'diagnostics' ? 'secondary' : 'ghost'} aria-expanded={active === 'diagnostics'} aria-controls={target} onClick={() => toggle('diagnostics')}>{t('连接诊断')}</Button>}
+                          {editable && <Button size="sm" variant={active === 'policy' ? 'secondary' : 'ghost'} aria-expanded={active === 'policy'} aria-controls={target} onClick={() => toggle('policy')}>{t('设备覆盖')}</Button>}
                         </div>
                       </div>
                       {canInvite && node.status === 'pending' && <div className="row spread pending-device-meta">
-                          <Checkbox size="small" disabled={busy}
-                            value={pendingSelection.includes(node.id) ? [node.id] : []}
-                            options={[{ value: node.id, label: t('选择设备') + ' ' + (node.displayName || node.hostname || t('未命名设备')) }]}
-                            onChange={values => setPendingSelection(ids => values.length ? [...ids, node.id] : ids.filter(id => id !== node.id))} />
+                          <Checkbox disabled={busy}
+                            checked={pendingSelection.includes(node.id)}
+                            label={t('选择设备') + ' ' + (node.displayName || node.hostname || t('未命名设备'))}
+                            onCheckedChange={checked => setPendingSelection(ids => checked ? [...ids, node.id] : ids.filter(id => id !== node.id))} />
                           <small>{t('来源 IP')} · {node.source_ip ? <Address>{node.source_ip}</Address> : '—'}
                             {' · '}{t('首次出现')} · {node.created_at ? date(node.created_at) : '—'}</small>
                         </div>}
                       <div id={target} className="device-panel snapshot" hidden={!active || (active === 'diagnostics' && !diagnose)}>
-                      <div className="stack" hidden={active !== 'info'}>
-                      {editable && <details>
-                        <summary><EditIcon /> {t('重命名设备')}</summary>
-                        <form className="stack" key={`${node.id}:${node.displayName ?? node.hostname}`} onSubmit={event => {
-                          event.preventDefault()
-                          const form = event.currentTarget
-                          const name = String(new FormData(form).get('name')).trim()
-                          run(async () => {
-                            await request('change', { action: 'set_device_name', id: node.id, name })
-                            form.closest('details')?.removeAttribute('open')
-                            setData(await request('overview'))
-                            notify(t('设备名称已更新'))
-                          })
-                        }}>
-                          <label>{t('设备名称')}<Input name="name" maxLength={64} defaultValue={node.displayName ?? ''} autoComplete="off" /></label>
-                          <small>{t('此名称保存在 Hub，不会更改客户端上报的主机名。留空可恢复客户端名称。')}</small>
-                          <Button icon={<SaveIcon />} htmlType="submit" disabled={busy}>{t('保存名称')}</Button>
-                        </form>
-                      </details>}
-                      {editable && <details>
-                        <summary><EditIcon /> {t('更新设备备注')}</summary>
-                        <form className="stack" key={node.note} onSubmit={event => {
-                          event.preventDefault()
-                          const form = event.currentTarget
-                          const note = String(new FormData(form).get('note')).trim()
-                          run(async () => {
-                            await request('change', { action: 'set_device_note', id: node.id, note })
-                            form.closest('details')?.removeAttribute('open')
-                            setData(await request('overview'))
-                            notify(t('设备备注已更新'))
-                          })
-                        }}>
-                          <label>{t('设备备注')}<Input name="note" maxLength={48} defaultValue={node.note ?? ''} autoComplete="off" /></label>
-                          <small>{t('此网络的成员可见，留空可清除备注。')}</small>
-                          <Button icon={<SaveIcon />} htmlType="submit" disabled={busy}>{t('保存备注')}</Button>
-                        </form>
-                      </details>}
-                      {dnsName(data, net, node) && <div className="row spread"><span>{t('预期域名')} · {dnsName(data,net,node)}</span>
-                        <Button icon={<CopyIcon />} onClick={() => copy(dnsName(data,net,node))}>{t('复制域名')}</Button></div>}
-                      <small>
-                        {node.os} · {node.version} {t('· 最后心跳')} {date(node.seen)}
-                        <br />
-                        {t('机器 ID：')}
-                        {node.machine}
-                      </small>
-                      <dl className="device-system-info">
-                        <dt>{t('操作系统')}</dt><dd>{[node.os_distribution || node.os, node.os_version].filter(Boolean).join(' ') || t('未上报')}</dd>
-                        <dt>{t('设备本地 IP')}</dt><dd>{t('未上报')}</dd>
-                        <dt>{t('CPU 型号与核心数')}</dt><dd>{t('未上报')}</dd>
-                        <dt>{t('内存总容量')}</dt><dd>{t('未上报')}</dd>
-                        <dt>{t('硬盘总容量')}</dt><dd>{t('未上报')}</dd>
-                        {node.source_ip && <><dt>{t('心跳来源 IP')}</dt><dd><Address>{node.source_ip}</Address></dd></>}
-                      </dl>
-                      <div className="row spread">
-                        <span>
+                      <div className="device-detail stack" hidden={active !== 'info'}>
+                      <section className="device-detail-section">
+                        <div className="device-section-head"><h3>{t('连接信息')}</h3></div>
+                        <div className="device-facts">
+                          <div className="device-fact">
+                            <span>{t('机器 ID')}</span>
+                            <code>{node.machine}</code>
+                          </div>
+                          {dnsName(data, net, node) && <div className="device-fact">
+                            <span>{t('预期域名')}</span>
+                            <div className="device-fact-value">
+                              <code>{dnsName(data, net, node)}</code>
+                              <Button variant="ghost" size="xs" shape="square" icon={<CopyIcon />}
+                                aria-label={t('复制域名')} title={t('复制域名')}
+                                onClick={() => copy(dnsName(data, net, node))} />
+                            </div>
+                          </div>}
+                          <div className="device-fact">
+                            <span>{t('最后心跳')}</span>
+                            <strong>{date(node.seen)}</strong>
+                          </div>
+                        </div>
+                      </section>
+                      <section className="device-detail-section">
+                        <div className="device-section-head"><h3>{t('设备设置')}</h3></div>
+                        <div className="device-settings">
+                          {editable && <DeviceFieldEditor
+                            title={t('设备名称')} label={t('设备名称')} value={node.displayName ?? ''}
+                            displayValue={node.hostname} placeholder={t('未设置')}
+                            description={t('此名称保存在 Hub，不会更改客户端上报的主机名。留空可恢复客户端名称。')}
+                            maxLength={64} saveLabel={t('保存名称')}
+                            save={async name => {
+                              await request('change', { action: 'set_device_name', id: node.id, name })
+                              setData(await request('overview'))
+                              notify(t('设备名称已更新'))
+                            }} />}
+                          {editable && <DeviceFieldEditor
+                            title={t('设备备注')} label={t('设备备注')} value={node.note ?? ''}
+                            placeholder={t('未设置')} description={t('此网络的成员可见，留空可清除备注。')}
+                            maxLength={48} saveLabel={t('保存备注')}
+                            save={async note => {
+                              await request('change', { action: 'set_device_note', id: node.id, note })
+                              setData(await request('overview'))
+                              notify(t('设备备注已更新'))
+                            }} />}
+                          <DeviceAddress address={virtualIp} subnet={net.subnet} editable={editable && !busy}
+                            online={connected} running={node.status === 'approved' && node.running && !node.failed}
+                            pending={data.pendingAddresses?.includes(node.id) ?? false}
+                            requiresApply={node.status === 'approved'}
+                            save={async ip => {
+                              await request('change', { action: 'assign', id: node.id, ip, revision: net.revision })
+                              setData(await request('overview'))
+                            }} />
+                        </div>
+                      </section>
+                      <section className="device-detail-section">
+                        <div className="device-section-head"><h3>{t('系统信息')}</h3></div>
+                        <dl className="device-specs">
+                          <div><dt>{t('操作系统')}</dt><dd>{[node.os_distribution || node.os, node.os_version].filter(Boolean).join(' ') || t('未上报')}</dd></div>
+                          <div><dt>{t('设备本地 IP')}</dt><dd>{t('未上报')}</dd></div>
+                          <div><dt>{t('CPU 型号与核心数')}</dt><dd>{t('未上报')}</dd></div>
+                          <div><dt>{t('内存总容量')}</dt><dd>{t('未上报')}</dd></div>
+                          <div><dt>{t('硬盘总容量')}</dt><dd>{t('未上报')}</dd></div>
+                          {node.source_ip && <div><dt>{t('心跳来源 IP')}</dt><dd><Address>{node.source_ip}</Address></dd></div>}
+                        </dl>
+                      </section>
+                      <div className="device-detail-footer">
+                        <Badge variant={node.status === 'paused' || node.status === 'pending' || node.status === 'revoked' || node.failed ? 'warning' : connected && node.running ? 'success' : 'secondary'}>
                           {node.status === 'paused' ? t('授权额度不足，已暂停') : node.status === 'pending'
                             ? t('待审批')
                             : node.status === 'revoked'
                               ? t('已撤销')
                               : node.failed
                                 ? t('启动失败')
-                                : node.running
-                                  ? t('最近上报运行中')
-                                  : t('等待配置生效')}
-                        </span>
+                                : !connected
+                                  ? t('离线')
+                                  : node.running
+                                    ? t('运行中')
+                                    : t('等待配置生效')}
+                        </Badge>
                         {editable && (
-                          <div className="row">
-                            {node.status === 'approved' && online(data,node) && <Button icon={<RefreshIcon />} disabled={busy} onClick={() => run(async () => {
+                          <div className="device-detail-actions">
+                            {node.status === 'approved' && online(data,node) && <Button variant="secondary" size="sm" icon={<RefreshIcon />} disabled={busy} onClick={() => run(async () => {
                               await request(`retry/${node.id}`, {}); notify(t('下次心跳将重新下发配置。'))
                             })}>{t('重新下发配置')}</Button>}
                             {!expired && node.status !== 'approved' && (
                               <Button
                                 icon={<CheckIcon />}
-                                type="primary"
+                                variant="primary"
                                 disabled={busy}
                                 onClick={() => change({ action: 'approve', id: node.id })}
                               >
@@ -1649,7 +1138,7 @@ function App() {
                               </Button>
                             )}
                             {node.status === 'revoked' && (
-                              <Button icon={<TrashIcon />} danger disabled={busy}
+                              <Button icon={<TrashIcon />} variant="secondary-destructive" disabled={busy}
                                 onClick={async () => {
                                   if (await ask(t('移至已删除设备'), t('设备会移到「已删除设备」，虚拟地址会释放。设备重新连接后需要再次审批。'), (node.displayName || node.hostname) + ' · ' + node.ip))
                                     change({ action: 'delete_device', id: node.id, revision: net.revision })
@@ -1658,7 +1147,7 @@ function App() {
                             {node.status !== 'revoked' && node.status !== 'pending' && (
                               <Button
                                 icon={<UserXIcon />}
-                                danger
+                                variant="secondary-destructive"
                                 disabled={busy}
                                 onClick={async () =>
                                   await ask(t('撤销设备'),
@@ -1672,14 +1161,6 @@ function App() {
                           </div>
                         )}
                       </div>
-                      {active === 'info' && <DeviceAddress address={virtualIp} subnet={net.subnet} editable={editable && !busy}
-                        online={connected} running={node.status === 'approved' && node.running && !node.failed}
-                        pending={data.pendingAddresses?.includes(node.id) ?? false}
-                        requiresApply={node.status === 'approved'}
-                        save={async ip => {
-                          await request('change', { action: 'assign', id: node.id, ip, revision: net.revision })
-                          setData(await request('overview'))
-                        }} />}
                       </div>
                       {diagnose && active === 'diagnostics' && (
                         <Diagnostics
@@ -1705,7 +1186,7 @@ function App() {
                   })}
                   </div>
                 </div>
-              </Card></div>
+              </LayerCard></div>
             </div>
           )}
         </section>
@@ -1734,131 +1215,157 @@ function App() {
         return result
       }} />}
       {page === pages[1] && (
-        <Card>
-          <h2>{t('中继监控')}</h2>
-          <p>
-            {t('配置服务 TCP')} {data.port} {t('· 中继连接数不是转发流量。')}
-          </p>
-          <RelayOverview data={data} request={request} locate={target => {
-            setPage(pages[1])
-            requestAnimationFrame(() => requestAnimationFrame(() => {
-              const entry = document.getElementById(`relay-entry-${target.network}-${target.node}-${target.protocol}${target.family === 'ipv6' ? '-ipv6' : ''}`)
-                ?? document.getElementById(`relay-entry-${target.network}-${target.node}`)
-              if (entry instanceof HTMLDetailsElement) entry.open = true
-              entry?.querySelector<HTMLButtonElement>('.endpoint > button[aria-expanded="false"]')?.click()
-              entry?.scrollIntoView({
-                behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
-                block: 'center',
-              })
-            }))
-          }} />
-          <details open={!data.host}>
-            <summary>{t('中继域名或 IP 地址')}</summary>
-            {data.user.role === 'admin' ? (
-              <AddressEditor key={data.host} host={data.host}>
-                <form
-                  className="relay-address"
-                  onSubmit={(event) => saveRelayHost(String(form(event).host).trim())}
-                >
-                  <label htmlFor="relay-host">{t('中继域名或 IP 地址')}</label>
-                  <Input
-                    id="relay-host"
-                    name="host"
-                    required
-                    maxLength={253}
-                    defaultValue={data.host ?? ''}
-                    placeholder="relay.example.org"
-                    aria-describedby="relay-help"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                  />
-                  <small id="relay-help">
-                    {t(
-                      '只填域名或 IP，不含协议、端口或路径。IPv6 字面地址可用方括号包裹。所有工作区的内置中继和客户端配置地址共用此设置。',
-                    )}
-                  </small>
-                  <div className="row">
-                    <Button type="primary" htmlType="submit" icon={<SaveIcon />} loading={busy}>
-                      {t('保存地址')}
-                    </Button>
-                    {data.defaultHost && data.defaultHost !== data.host && (
-                      <Button
-                        htmlType="button"
-                        disabled={busy}
-                        icon={<RefreshIcon />}
-                        onClick={() => saveRelayHost(data.defaultHost!)}
-                      >
-                        {t('恢复安装默认值')}
-                      </Button>
-                    )}
-                    {data.defaultHost && (
-                      <small>
-                        {t('安装默认值：')}
-                        <Address>{data.defaultHost}</Address>
-                      </small>
-                    )}
-                  </div>
-                </form>
-              </AddressEditor>
-            ) : data.host ? (
-              <p>
-                {t('中继域名或 IP 地址')} · <Address>{data.host}</Address>
-              </p>
-            ) : (
-              <p>{t('请让管理员设置中继地址。')}</p>
+        <div className="relay-page stack">
+          <div className="page-heading">
+            <h2>{t('中继监控')}</h2>
+          </div>
+          <Tabs className="relay-tabs" variant="underline" value={relayTab} onValueChange={value => setRelayTab(String(value))}
+            aria-label={t('中继监控')} tabs={[
+              { value: 'overview', label: t('状态总览') },
+              { value: 'networks', label: t('网络与中继') },
+              { value: 'settings', label: t('地址与验证') },
+            ]} />
+          {relayTab === 'overview' && (
+            <RelayOverview data={data} request={request} locate={target => {
+              setRelayTab('networks')
+              setPage(pages[1])
+              requestAnimationFrame(() => requestAnimationFrame(() => {
+                const entry = document.getElementById(`relay-entry-${target.network}-${target.node}-${target.protocol}${target.family === 'ipv6' ? '-ipv6' : ''}`)
+                  ?? document.getElementById(`relay-entry-${target.network}-${target.node}`)
+                if (entry instanceof HTMLDetailsElement) entry.open = true
+                entry?.querySelector<HTMLButtonElement>('.endpoint > button[aria-expanded="false"]')?.click()
+                entry?.scrollIntoView({
+                  behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+                  block: 'center',
+                })
+              }))
+            }} />
+          )}
+          {relayTab === 'networks' && <>
+            <LayerCard className="p-4">
+              <div className="relay-filter-row">
+                <Input
+                  className="relay-filter"
+                  value={relayQuery}
+                  onChange={(e) => filterRelays(e.target.value)}
+                  aria-label={t('筛选网络或中继设备')}
+                  placeholder={t('筛选网络或中继设备')}
+                />
+              </div>
+            </LayerCard>
+            {!data.networks.length && (
+              <LayerCard className="empty-state p-5">
+                <h3>{t('我的网络')}</h3>
+                <p>{t('请让管理员设置中继地址。')}</p>
+                <Button variant="secondary" onClick={() => navigate(pages[0])}>{t('新建网络')}</Button>
+              </LayerCard>
             )}
-          </details>
-          <details>
-            <summary>{t('外网验证')}</summary>
-            <p>{t('检查从服务器发起。回连成功不代表公网可达；路由器不支持 NAT 回环时，回连也可能失败。')}</p>
-            <p>
-              {t(
-                '用手机热点连接电脑，在官方客户端填入配置地址。确认收到心跳后，在连接诊断中核对中继地址与传输协议。',
-              )}
-            </p>
-          </details>
-          {!data.networks.length && <Button onClick={() => navigate(pages[0])}>{t('新建网络')}</Button>}
-          <Input
-            value={relayQuery}
-            onChange={(e) => filterRelays(e.target.value)}
-            aria-label={t('筛选网络或中继设备')}
-            placeholder={t('筛选网络或中继设备')}
-          />
-          {data.networks.map((item) => (
-            <article id={`relay-network-${item.id}`}
-              key={item.id}
-              hidden={
-                ![
-                  item.name,
-                  item.peer,
-                  ...data.devices
-                    .filter((d) => d.network === item.id && (d.status === 'approved' || data.sites?.some((s) => s.node === d.id)))
-                    .map((d) => d.hostname),
-                  ...(data.peers[item.id]?.connections ?? []).map(c => String(c.peer)),
-                ].some((s) => s.toLowerCase().includes(relayQuery.trim().toLowerCase()))
-              }
-            >
-              <h3>{item.name}</h3>
-              {item.embedded ? (
-                <RelayTraffic network={item.id} devices={data.devices}
-                  time={data.now} count={data.peers[item.id]?.count} links={data.peers[item.id]?.connections} />
-              ) : (
-                <div>
-                  {t('外部节点 · 无本地运行数据')} · <Address>{item.peer}</Address>
+            <div className="relay-networks stack">
+              {data.networks.map((item) => (
+                <article id={`relay-network-${item.id}`}
+                  key={item.id}
+                  hidden={
+                    ![
+                      item.name,
+                      item.peer,
+                      ...data.devices
+                        .filter((d) => d.network === item.id && (d.status === 'approved' || data.sites?.some((s) => s.node === d.id)))
+                        .map((d) => d.hostname),
+                      ...(data.peers[item.id]?.connections ?? []).map(c => String(c.peer)),
+                    ].some((s) => s.toLowerCase().includes(relayQuery.trim().toLowerCase()))
+                  }
+                >
+                  <LayerCard className="relay-network p-5">
+                    <div className="relay-network-head">
+                      <h3>{item.name}</h3>
+                      <Badge variant="outline">{item.embedded ? t('内置中继') : t('外部中继')}</Badge>
+                    </div>
+                    {item.embedded ? (
+                      <RelayTraffic network={item.id} devices={data.devices}
+                        time={data.now} count={data.peers[item.id]?.count} links={data.peers[item.id]?.connections} />
+                    ) : (
+                      <p className="relay-external">{t('外部节点 · 无本地运行数据')} · <Address>{item.peer}</Address></p>
+                    )}
+                    <RelaySites
+                      data={data}
+                      net={item}
+                      request={request}
+                      busy={busy}
+                      copy={copy}
+                      run={run}
+                      refresh={async () => setData(await request('overview'))}
+                    />
+                  </LayerCard>
+                </article>
+              ))}
+            </div>
+          </>}
+          {relayTab === 'settings' && (
+            <LayerCard className="p-5">
+              <section className="stack relay-settings">
+                <div className="section-head">
+                  <h3>{t('中继域名或 IP 地址')}</h3>
                 </div>
-              )}
-              <RelaySites
-                data={data}
-                net={item}
-                request={request}
-                busy={busy}
-                copy={copy}
-                run={run}
-                refresh={async () => setData(await request('overview'))}
-              />
-            </article>
-          ))}
-        </Card>
+                {data.user.role === 'admin' ? (
+                  <AddressEditor key={data.host} host={data.host}>
+                    <form
+                      className="relay-address"
+                      onSubmit={(event) => saveRelayHost(String(form(event).host).trim())}
+                    >
+                      <Input
+                        label={t('中继域名或 IP 地址')}
+                        name="host"
+                        required
+                        maxLength={253}
+                        defaultValue={data.host ?? ''}
+                        placeholder="relay.example.org"
+                        aria-describedby="relay-help"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                      />
+                      <small id="relay-help">
+                        {t(
+                          '只填域名或 IP，不含协议、端口或路径。IPv6 字面地址可用方括号包裹。所有工作区的内置中继和客户端配置地址共用此设置。',
+                        )}
+                      </small>
+                      <div className="row wrap">
+                        <Button variant="primary" type="submit" icon={<SaveIcon />} loading={busy}>
+                          {t('保存地址')}
+                        </Button>
+                        {data.defaultHost && data.defaultHost !== data.host && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={busy}
+                            icon={<RefreshIcon />}
+                            onClick={() => saveRelayHost(data.defaultHost!)}
+                          >
+                            {t('恢复安装默认值')}
+                          </Button>
+                        )}
+                        {data.defaultHost && (
+                          <small>
+                            {t('安装默认值：')}
+                            <Address>{data.defaultHost}</Address>
+                          </small>
+                        )}
+                      </div>
+                    </form>
+                  </AddressEditor>
+                ) : data.host ? (
+                  <p>{t('中继域名或 IP 地址')} · <Address>{data.host}</Address></p>
+                ) : (
+                  <p>{t('请让管理员设置中继地址。')}</p>
+                )}
+                <div className="relay-guide-card stack">
+                  <h3>{t('外网验证')}</h3>
+                  <p>{t('检查从服务器发起。回连成功不代表公网可达；路由器不支持 NAT 回环时，回连也可能失败。')}</p>
+                  <p>{t('用手机热点连接电脑，在官方客户端填入配置地址。确认收到心跳后，在连接诊断中核对中继地址与传输协议。')}</p>
+                </div>
+              </section>
+            </LayerCard>
+          )}
+        </div>
       )}
       {page === pages[4] && (
         <About renew={() => request('license/renewal', {})} version={data.version} license={data.license} lazycat={data.lazycat} install={async document => {
@@ -1868,72 +1375,122 @@ function App() {
         }} />
       )}
       {page === pages[5] && (
-        <Card>
-          <form onSubmit={event => {
-            const input = form(event)
-            run(async () => {
-              const result = await request('profile', input)
-              if (result.renamed) {
-                clear()
-                notify(t('账号已更新，请用新账号登录'))
-              } else {
-                setData(await request('overview'))
-                notify(t('资料已保存'))
-              }
-            })
-          }}>
+        <div className="tool-page settings-page">
+          <div className="page-heading">
             <h2>{t('个人设置')}</h2>
-            <label>{t('昵称')}<Input name="nickname" maxLength={32} defaultValue={data.user.nickname ?? ''} placeholder={t('留空时显示账号')} /></label>
-            <label>{t('账号')}<Input name="name" defaultValue={data.user.name} required maxLength={48} pattern="[a-zA-Z0-9._\-]+" /></label>
-            <small>{t('更改账号后，所有会话将退出。请用新账号重新登录。')}</small>
-            <Button type="primary" icon={<SaveIcon />} htmlType="submit" loading={busy}>{t('保存资料')}</Button>
-          </form>
-          <AddressPreference busy={busy} save={masked => run(async () => {
-            await request('address-privacy', { masked })
-            setData(await request('overview'))
-          })} />
-          <details>
-            <summary>{t('修改我的密码')}</summary>
-            <form
-              onSubmit={(event) => {
-                const input = form(event)
-                run(async () => {
-                  await request('password', input)
-                  clear()
-                  notify(t('密码已更新，请重新登录'))
-                })
-              }}
-            >
-              <label>
-                {t('当前密码')}
-                <Input name="current" type="password" required autoComplete="current-password" />
-              </label>
-              <label>
-                {t('新密码')}
-                <Input
-                  name="replacement"
-                  type="password"
-                  required
-                  minLength={12}
-                  autoComplete="new-password"
-                />
-              </label>
-              <Button icon={<KeyIcon />} type="primary" htmlType="submit" loading={busy}>
-                {t('更新密码并退出所有会话')}
-              </Button>
-            </form>
-          </details>
-        </Card>
+            <p>{t('管理账号资料、地址隐私与登录密码。')}</p>
+          </div>
+          <div className="settings-grid">
+            <LayerCard className="p-5">
+              <section className="stack">
+                <div className="section-head">
+                  <h3>{t('个人资料')}</h3>
+                  <Badge variant="outline">{roles[data.user.role]}</Badge>
+                </div>
+                <form className="stack" onSubmit={event => {
+                  const input = form(event)
+                  run(async () => {
+                    const result = await request('profile', input)
+                    if (result.renamed) {
+                      clear()
+                      notify(t('账号已更新，请用新账号登录'))
+                    } else {
+                      setData(await request('overview'))
+                      notify(t('资料已保存'))
+                    }
+                  })
+                }}>
+                  <Input label={t('昵称')} name="nickname" maxLength={32} defaultValue={data.user.nickname ?? ''} placeholder={t('留空时显示账号')} />
+                  <Input label={t('账号')} name="name" defaultValue={data.user.name} required maxLength={48} pattern="[a-zA-Z0-9._\-]+" />
+                  <small>{t('更改账号后，所有会话将退出。请用新账号重新登录。')}</small>
+                  <div className="row"><Button variant="primary" icon={<SaveIcon />} type="submit" loading={busy}>{t('保存资料')}</Button></div>
+                </form>
+              </section>
+            </LayerCard>
+            <LayerCard className="p-5">
+              <section className="stack">
+                <div className="section-head">
+                  <h3>{t('隐私与安全')}</h3>
+                </div>
+                <AddressPreference busy={busy} save={masked => run(async () => {
+                  await request('address-privacy', { masked })
+                  setData(await request('overview'))
+                })} />
+                <details className="settings-disclosure">
+                  <summary>{t('修改我的密码')}</summary>
+                  <form className="stack" onSubmit={(event) => {
+                    const input = form(event)
+                    run(async () => {
+                      await request('password', input)
+                      clear()
+                      notify(t('密码已更新，请重新登录'))
+                    })
+                  }}>
+                    <Input label={t('当前密码')} name="current" type="password" required autoComplete="current-password" />
+                    <Input label={t('新密码')} name="replacement" type="password" required minLength={12} autoComplete="new-password" />
+                    <div className="row"><Button icon={<KeyIcon />} variant="primary" type="submit" loading={busy}>
+                      {t('更新密码并退出所有会话')}
+                    </Button></div>
+                  </form>
+                </details>
+              </section>
+            </LayerCard>
+          </div>
+        </div>
       )}
       {page === pages[2] && (
-        <Card>
-          <div className="row spread">
-            <h2>{t('工作区成员')} · {data.members.length}</h2>
-            {canInvite && <Button icon={<UserPlusIcon />} type="primary" onClick={() => invite.current?.showModal()}>{t('添加成员')}</Button>}
+        <div className="tool-page members-page">
+          <div className="page-heading-row">
+            <div className="page-heading">
+              <h2>{t('工作区成员')}</h2>
+              <p>{workspace} · {data.members.length}</p>
+            </div>
+            {canInvite && <Button icon={<UserPlusIcon />} variant="primary" onClick={() => setInviteOpen(true)}>{t('添加成员')}</Button>}
           </div>
-          {canInvite && <details>
-            <summary><EditIcon /> {t('工作区名称')}</summary>
-            <form key={data.workspaceName} onSubmit={event => {
+          <LayerCard className="p-5">
+            <section className="stack">
+              <div className="section-head">
+                <h3>{t('成员列表')}</h3>
+                <Badge variant="outline">{data.members.length}</Badge>
+              </div>
+              <ul className="members">
+              {data.members.map((member) => (
+                <li key={member.name}>
+                  <div className="identity">
+                    <span className="member-avatar" aria-hidden="true">{(member.nickname || member.name).slice(0, 1).toUpperCase()}</span>
+                    <div><strong>{member.nickname || member.name}</strong>
+                      {member.nickname && <small>@{member.name}</small>}
+                    </div>
+                  </div>
+                  <div className="member-tags">
+                    <Badge variant={member.role === 'viewer' ? 'secondary' : 'success'}>{roles[member.role]}</Badge>
+                    {member.name === data.user.name && <Badge variant="outline">{t('当前账号')}</Badge>}
+                  </div>
+                  {canInvite && member.name !== data.user.name ? (
+                    <Button
+                      icon={<UserMinusIcon />}
+                      aria-label={`${t('移除')} ${member.name}`}
+                      title={`${t('移除')} ${member.name}`}
+                      variant="secondary-destructive"
+                      shape="square"
+                      size="sm"
+                      onClick={async () =>
+                        await ask(t('移除'), t('移除该成员？'), member.name) && change({ action: 'remove', name: member.name })
+                      }
+                    />
+                  ) : <span />}
+                </li>
+              ))}
+              </ul>
+            </section>
+          </LayerCard>
+          {(canInvite || (data.user.role === 'admin' && data.files)) && <div className="settings-grid">
+          {canInvite && <LayerCard className="p-5"><section className="stack">
+            <div className="section-head">
+              <h3>{t('工作区名称')}</h3>
+            </div>
+            <small>{t('所有成员可见，留空恢复默认名称。')}</small>
+            <form className="stack" key={data.workspaceName} onSubmit={event => {
               const name = String(form(event).name).trim()
               run(async () => {
                 await request('change', { action: 'workspace_name', name })
@@ -1941,15 +1498,22 @@ function App() {
                 notify(t('工作区名称已更新'))
               })
             }}>
-              <label>{t('显示名称')}<Input name="name" maxLength={32} defaultValue={data.workspaceName ?? ''} placeholder={data.user.workspace === 'default' ? t('默认工作区') : data.user.workspace} /></label>
-              <small>{t('所有成员可见，留空恢复默认名称。')}</small>
-              <Button icon={<SaveIcon />} htmlType="submit" disabled={busy}>{t('保存名称')}</Button>
+              <Input label={t('显示名称')} name="name" maxLength={32} defaultValue={data.workspaceName ?? ''} placeholder={data.user.workspace === 'default' ? t('默认工作区') : data.user.workspace} />
+              <div className="row"><Button variant="secondary" icon={<SaveIcon />} type="submit" disabled={busy}>{t('保存名称')}</Button></div>
             </form>
-          </details>}
-          {data.user.role === 'admin' && data.files && <details>
-            <summary><EditIcon /> {t('鸣台文件中转')} · {data.files.mib ? fileCapacity(data.files.mib * 1024 ** 2) : t('已关闭')}</summary>
-            {data.files.usage && <p>{t('已预留')} {fileCapacity(data.files.usage.reserved)} · {t('可用')} {fileCapacity(data.files.usage.available)} · {t('总容量上限')} {fileCapacity(data.files.usage.capacity)}</p>}
-            <form key={data.files.revision} onSubmit={event => {
+          </section></LayerCard>}
+          {data.user.role === 'admin' && data.files && <LayerCard className="p-5"><section className="stack">
+            <div className="section-head">
+              <h3>{t('鸣台文件中转')}</h3>
+              <Badge variant={data.files.mib ? 'info' : 'secondary'}>{data.files.mib ? fileCapacity(data.files.mib * 1024 ** 2) : t('已关闭')}</Badge>
+            </div>
+            <small>{t('可设为 1–8192，填 0 关闭。降低上限会取消超限传输。')}</small>
+            {data.files.usage && <div className="file-usage">
+              <span>{t('已预留')} <strong>{fileCapacity(data.files.usage.reserved)}</strong></span>
+              <span>{t('可用')} <strong>{fileCapacity(data.files.usage.available)}</strong></span>
+              <span>{t('总容量上限')} <strong>{fileCapacity(data.files.usage.capacity)}</strong></span>
+            </div>}
+            <form className="stack" key={data.files.revision} onSubmit={event => {
               const mib = Number(form(event).mib)
               run(async () => {
                 await request('change', { action: 'file_limit', mib, revision: data.files!.revision })
@@ -1957,51 +1521,35 @@ function App() {
                 notify(t('文件中转设置已保存'))
               })
             }}>
-              <label>{t('单文件上限（MiB）')}<Input name="mib" type="number" min={0} max={8192} step={1} required inputMode="numeric" defaultValue={String(data.files.mib)} /></label>
-              <small>{t('可设为 1–8192，填 0 关闭。降低上限会取消超限传输。')}</small>
-              <Button icon={<SaveIcon />} htmlType="submit" disabled={busy}>{t('保存设置')}</Button>
+              <Input label={t('单文件上限（MiB）')} name="mib" type="number" min={0} max={8192} step={1} required inputMode="numeric" defaultValue={String(data.files.mib)} />
+              <div className="row"><Button variant="secondary" icon={<SaveIcon />} type="submit" disabled={busy}>{t('保存设置')}</Button></div>
             </form>
-          </details>}
-          <ul className="members">
-          {data.members.map((member) => (
-            <li key={member.name}>
-              <div className="identity">
-                <UserCircleIcon />
-                <div><strong>{member.nickname || member.name}</strong>
-                  {member.nickname && <small>@{member.name}</small>}
-                </div>
-              </div>
-              <Tag color={member.role === 'viewer' ? 'default' : 'app-green'}>{roles[member.role]}</Tag>
-              {member.name === data.user.name && <small>{t('当前账号')}</small>}
-              {canInvite && member.name !== data.user.name && (
-                <Button
-                  icon={<UserMinusIcon />}
-                  aria-label={`${t('移除')} ${member.name}`}
-                  title={`${t('移除')} ${member.name}`}
-                  type="text"
-                  danger
-                  onClick={async () =>
-                    await ask(t('移除'), t('移除该成员？'), member.name) && change({ action: 'remove', name: member.name })
-                  }
-                />
-              )}
-            </li>
-          ))}
-          </ul>
+          </section></LayerCard>}
+          </div>}
           {canInvite && (
-            <dialog ref={invite} aria-labelledby="invite-title" onClose={event => {
-              event.currentTarget.querySelector('form')?.reset()
-              setInviteError('')
-              setRole('viewer')
-            }}>
-            <form
+            <Modal open={inviteOpen} onOpenChange={next => {
+              setInviteOpen(next)
+              if (!next) {
+                inviteForm.current?.reset()
+                setInviteError('')
+                setRole('viewer')
+              }
+            }} title={t('添加成员')} size="sm" dismissDisabled={busy}
+              footer={<div className="row end">
+                <Button variant="secondary" type="button" disabled={busy} onClick={() => { setInviteOpen(false); inviteForm.current?.reset(); setInviteError(''); setRole('viewer') }}>{t('取消')}</Button>
+                <Button icon={<UserPlusIcon />} variant="primary" type="submit" form="invite-form" loading={busy}>{t('添加成员')}</Button>
+              </div>}>
+            <form id="invite-form" ref={inviteForm} className="stack"
               onSubmit={async (event) => {
                 const input = form(event)
                 setBusy(true)
                 setInviteError('')
                 try {
                   await request('change', { action: 'invite', role, ...input })
-                  invite.current?.close()
+                  setInviteOpen(false)
+                  inviteForm.current?.reset()
+                  setInviteError('')
+                  setRole('viewer')
                   notify(t('成员已添加'))
                   setData(await request('overview'))
                 } catch (cause) {
@@ -2009,47 +1557,39 @@ function App() {
                 } finally { setBusy(false) }
               }}
             >
-              <h3 id="invite-title">{t('添加成员')}</h3>
-              <label>
-                {t('账号')}
-                <Input required name="name" pattern="[a-zA-Z0-9._\-]+" maxLength={48} />
-              </label>
-              <label>
-                {t('初始密码')}
-                <Input
-                  type="password"
-                  autoComplete="new-password"
-                  required
-                  name="password"
-                  minLength={12}
-                />
-              </label>
-              <strong>{t('角色')}</strong>
-              <Radio
-                direction="vertical"
+              <Input label={t('账号')} required name="name" pattern="[a-zA-Z0-9._\-]+" maxLength={48} />
+              <Input label={t('初始密码')} type="password" autoComplete="new-password" required name="password" minLength={12} />
+              <Radio.Group
+                legend={t('角色')}
+                appearance="card"
+                orientation="vertical"
                 value={role}
-                onChange={value => setRole(String(value))}
-                options={Object.keys(roles)
+                onValueChange={value => setRole(String(value))}
+              >
+                {Object.keys(roles)
                   .filter((key) => key !== 'admin' && (key !== 'owner' || data.user.role === 'admin'))
-                  .map((key) => ({ value: key, label: roles[key] }))}
-              />
+                  .map((key) => <Radio.Item key={key} value={key} label={roles[key]} />)}
+              </Radio.Group>
               <small>{t('独立工作区账号只能管理自己的网络，不出现在本工作区成员列表。')}</small>
               {inviteError && <p role="alert">{inviteError}</p>}
-              <div className="row spread">
-              <Button disabled={busy} onClick={() => invite.current?.close()}>{t('取消')}</Button>
-              <Button icon={<UserPlusIcon />} type="primary" htmlType="submit" loading={busy}>
-                {t('添加成员')}
-              </Button>
-              </div>
             </form>
-            </dialog>
+            </Modal>
           )}
-        </Card>
+        </div>
       )}
       {page === pages[3] && <AuditLog request={request} />}
+        </div>
+      </div>
     </main>
     </AddressPrivacy.Provider>
   )
 }
 
-createRoot(document.getElementById('root')!).render(<Confirmations cancel={t('取消')}><App /></Confirmations>)
+createRoot(document.getElementById('root')!).render(
+  <KumoLocaleProvider translations={{
+    layerDialog: { close: t('关闭'), cancel: t('取消') },
+    label: { optional: t('可选'), tooltip: t('说明') },
+  }}>
+    <Confirmations cancel={t('取消')}><App /></Confirmations>
+  </KumoLocaleProvider>,
+)

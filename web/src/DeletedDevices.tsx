@@ -1,8 +1,11 @@
-import { Button, Card, Input, Table } from 'animal-island-ui'
-import { SearchIcon, TrashIcon } from 'naive-icons'
+import { Button } from '@cloudflare/kumo/components/button'
+import { Input } from '@cloudflare/kumo/components/input'
+import { LayerCard } from '@cloudflare/kumo/components/layer-card'
 import { useEffect, useRef, useState } from 'react'
 import { useConfirmation } from './Confirmation'
+import { SearchIcon, TrashIcon } from './icons'
 import { t } from './locale'
+import { DataTable } from './ui'
 
 type Device = { id: string; machine: string; hostname: string }
 type Page = { devices: Device[]; next: string | null }
@@ -66,32 +69,28 @@ export function DeletedDevices({ network, request }: Props) {
   }
 
   const next = page?.next
-  return <Card><section className="stack" aria-labelledby="deleted-devices-heading" aria-busy={busy}>
+  return <LayerCard className="p-5"><section className="stack" aria-labelledby="deleted-devices-heading" aria-busy={busy}>
     <h2 id="deleted-devices-heading" ref={heading} tabIndex={-1}>{t('已删除设备')}</h2>
     <form className="deleted-device-search" onSubmit={event => {
       event.preventDefault()
       if (!busy) void load(String(new FormData(event.currentTarget).get('q') ?? '').trim())
     }}>
       <Input type="search" name="q" maxLength={85} aria-label={t('设备名称或 ID')} placeholder={t('设备名称或 ID')} />
-      <Button icon={<SearchIcon />} htmlType="submit" disabled={busy}>{t('查询')}</Button>
+      <Button variant="secondary" icon={<SearchIcon />} type="submit" disabled={busy}>{t('查询')}</Button>
     </form>
     {error && <p role="alert">{error}</p>}
     {status && <p role="status">{status}</p>}
-    {!busy && !error && page?.devices.length === 0 && <p>{t(query ? '没有匹配的记录' : '没有已删除的设备')}</p>}
-    {!!page?.devices.length && <Table rowKey="id" striped={false} columns={[
-      { title: t('设备'), dataIndex: 'device' },
-      { title: t('操作'), dataIndex: 'action', align: 'right' },
-    ]} dataSource={page.devices.map(row => ({
-      id: row.id,
-      device: <div className="deleted-device-meta">
+    {!busy && !error && page?.devices.length === 0 && <p className="muted">{t(query ? '没有匹配的记录' : '没有已删除的设备')}</p>}
+    {!!page?.devices.length && <DataTable rows={page.devices} rowKey={row => row.id} columns={[
+      { header: t('设备'), cell: row => <div className="deleted-device-meta">
         {row.hostname && <strong>{row.hostname}</strong>}
         <span>{t('设备 ID')} · {row.id}</span>
         <span>{t('机器 ID')} · {row.machine}</span>
-      </div>,
-      action: <Button size="small" icon={<TrashIcon />} danger disabled={busy}
+      </div> },
+      { header: t('操作'), align: 'right', cell: row => <Button variant="secondary-destructive" size="xs" icon={<TrashIcon />} disabled={busy}
         aria-label={t('永久删除') + ' ' + (row.hostname ? row.hostname + ' ' : '') + row.id}
-        onClick={() => purge(row)}>{t('删除')}</Button>,
-    }))} />}
-    {next && <div className="row"><Button type="text" disabled={busy} onClick={() => load(query, next)}>{t('加载更多')}</Button></div>}
-  </section></Card>
+        onClick={() => purge(row)}>{t('删除')}</Button> },
+    ]} />}
+    {next && <div className="row"><Button variant="ghost" disabled={busy} onClick={() => load(query, next)}>{t('加载更多')}</Button></div>}
+  </section></LayerCard>
 }

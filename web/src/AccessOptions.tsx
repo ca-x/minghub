@@ -1,6 +1,8 @@
-import { Button, Checkbox, DatePicker, Input, TimePicker } from 'animal-island-ui'
-import { KeyIcon } from 'naive-icons'
 import { useState, type ReactNode } from 'react'
+import { Button } from '@cloudflare/kumo/components/button'
+import { Checkbox } from '@cloudflare/kumo/components/checkbox'
+import { Input } from '@cloudflare/kumo/components/input'
+import { KeyIcon } from './icons'
 import { t } from './locale'
 
 function localTime(date: Date) {
@@ -27,29 +29,27 @@ export function AccessOptions({ permanent, issue, children }: Props) {
       setError('')
       set(next)
     }
-    const [day, time] = value?.split('T') ?? []
-    const dateLabel = label + ' · ' + t('日期')
-    const timeLabel = label + ' · ' + t('时间')
     return <div className="access-limit">
       <div>
-        <Checkbox options={[{ value: 'on', label }]} disabled={pending}
-          value={value === undefined ? [] : ['on']}
-          onChange={values => change(values.length ? localTime(new Date(Date.now() + 86400000)) : undefined)} />
+        <Checkbox
+          label={label}
+          disabled={pending}
+          checked={value !== undefined}
+          onCheckedChange={(checked) => change(checked ? localTime(new Date(Date.now() + 86400000)) : undefined)}
+        />
         <small>{help}</small>
       </div>
       {value !== undefined && (
-        // The 4.1.0 picker panels only support Chinese. Use the library's
-        // localized browser input in English so its controls stay readable.
-        document.documentElement.lang === 'en'
-          ? <Input aria-label={label} type="datetime-local" value={value}
-              disabled={pending} min={localTime(new Date())} required onChange={event => change(event.target.value)} />
-          : <div className="access-time">
-              <DatePicker aria-label={dateLabel} value={day} allowClear={false} disabled={pending}
-                disabledDate={date => localTime(date).slice(0, 10) < localTime(new Date()).slice(0, 10)}
-                onChange={v => { if (typeof v === 'string') change(v + 'T' + time) }} />
-              <TimePicker aria-label={timeLabel} value={time + ':00'} format="HH:mm" allowClear={false} disabled={pending}
-                onChange={v => { if (v) change(day + 'T' + v.slice(0, 5)) }} />
-            </div>
+        <Input
+          aria-label={label}
+          type="datetime-local"
+          size="sm"
+          value={value}
+          disabled={pending}
+          min={localTime(new Date())}
+          required
+          onChange={event => change(event.target.value)}
+        />
       )}
     </div>
   }
@@ -83,9 +83,9 @@ export function AccessOptions({ permanent, issue, children }: Props) {
     </div>
     {limited && <div className="row spread">
       <small>{t('时间按本地时区显示')} · {Intl.DateTimeFormat().resolvedOptions().timeZone}</small>
-      {!key && <Button type="primary" icon={<KeyIcon />} loading={pending} onClick={generate}>{t('生成限时接入链接')}</Button>}
+      {!key && <Button variant="primary" icon={<KeyIcon />} loading={pending} onClick={generate}>{t('生成限时接入链接')}</Button>}
     </div>}
-    {error && <small role="alert">{error}</small>}
+    {error && <small className="form-error" role="alert">{error}</small>}
     {limited ? key && children(key, true) : children(permanent, false)}
   </>
 }

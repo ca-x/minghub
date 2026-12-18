@@ -6,20 +6,25 @@
     "build": "tsc --noEmit && vite build --base=./"
   },
   "dependencies": {
+    "@cloudflare/kumo": "^2.22.0",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
     "@lib-x/cherrystore-sdk": "https://codeload.github.com/lib-x/cherrystore-sdk/tar.gz/811a124a569877bf636bde08ef7edd32d9fd3a2e",
+    "@phosphor-icons/react": "^2.1.10",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
-    "animal-island-ui": "4.1.0",
     "classnames": "^2.5.1",
-    "naive-icons": "^1.18.0",
+    "kubai-icons-react": "^0.28.2",
     "playcaptcha": "^0.1.0",
     "qrcode.react": "^4.2.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "tailwindcss": "^4.3.5",
     "typescript": "^5.9",
     "vite": "^7"
   }
