@@ -1,4 +1,5 @@
 import { rate } from './traffic'
+import { date } from './utils'
 import { t } from './locale'
 import { Badge } from '@cloudflare/kumo/components/badge'
 import { Button } from '@cloudflare/kumo/components/button'
@@ -133,7 +134,7 @@ export function Topology({
                   <Badge variant="info">Peer {current.peer}</Badge>
                   <small>
                     {peers.length} {t('个直连对端 ·')}{' '}
-                    {new Date(current.time * 1000).toLocaleTimeString()}
+                    {date(current.time, true)}
                   </small>
                 </div>
                 {!peers.length && <p>{t('尚无活动隧道，请检查共享节点与防火墙。')}</p>}

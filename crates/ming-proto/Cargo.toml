@@ -1,0 +1,19 @@
+[package]
+name = "ming-proto"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+async-trait = "0.1"
+auto_impl = "1"
+bytes = "1"
+easytier-proto = { path = "../../.upstream/source/easytier-proto", default-features = false, features = ["core"] }
+prost = "0.14"
+prost-types = "0.14"
+
+[build-dependencies]
+indoc = "2"
+proc-macro2 = "1"
+prost-build = "0.14"
+quote = "1"

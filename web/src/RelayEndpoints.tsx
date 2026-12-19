@@ -4,8 +4,17 @@ import { Collapsible } from '@cloudflare/kumo/components/collapsible'
 import { useRef, useState } from 'react'
 import { Address } from './Address'
 import { AddressChecks, results } from './NetworkActions'
+import { date } from './utils'
 import { t } from './locale'
-import type { Snapshot } from './types'
+import type { Network, Snapshot } from './types'
+
+export function publicEndpoint(network: Network, endpoint: Endpoint): Endpoint {
+  const address = endpoint.listen.includes('://[') ? network.relay_ipv6 : network.relay_ipv4
+  if (!address) return endpoint
+  const url = new URL(endpoint.public)
+  url.hostname = address
+  return { ...endpoint, public: url.href }
+}
 
 export const protocols = ['tcp', 'udp', 'wg', 'ws', 'wss', 'quic', 'faketcp'] as const
 export type Protocol = (typeof protocols)[number]
@@ -109,7 +118,7 @@ export function RelayEndpoints({
           previous = saved?.[key] ?? saved?.[p],
           recent = reports[key]
         const r = previous && (!recent || previous.checkedAt > recent.checkedAt) ? previous : recent
-        const time = r ? new Date(r.checkedAt * 1000).toLocaleString() : ''
+        const time = r ? date(r.checkedAt) : ''
         const outcome =
           !ep.enabled || !r || r.error || r.status === 'unsupported' || r.status === 'restricted'
             ? 'unknown'
@@ -140,7 +149,7 @@ export function RelayEndpoints({
               <Collapsible.Panel className="stack endpoint-details" aria-busy={checking}>
                   <div className="stack">
                     <div>{t('监听地址')} · <Address>{ep.listen}</Address></div>
-                    {ep.enabled && <div>{actual}{snapshot && ' · ' + new Date(snapshot.time * 1000).toLocaleString()}</div>}
+                    {ep.enabled && <div>{actual}{snapshot && ' · ' + date(snapshot.time)}</div>}
                     <div>{t('公网映射')} · <Address>{ep.public}</Address></div>
                   </div>
                   {r && !checking && (

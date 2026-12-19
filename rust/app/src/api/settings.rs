@@ -16,6 +16,26 @@ pub(super) fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
 }
 
+pub(super) fn family_host(input: &str, ipv6: bool) -> Result<Option<String>, StatusCode> {
+    let host = input.trim().to_ascii_lowercase();
+    if host.is_empty() {
+        return Ok(None);
+    }
+    if !valid_host(&host) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|part| part.strip_suffix(']'))
+        .unwrap_or(&host);
+    match bare.parse::<IpAddr>() {
+        Ok(IpAddr::V6(ip)) if ipv6 && ip.to_ipv4_mapped().is_none() => Ok(Some(format!("[{ip}]"))),
+        Ok(IpAddr::V4(ip)) if !ipv6 => Ok(Some(ip.to_string())),
+        Err(_) if !host.contains(['[', ']', ':']) => Ok(Some(host)),
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
 pub(super) fn valid_host(host: &str) -> bool {
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
         return !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast();
@@ -359,21 +379,24 @@ async fn probe_endpoint(
     scope: ProbeScope,
 ) -> Value {
     let start = std::time::Instant::now();
-    let host = host.trim_matches(['[', ']']);
-    let resolved = timeout(DEADLINE, tokio::net::lookup_host((host, port))).await;
-    let (v4, v6) = match resolved {
-        Ok(Ok(addresses)) => {
-            let addresses: Vec<_> = addresses.take(64).collect();
-            (
-                probe_target(&addresses, false, scope),
-                probe_target(&addresses, true, scope),
-            )
+    let resolve = async |ipv6: bool| {
+        let target = match scope {
+            ProbeScope::Builtin => net.builtin_host(ipv6, host),
+            ProbeScope::Public => host,
+        };
+        match timeout(
+            DEADLINE,
+            tokio::net::lookup_host((target.trim_matches(['[', ']']), port)),
+        )
+        .await
+        {
+            Ok(Ok(addresses)) => probe_target(&addresses.take(64).collect::<Vec<_>>(), ipv6, scope),
+            _ => Err("dns"),
         }
-        _ => (Err("dns"), Err("dns")),
     };
     let (ipv4, ipv6) = tokio::join!(
-        probe_family(net, protocol, v4),
-        probe_family(net, protocol, v6),
+        async { probe_family(net, protocol, resolve(false).await).await },
+        async { probe_family(net, protocol, resolve(true).await).await }
     );
     let primary = if ipv6["status"] == "ok"
         || ipv4["status"] == "missing_family" && ipv6["status"] != "missing_family"
@@ -566,20 +589,23 @@ async fn check_inner_family(
             result,
         ));
     }
-    let ip = timeout(DEADLINE, tokio::net::lookup_host((host.as_str(), port)))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .and_then(|mut addresses| {
-            addresses.find_map(|addr| match addr.ip() {
-                std::net::IpAddr::V4(ip)
-                    if !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast() =>
-                {
-                    Some(ip)
-                }
-                _ => None,
-            })
-        });
+    let ip = timeout(
+        DEADLINE,
+        tokio::net::lookup_host((net.builtin_host(false, &host), port)),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|mut addresses| {
+        addresses.find_map(|addr| match addr.ip() {
+            std::net::IpAddr::V4(ip)
+                if !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast() =>
+            {
+                Some(ip)
+            }
+            _ => None,
+        })
+    });
     let mut result = json!({"ip":ip,"tcpBound":bound("tcp"),"udpBound":bound("udp"),"port":port});
     if let Some(ip) = ip {
         let dialer =
@@ -594,6 +620,76 @@ async fn check_inner_family(
         result["udp"] = json!(matches!(udp, Ok(Ok(_))));
     }
     Ok(Json(result))
+}
+
+#[test]
+fn relay_hosts_are_scoped_by_family() {
+    assert_eq!(family_host("", true).unwrap(), None);
+    assert!(family_host("192.0.2.1", true).is_err());
+    assert!(family_host("::1", false).is_err());
+    assert!(family_host("[::ffff:127.0.0.1]", true).is_err());
+    assert!(family_host("a.test:123", false).is_err());
+    let mut net = relay::relay_fixture();
+    net.embedded = true;
+    net.ip_mode = "dual_stack".into();
+    net.peer = "tcp://relay.example.org:1234".into();
+    assert_eq!(net.default_peers().unwrap(), [net.peer.clone()]);
+    net.relay_ipv6 = family_host("2001:db8::1", true).unwrap();
+    for shared in [true, false] {
+        net.shared = Some(shared);
+        assert_eq!(
+            net.default_peers().unwrap(),
+            [
+                "tcp://relay.example.org:1234",
+                "udp://relay.example.org:1234",
+                "tcp://[2001:db8::1]:1234",
+                "udp://[2001:db8::1]:1234"
+            ]
+        );
+    }
+    net.ip_mode = "ipv4".into();
+    assert!(
+        net.default_peers()
+            .unwrap()
+            .iter()
+            .all(|url| !url.contains('['))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_checks_use_explicit_ipv6_with_ipv4_only_default() -> Result<()> {
+    let mut net = relay::relay_fixture();
+    net.embedded = true;
+    net.ip_mode = "dual_stack".into();
+    net.relay_ipv6 = family_host("::1", true).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let quic = std::net::UdpSocket::bind("[::1]:0")?.local_addr()?.port();
+    net.peer = format!("tcp://127.0.0.1:{port}");
+    net.transports = Some(
+        json!([{"protocol":"quic","listen":format!("quic://[::1]:{quic}"),"public":format!("quic://127.0.0.1:{quic}"),"enabled":true}]),
+    );
+    let instance = relay::start(&net, port).await?;
+    for (scheme, target) in [("tcp", port), ("udp", port), ("quic", quic)] {
+        let result = probe_endpoint(&net, scheme, "127.0.0.1", target, ProbeScope::Builtin).await;
+        assert_eq!(
+            result["families"]["ipv6"]["status"], "ok",
+            "{scheme}: {result}"
+        );
+        if scheme != "quic" {
+            assert_eq!(
+                result["families"]["ipv4"]["status"], "ok",
+                "{scheme}: {result}"
+            );
+        }
+    }
+    net.relay_ipv6 = Some("missing.invalid".into());
+    let result = probe_endpoint(&net, "tcp", "127.0.0.1", port, ProbeScope::Builtin).await;
+    instance.stop().await;
+    assert_eq!(result["families"]["ipv4"]["status"], "ok");
+    assert_ne!(result["families"]["ipv6"]["status"], "ok");
+    Ok(())
 }
 
 #[test]

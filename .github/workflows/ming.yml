@@ -8,7 +8,7 @@ on:
         default: all
         options: [all, linux, windows, macos, android, ios]
   pull_request:
-    paths: ['ming/**', '.github/workflows/ming.yml', 'upstream.rev', 'scripts/prepare.py']
+    paths: ['ming/**', 'crates/ming-proto/**', '.github/workflows/ming.yml', 'upstream.rev', 'scripts/prepare.py']
   push:
     tags: ['ming-v*']
 permissions:
@@ -43,6 +43,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          npm install -g @bufbuild/buf@1.76.0
           python scripts/prepare.py
           python ming/update-config.py
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
@@ -94,7 +95,6 @@ jobs:
       - if: matrix.target == 'linux'
         name: Test with a disposable MingHub
         run: |
-          npm install -g @bufbuild/buf@1.76.0
           npm ci --prefix web
           npm run build --prefix web
           cargo build -p minghub --locked
@@ -208,6 +208,7 @@ jobs:
           test -d "$headers"
           echo "BINDGEN_EXTRA_CLANG_ARGS=-isystem $headers" >> "$GITHUB_ENV"
       - run: |
+          npm install -g @bufbuild/buf@1.76.0
           python scripts/prepare.py
           python -c 'import json,tomllib;assert tomllib.load(open("ming/cli/Cargo.toml","rb"))["package"]["version"]==json.load(open("ming/nsh.json"))["version"]'
           cargo test --manifest-path ming/cli/Cargo.toml --locked --release --target "$TARGET"

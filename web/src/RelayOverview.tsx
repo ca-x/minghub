@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@cloudflare/kumo/components/button'
 import { Badge } from '@cloudflare/kumo/components/badge'
 import { LayerCard } from '@cloudflare/kumo/components/layer-card'
+import { date } from './utils'
 import { t } from './locale'
 import type { Overview } from './types'
 import type { Endpoint, Protocol } from './RelayEndpoints'
+import { publicEndpoint } from './RelayEndpoints'
 import { results } from './NetworkActions'
 import { ArrowRightIcon, ChevronDownIcon, RouteIcon } from './icons'
 
@@ -47,7 +49,7 @@ function endpoints(network: Overview['networks'][number], site?: NonNullable<Ove
     enabled: true,
     clients: [],
   })))
-  return [...base, ...(network.transports ?? [])]
+  return [...base, ...(network.transports ?? [])].map(endpoint => publicEndpoint(network, endpoint))
 }
 function portOf(endpoint: string) {
   try { return new URL(endpoint).port || '' } catch { return '' }
@@ -263,7 +265,7 @@ export function RelayOverview({ data, request, locate }: Props) {
         <h3>{t('中继状态总览')}</h3>
         <p className="relay-overview-meta">
           {t('内置中继')} {summary.filter(item => item.builtin).length} · {t('自建中继')} {summary.filter(item => !item.builtin).length} · {t('合计')} {summary.length}
-          {' · '}{t('最近检测')} {Math.max(0, ...summary.map(item => item.checkedAt)) ? new Date(Math.max(...summary.map(item => item.checkedAt)) * 1000).toLocaleString() : t('未检测')}
+          {' · '}{t('最近检测')} {Math.max(0, ...summary.map(item => item.checkedAt)) ? date(Math.max(...summary.map(item => item.checkedAt))) : t('未检测')}
         </p>
       </div>
       <div className="row wrap">

@@ -334,7 +334,7 @@ pub fn compose(
         dhcp: Some(false),
         network_length: Some(24),
         networking_method: Some(wire::NetworkingMethod::Manual as i32),
-        peer_urls: vec![net.peer.clone()],
+        peer_urls: net.default_peers()?,
         advanced_settings: Some(true),
         no_tun: Some(net.no_tun),
         disable_p2p: Some(net.disable_p2p),

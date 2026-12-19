@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package minghub.ming.delivery.v1;
+
+import "google/protobuf/duration.proto";
+import "minghub/ming/v1/control.proto";
+
+service DeliveryService {
+  rpc Exchange(ExchangeRequest) returns (ExchangeResponse);
+}
+
+message ExchangeRequest {
+  uint64 accepted_through = 1;
+  uint64 first_sequence = 2;
+  repeated minghub.ming.v1.EventsRequest outbound = 3;
+  google.protobuf.Duration wait = 4;
+}
+
+message ExchangeResponse {
+  uint64 accepted_through = 1;
+  uint64 first_sequence = 2;
+  repeated minghub.ming.v1.EventsResponse inbound = 3;
+}

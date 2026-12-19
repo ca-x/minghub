@@ -55,6 +55,20 @@ async fn live_hub() -> Result<()> {
     })
     .await?;
     post("change", json!({"action":"approve","id":device})).await?;
+    if let Ok(expected) = std::env::var("MING_EXPECT_PROTOCOL") {
+        let actual = timeout(Duration::from_secs(12), async {
+            loop {
+                let snapshot = session.run("status", &args).await.unwrap();
+                if matches!(snapshot["protocol"].as_str(), Some("legacy" | "ming-v1")) {
+                    break snapshot["protocol"].clone();
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await?;
+        eprintln!("negotiation: {actual}");
+        assert_eq!(actual, expected);
+    }
     timeout(Duration::from_secs(28), async {
         while session.run("status", &args).await.unwrap()["state"] != "running" {
             sleep(Duration::from_millis(400)).await
@@ -78,6 +92,38 @@ async fn live_hub() -> Result<()> {
     let revision = overview().await?["networks"][0]["revision"]
         .as_i64()
         .unwrap();
+    if std::env::var("MING_EXPECT_PROTOCOL").as_deref() == Ok("ming-v1") {
+        let metrics = async || -> Result<Value> {
+            let data = overview().await?;
+            Ok(data["devices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["id"] == device)
+                .unwrap()["metrics"]
+                .clone())
+        };
+        assert!(metrics().await?.is_null());
+        for (details, load) in [(false, true), (true, true), (true, false), (false, false)] {
+            session
+                .run("reporting", &json!({"details":details,"load":load}))
+                .await?;
+            timeout(Duration::from_secs(7), async {
+                loop {
+                    let sample = metrics().await.unwrap();
+                    if sample["details"]["cores"].is_number() == details
+                        && sample["load"]["cpu"].is_number() == load
+                    {
+                        break;
+                    }
+                    sleep(Duration::from_millis(150)).await;
+                }
+            })
+            .await?;
+            let points = post(&format!("metrics/{device}"), json!({})).await?;
+            assert_eq!(!points.as_array().unwrap().is_empty(), load);
+        }
+    }
     let tcp = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     let udp = std::net::UdpSocket::bind("127.0.0.1:0")?.local_addr()?;
     let relay=post("sites",json!({"network":network,"revision":revision,"op":"add","tcp":format!("tcp://{tcp}"),"udp":format!("udp://{udp}"),"public_tcp":format!("tcp://{tcp}"),"public_udp":format!("udp://{udp}"),"priority":1})).await?;
@@ -121,6 +167,21 @@ async fn live_hub() -> Result<()> {
     }
     site.run("disconnect", &setup).await?;
     session.run("disconnect", &args).await?;
+    if let Ok(expected) = std::env::var("MING_EXPECT_PROTOCOL") {
+        session.run("resume", &args).await?;
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let status = session.run("status", &args).await.unwrap();
+                if status["state"] == "running" && status["protocol"] == expected {
+                    assert_eq!(status["reporting"], json!({"details":false,"load":false}));
+                    break;
+                }
+                sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await?;
+        session.run("disconnect", &args).await?;
+    }
     let grant = session.run("login", &args).await?;
     assert_eq!(
         session.run("poll", &args).await.unwrap_err().to_string(),

@@ -15,6 +15,7 @@ COPY scripts/prepare.py scripts/
 RUN python3 scripts/prepare.py
 COPY Cargo.* buf.yaml ./
 COPY rust/app/ rust/app/
+COPY crates/ming-proto/ crates/ming-proto/
 COPY --from=web /src/web/dist web/dist
 RUN cargo build --release --locked && mkdir -p /out/$(dpkg --print-architecture) && cp target/release/minghub /out/$(dpkg --print-architecture)/
 

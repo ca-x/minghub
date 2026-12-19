@@ -5,6 +5,7 @@ import { Button } from '@cloudflare/kumo/components/button'
 import { LayerCard } from '@cloudflare/kumo/components/layer-card'
 import { ArrowRightIcon, CheckIcon, FileClockIcon, TerminalIcon, TrashIcon } from './icons'
 import type { Overview } from './types'
+import { date } from './utils'
 import { t } from './locale'
 import { terminalUrl } from './endpoint'
 import { Modal } from './ui'
@@ -36,7 +37,7 @@ export function Sessions({ data, token, manage }: {
     {data.terminal?.map(session => <div key={session.id} className="row spread policy-entry">
       <div><strong className="row">{session.account}<ArrowRightIcon />{session.target}</strong>
         <div className="row wrap"><Badge variant={session.status === 'pending' ? 'warning' : session.status === 'closed' ? 'secondary' : 'success'}>{labels[session.status]}</Badge>
-          <small>{t('到期')} · {new Date(session.expires * 1000).toLocaleTimeString(document.documentElement.lang)}</small>
+          <small>{t('到期')} · {date(session.expires, true)}</small>
           {session.record && <Badge variant="warning">{session.status === 'closed' ? t('已录制') : t('将录制终端输出')}</Badge>}</div>
         {session.record && <small>{t('仅管理员可以回放。录像可能包含终端显示的敏感信息。')}</small>}</div>
       <div className="row">

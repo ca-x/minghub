@@ -9,6 +9,7 @@ import {
   ArrowUpCircleIcon, CloseIcon, CrownIcon,
   FileLockIcon, InfoIcon, LeafIcon, ShieldCheckIcon, UploadIcon,
 } from './icons'
+import { date } from './utils'
 import { brand, t } from './locale'
 import logo from '../../logo.png'
 
@@ -98,7 +99,7 @@ export function About({ version, license, lazycat, install, renew }: {
                 {plan.subject && <div><dt>{t('授权给')}</dt><dd className="license-subject">{plan.subject}</dd></div>}
                 <div><dt>{t('已批准设备')}</dt><dd>{license.used} / {plan.limit ?? t('不限')}</dd></div>
                 <div><dt>{t('授权期限')}</dt><dd>{plan.expires_at
-                  ? new Date(plan.expires_at * 1000).toLocaleString(document.documentElement.lang, { dateStyle: 'medium', timeStyle: 'short', hour12: false })
+                  ? date(plan.expires_at)
                   : tier === 1 ? t('长期有效') : t('永久离线')}</dd></div>
               </dl>
             </section>

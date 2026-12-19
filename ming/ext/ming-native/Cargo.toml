@@ -11,6 +11,7 @@ default=["gui"]
 gui=["dep:keyring","dep:nsh-core","dep:tempfile"]
 
 [dependencies]
+ming-proto = { path = "../../../crates/ming-proto" }
 nsh-core = {version="=0.10.1",optional=true}
 anyhow = "1"
 dirs = "6"
@@ -30,6 +31,9 @@ rqrr="0.10"
 image={version="0.25",default-features=false,features=["jpeg","png"]}
 [profile.dev]
 debug=0
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+sysinfo = { version = "0.37.2", default-features = false, features = ["system", "disk", "network"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 nsh-platform-android = {version="=0.10.1",default-features=false}

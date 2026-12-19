@@ -11,7 +11,6 @@ use easytier::{
     },
     proto::rpc::standalone::runtime_rpc_dialer,
     rpc_service::logger::NativeLoggerControl,
-    web_client::DefaultHooks,
 };
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -22,6 +21,8 @@ use easytier_core::config::toml::ConfigLoader as _;
 use easytier_core::management::{UnsupportedConfigFileStorage, WebClient, WebClientConfig};
 
 const CROSS_NETWORK_TIMEOUT: Duration = Duration::from_secs(20);
+
+mod protocol;
 
 fn is_cross_network(id: Uuid, name: &str) -> bool {
     id.get_version() == Some(uuid::Version::Custom)
@@ -65,6 +66,8 @@ fn unix_seconds() -> u64 {
 }
 
 struct Active {
+    reporting: tokio::sync::watch::Sender<protocol::Reporting>,
+    protocol: tokio::sync::watch::Receiver<&'static str>,
     #[cfg(target_os = "linux")]
     needs_tun: bool,
     client: Arc<tokio::sync::Mutex<Option<WebClient<NativeInstanceFactory>>>>,
@@ -340,6 +343,8 @@ impl State {
             let manager = Arc::new(native_instance_manager_with_runtime(
                 tokio::runtime::Handle::current(),
             ));
+            let (sender, protocol) = tokio::sync::watch::channel("pending");
+            let (reporting, options) = tokio::sync::watch::channel(protocol::Reporting::default());
             let client = WebClient::new(
                 runtime_rpc_dialer(endpoint.parse()?),
                 WebClientConfig {
@@ -351,7 +356,11 @@ impl State {
                     easytier_version: client_version(),
                 },
                 manager.clone(),
-                Arc::new(DefaultHooks),
+                Arc::new(protocol::Hooks {
+                    sender,
+                    options,
+                    manager: Arc::downgrade(&manager),
+                }),
                 Arc::new(UnsupportedConfigFileStorage),
                 Arc::new(NativeLoggerControl),
             );
@@ -410,6 +419,8 @@ impl State {
             };
             self.saved = Some((endpoint.clone(), token));
             self.active = Some(Active {
+                reporting,
+                protocol,
                 #[cfg(target_os = "linux")]
                 needs_tun: false,
                 client,
@@ -601,13 +612,15 @@ impl State {
         } else {
             "fault"
         };
-        let result = serde_json::to_value(Snapshot {
+        let mut result = serde_json::to_value(Snapshot {
             state: state.into(),
             saved: true,
             endpoint: Some(active.endpoint.clone()),
             rows,
             ..Snapshot::default()
         })?;
+        result["protocol"] = json!(*active.protocol.borrow());
+        result["reporting"] = json!(*active.reporting.borrow());
         #[cfg(feature = "gui")]
         let result = {
             let mut r = result;
@@ -642,6 +655,16 @@ impl State {
             crate::android::consent().await?
         }
         match action {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            "reporting" => {
+                let active = self.active.as_ref().context("missingDevice")?;
+                ensure!(*active.protocol.borrow() == "ming-v1", "invalid");
+                active.reporting.send_replace(protocol::Reporting {
+                    details: args["details"].as_bool().context("invalid")?,
+                    load: args["load"].as_bool().context("invalid")?,
+                });
+                self.status().await
+            }
             "sharing" | "files" => {
                 let mut body = args.clone();
                 let token = &self.saved.as_ref().context("missingDevice")?.1;

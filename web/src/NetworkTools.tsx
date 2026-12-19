@@ -7,6 +7,7 @@ import { LayerCard } from '@cloudflare/kumo/components/layer-card'
 import { Select } from '@cloudflare/kumo/components/select'
 import { DownloadIcon, PlusIcon, QrCodeIcon, RefreshIcon, SearchIcon, TrashIcon } from './icons'
 import { QRCodeCanvas } from 'qrcode.react'
+import { date } from './utils'
 import { auditEvent, t } from './locale'
 import { Address } from './Address'
 import type { Overview } from './types'
@@ -156,8 +157,7 @@ export function AuditLog({ request }: { request: Request }) {
               : auditEvent(event)
           } },
           { header: t('时间'), cell: row => {
-            const date = new Date(row.time * 1000)
-            return <time dateTime={date.toISOString()}>{date.toLocaleString(document.documentElement.lang, { hour12: false })}</time>
+            return <time dateTime={new Date(row.time * 1000).toISOString()}>{date(row.time)}</time>
           } },
         ]} />}
         {(page.more || cursors.length > 0) && pager(true)}

@@ -154,6 +154,26 @@ async fn shared_networks_and_wireguard() -> Result<()> {
     assert_eq!(networks.len(), 2);
     assert_eq!(networks[0].mesh, "lab-mesh");
     assert!(networks[1].mesh.starts_with("mh_"));
+    let configure = || {
+        Json(Change::RelayFamilies {
+            id: networks[1].id,
+            revision: networks[1].revision,
+            ipv4: String::new(),
+            ipv6: "::1".into(),
+        })
+    };
+    let _ = change(state.clone(), headers.clone(), configure())
+        .await
+        .unwrap();
+    assert_eq!(
+        change(state.clone(), headers.clone(), configure())
+            .await
+            .unwrap_err(),
+        StatusCode::CONFLICT
+    );
+    let Json(summary) = overview(state.clone(), headers.clone()).await.unwrap();
+    assert!(summary["networks"][0]["relay_ipv6"].is_null());
+    assert_eq!(summary["networks"][1]["relay_ipv6"], "[::1]");
     for net in &networks {
         let Json(result) = network_secret(state.clone(), headers.clone(), Path(net.id))
             .await

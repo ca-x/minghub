@@ -12,6 +12,8 @@ export type Network = {
   subnet: string
   peer: string
   transports?: Endpoint[] | null
+  relay_ipv4?: string | null
+  relay_ipv6?: string | null
   embedded: boolean
   shared: boolean | null
   ip_mode: 'ipv4' | 'ipv6' | 'dual_stack'
@@ -20,8 +22,16 @@ export type Network = {
   revision: number
 }
 export type DeviceView = 'info' | 'diagnostics' | 'policy'
+export type HostLoad = Record<'cpu' | 'memory' | 'disk' | 'down' | 'up' | 'rx' | 'tx' | 'overlayRx' | 'overlayTx', number | null>
+export type HostSample = {
+  time: number
+  load: HostLoad | null
+  details: { cpu: string; cores: number | null; memory: number | null; disk: number | null; addresses: string[] } | null
+}
 export type DeviceSort = 'name-asc' | 'name-desc' | 'seen-asc' | 'seen-desc' | 'source-ip-asc' | 'source-ip-desc' | 'virtual-ip-asc' | 'virtual-ip-desc'
 export type Device = {
+  metrics?: HostSample
+  connectedSince?: number
   id: string
   network: number
   hostname: string

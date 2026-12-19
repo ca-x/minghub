@@ -70,6 +70,8 @@ type Instance = {
   routes: Route[];
 };
 type Status = {
+  protocol?: string;
+  reporting?: { details: boolean; load: boolean };
   runtime?: "foreground" | "temporary" | "systemService";
   name?: string;
   legacy?: boolean;
@@ -131,7 +133,19 @@ const configValue = (value: string | boolean) =>
 
 const ipv4Address = (value: string) => value.split("/", 1)[0];
 
-type Entry = { id: string; time: string; state: TranslationKey };
+type Entry = { id: string; time: number; state: TranslationKey };
+
+const offsets = [-720,-660,-600,-570,-540,-480,-420,-360,-300,-240,-210,-180,-120,-60,0,60,120,180,210,240,270,300,330,345,360,390,420,480,525,540,570,600,630,660,720,765,780,840];
+const zone = signal("system");
+function zoneLabel(minutes: number) {
+  const absolute = Math.abs(minutes);
+  return `UTC${minutes < 0 ? "-" : "+"}${String(Math.floor(absolute / 60)).padStart(2, "0")}:${String(absolute % 60).padStart(2, "0")}`;
+}
+function localDate(milliseconds: number, timeOnly = false) {
+  if (zone() === "system") return timeOnly ? new Date(milliseconds).toLocaleTimeString() : new Date(milliseconds).toLocaleString();
+  const formatted = new Date(milliseconds + Number(zone()) * 60000).toISOString();
+  return formatted.slice(timeOnly ? 11 : 0, 19).replace("T", " ");
+}
 type Removal = {
   action: "remove" | "delete";
   label: string;
@@ -360,6 +374,9 @@ function App() {
   const storedName = Storage.getItem("name").then((v) => {
     if (v) name.set(v);
   });
+  Storage.getItem("displayZone").then(value => {
+    if (value && offsets.includes(Number(value))) zone.set(value);
+  }).catch(() => {});
   Storage.getItem("hub").then((v) => {
     if (v) hub.set(v);
   });
@@ -508,7 +525,7 @@ function App() {
         [
           {
             id: Ming.machine(),
-            time: now.toLocaleTimeString(),
+            time: now.getTime(),
             state: s.state,
           },
           ...history(),
@@ -1287,7 +1304,7 @@ function App() {
                             <Section title={t("logs")}>
                               <View class="gap-1">
                                 {history().slice(0, historyExpanded() ? undefined : 3).map((entry) =>
-                                  <Text class="text-sm text-muted-foreground py-1">{entry.time} {t(entry.state)}</Text>
+                                  <Text class="text-sm text-muted-foreground py-1">{localDate(entry.time, true)} {t(entry.state)}</Text>
                                 )}
                                 {history().length > 3 && <Button variant="ghost" size="sm"
                                   onPress={() => historyExpanded.set(!historyExpanded())}>
@@ -1503,9 +1520,7 @@ function App() {
                       <Text class="text-sm text-muted-foreground">
                         {t("heartbeat") +
                           " · " +
-                          new Date(
-                            details()!.node.seen! * 1000,
-                          ).toLocaleString()}
+                          localDate(details()!.node.seen! * 1000)}
                       </Text>
                     )}
                     <Button variant="outline" onPress={() => effectiveOpen.set(!effectiveOpen())}>{t("effective")}</Button>
@@ -1641,6 +1656,14 @@ function App() {
             {page() === 2 && (
               <View class="gap-4" style={{ maxWidth: 760 }}>
                 <Preferences />
+                <SelectField label={t("displayZone")} value={zone()} items={[
+                  { title: t("system"), value: "system" },
+                  ...offsets.map(offset => ({ title: zoneLabel(offset), value: String(offset) })),
+                ]} onChange={({ value }) => void run(async () => {
+                  const next = value ?? "system";
+                  await Storage.setItem("displayZone", next);
+                  zone.set(next);
+                })} />
                 <Section title={t("accountConnection")}>
                 <View class="gap-3">
                 <SettingRow
@@ -1688,7 +1711,21 @@ function App() {
                 )}
                 </View>
                 </Section>
-                <Section title={t("privacyUpdates")}><Telemetry /></Section>
+                <Section title={t("privacyUpdates")}>
+                  <View class="gap-3">
+                    <Telemetry />
+                    {!mobile && status().state === "running" && status().protocol === "ming-v1" && (
+                      <View class="gap-3">
+                        <SettingRow testID="hostDetails" label={t("hostDetails")} hint={t("hostDetailsHint")}
+                          checked={!!status().reporting?.details} onChange={({ checked }) =>
+                            void run(async () => update(await call("reporting", { details: checked, load: !!status().reporting?.load })))} />
+                        <SettingRow testID="hostLoad" label={t("hostLoad")} hint={t("hostLoadHint")}
+                          checked={!!status().reporting?.load} onChange={({ checked }) =>
+                            void run(async () => update(await call("reporting", { details: !!status().reporting?.details, load: checked })))} />
+                      </View>
+                    )}
+                  </View>
+                </Section>
                 <Button variant="outline" icon="info" iconEnd="chevron-right" testID="about"
                   class="self-start" onPress={() => navigate(3)}>{t("about")}</Button>
               </View>

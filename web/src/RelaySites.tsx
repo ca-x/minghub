@@ -6,9 +6,10 @@ import { Input } from '@cloudflare/kumo/components/input'
 import { Select } from '@cloudflare/kumo/components/select'
 import { Switch } from '@cloudflare/kumo/components/switch'
 import { useState } from 'react'
+import { date } from './utils'
 import { t } from './locale'
 import type { Overview, Snapshot } from './types'
-import { RelayEndpoints, protocols, type Endpoint, type Protocol } from './RelayEndpoints'
+import { RelayEndpoints, protocols, publicEndpoint, type Endpoint, type Protocol } from './RelayEndpoints'
 import { Address } from './Address'
 
 export type Site = {
@@ -219,11 +220,27 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
               </Button>
             )}
           </div>
+          {admin && <details className="settings-disclosure">
+            <summary>{t('分地址族配置公网入口')}</summary>
+            <form className="stack" key={net.revision} onSubmit={event => {
+              event.preventDefault()
+              const fields = Object.fromEntries(new FormData(event.currentTarget))
+              run(async () => {
+                await request('change', { action: 'relay_families', id: net.id, revision: net.revision, ...fields })
+                await refresh()
+              })
+            }}>
+              <small>{t('留空使用中继域名。仅影响本网络的内置中继下发和自检，不改变控制地址。')}</small>
+              <Input name="ipv4" label="IPv4" placeholder={host ?? ''} defaultValue={net.relay_ipv4 ?? ''} maxLength={253}/>
+              <Input name="ipv6" label="IPv6" placeholder={host ?? ''} defaultValue={net.relay_ipv6 ?? ''} maxLength={253}/>
+              <div><Button type="submit" variant="secondary" disabled={busy}>{t('保存设置')}</Button></div>
+            </form>
+          </details>}
           <RelayEndpoints
             key={net.revision + JSON.stringify(builtin)}
             idPrefix={`relay-entry-${net.id}-builtin`}
             saved={data.checks?.[net.id]?.builtin}
-            endpoints={builtin}
+            endpoints={builtin.map(endpoint => publicEndpoint(net, endpoint))}
             listeners={liveListeners}
             control={data.port}
             check={
@@ -518,7 +535,7 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
               </details>
             )}
             <small>
-              {t('最后心跳')} · {device?.seen ? new Date(device.seen * 1000).toLocaleString() : '—'} ·{' '}
+              {t('最后心跳')} · {device?.seen ? date(device.seen) : '—'} ·{' '}
               {s.node.slice(0, 8)}
             </small>
             {admin && (
@@ -573,7 +590,7 @@ export function RelaySites({ data, net, request, refresh, busy, run, copy }: Pro
               <>
                 <strong>
                   {t('配置版本')} {snapshot.revision ?? '—'} / {net.revision} ·{' '}
-                  {new Date(snapshot.time * 1000).toLocaleTimeString()}
+                  {date(snapshot.time, true)}
                 </strong>
                 <Address>{snapshot.addresses?.join(' · ') || '—'}</Address>
                 <small>{t('虚拟 IPv6 地址')} · <Address>{snapshot.virtualIpv6 || t('未知')}</Address></small>

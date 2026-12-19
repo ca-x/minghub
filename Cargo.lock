@@ -3210,6 +3210,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ming-proto"
+version = "1.0.0"
+dependencies = [
+ "async-trait",
+ "auto_impl",
+ "bytes",
+ "easytier-proto",
+ "indoc",
+ "proc-macro2",
+ "prost",
+ "prost-build",
+ "prost-types",
+ "quote",
+]
+
+[[package]]
 name = "minghub"
 version = "0.3.41"
 dependencies = [
@@ -3227,6 +3243,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "mime_guess",
+ "ming-proto",
  "pbkdf2",
  "prost",
  "prost-build",

@@ -12,8 +12,19 @@ export function fileCapacity(size: number) {
   return size >= GiB ? `${(size / GiB).toLocaleString(undefined, { maximumFractionDigits: 1 })} GiB`
     : `${Math.floor(size / 1024 ** 2).toLocaleString()} MiB`
 }
-export const date = (seconds: number) =>
-  new Date(seconds * 1000).toLocaleString(document.documentElement.lang, { hour12: false })
+export const zones = ['UTC', ...(Intl.supportedValuesOf?.('timeZone') ?? ['Asia/Shanghai','Asia/Tokyo','Europe/London','America/New_York'])]
+let zone = localStorage.getItem('displayZone') ?? 'system'
+if (!zones.includes(zone)) zone = 'system'
+export const displayZone = () => zone
+export function changeZone(value: string) {
+  localStorage.setItem('displayZone', value)
+  zone = value
+}
+export const date = (seconds: number, timeOnly = false) => {
+  const value = new Date(seconds * 1000)
+  const options = { hour12: false, timeZone: zone === 'system' ? undefined : zone }
+  return timeOnly ? value.toLocaleTimeString(document.documentElement.lang, options) : value.toLocaleString(document.documentElement.lang, options)
+}
 const relativeFormat = new Intl.RelativeTimeFormat(document.documentElement.lang, { numeric: 'auto', style: 'short' })
 export const relativeTime = (seconds: number, now: number) => {
   const diff = Math.max(0, now - seconds)

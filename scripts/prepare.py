@@ -80,6 +80,44 @@ if not destination.exists():
 elif (destination / 'revision').read_text() != revision:
     raise SystemExit('Move .upstream aside and rerun to update EasyTier')
 
+
+def extend_session_hook(file, changes):
+    path = destination / 'source/easytier-core/src/management/full' / file
+    original = text = path.read_text()
+    for anchor, replacement in changes:
+        if replacement in text:
+            continue
+        if text.count(anchor) != 1:
+            raise SystemExit(f'Review session hook for {file} at {revision}')
+        text = text.replace(anchor, replacement)
+    if text != original:
+        path.write_text(text)
+
+
+session_task = '''fn session_task(&self, _client: &crate::rpc::client::Client)
+        -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> { None }'''
+extend_session_hook('process_rpc.rs', [
+    ('    fn manages_remote_config_instances', f'    {session_task}\n    fn manages_remote_config_instances'),
+])
+extend_session_hook('web_client.rs', [
+    ('    fn register(&self, registry: &ServiceRegistry);',
+     f'    {session_task}\n    fn register(&self, registry: &ServiceRegistry);'),
+    ('    fn register(&self, registry: &ServiceRegistry) {', '''    fn session_task(&self, client: &crate::rpc::client::Client)
+        -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+        self.hooks.session_task(client)
+    }
+    fn register(&self, registry: &ServiceRegistry) {'''),
+    ('        let controller = Arc::downgrade(&controller);\n        let client = rpc', '''        let mut extension = controller.backend.session_task(rpc.rpc_client());
+        let controller = Arc::downgrade(&controller);
+        let client = rpc'''),
+    ('            let mut heartbeat_policy = HeartbeatPolicy::default();', '''            let mut session_tasks = JoinSet::new();
+            let mut heartbeat_policy = HeartbeatPolicy::default();'''),
+    ('                        heartbeat_policy = next_policy;', '''                        if let Some(task) = extension.take() {
+                            session_tasks.spawn(task);
+                        }
+                        heartbeat_policy = next_policy;'''),
+])
+
 # The kcp-sys archive contains an empty gitlink for the C implementation.
 kcp = destination / 'kcp-sys' / 'kcp'
 if kcp.parent.is_dir() and not all((kcp / f'ikcp.{ext}').is_file() for ext in ('c', 'h')):

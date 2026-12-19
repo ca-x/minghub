@@ -145,6 +145,42 @@ pub fn ming_transports(version: &str) -> Option<&str> {
 }
 
 impl network::Model {
+    pub fn builtin_host<'a>(&'a self, ipv6: bool, fallback: &'a str) -> &'a str {
+        let configured = if ipv6 {
+            &self.relay_ipv6
+        } else {
+            &self.relay_ipv4
+        };
+        configured.as_deref().unwrap_or(fallback)
+    }
+
+    pub fn default_peers(&self) -> Result<Vec<String>> {
+        if !self.embedded || (self.relay_ipv4.is_none() && self.relay_ipv6.is_none()) {
+            return Ok(vec![self.peer.clone()]);
+        }
+        let peer = url::Url::parse(&self.peer)?;
+        let host = peer
+            .host_str()
+            .ok_or_else(|| anyhow::anyhow!("missing relay host"))?;
+        let port = peer
+            .port()
+            .ok_or_else(|| anyhow::anyhow!("missing relay port"))?;
+        let mut addresses = Vec::new();
+        for ipv6 in [false, true] {
+            if self.ip_mode == if ipv6 { "ipv4" } else { "ipv6" } {
+                continue;
+            }
+            let target = self.builtin_host(ipv6, host);
+            for scheme in ["tcp", "udp"] {
+                let address = format!("{scheme}://{target}:{port}");
+                if !addresses.contains(&address) {
+                    addresses.push(address);
+                }
+            }
+        }
+        Ok(addresses)
+    }
+
     pub fn extra(&self) -> Result<Vec<Endpoint>> {
         self.transports
             .as_ref()
@@ -245,6 +281,8 @@ pub mod network {
         pub subnet: String,
         pub peer: String,
         pub embedded: bool,
+        pub relay_ipv4: Option<String>,
+        pub relay_ipv6: Option<String>,
         pub transports: Option<Json>,
         pub shared: Option<bool>,
         #[sea_orm(default_value = "ipv4")]
@@ -605,6 +643,20 @@ pub async fn open(url: &str) -> Result<DatabaseConnection> {
         schema.create_table_from_entity(membership::Entity),
     ] {
         tx.execute(table.if_not_exists()).await?;
+    }
+    for column in ["relay_ipv4", "relay_ipv6"] {
+        if tx
+            .query_one_raw(sea_orm::Statement::from_sql_and_values(
+                db.get_database_backend(),
+                "SELECT name FROM pragma_table_info('networks') WHERE name = ?",
+                [column.into()],
+            ))
+            .await?
+            .is_none()
+        {
+            tx.execute_unprepared(&format!("ALTER TABLE networks ADD COLUMN {column} TEXT"))
+                .await?;
+        }
     }
     for (name, ddl) in [
         (

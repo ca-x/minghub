@@ -333,10 +333,22 @@ async fn overview(State(hub): State<Shared>, headers: HeaderMap) -> Reply {
             node.source_ip = None;
         }
     }
+    let metrics = if matches!(user.role.as_str(), "admin" | "owner") {
+        hub.clients.metrics_overview(&devices).await
+    } else {
+        HashMap::new()
+    };
+    let connections = hub.clients.connections().await;
     let device_views = devices
         .iter()
         .map(|node| {
             let mut view = serde_json::to_value(node).map_err(internal)?;
+            if let Some(since) = connections.get(&node.id) {
+                view["connectedSince"] = json!(since);
+            }
+            if let Some(sample) = metrics.get(&node.id) {
+                view["metrics"] = sample.clone();
+            }
             if let Some(name) = names.get(&node.id) {
                 view["displayName"] = json!(name);
             }
@@ -646,6 +658,30 @@ async fn retry(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<Str
     Ok(Json(json!({})))
 }
 
+async fn metrics_history(
+    State(hub): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply {
+    let actor = hub.user(&headers).await?;
+    if !matches!(actor.role.as_str(), "admin" | "owner") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let node = device::Entity::find_by_id(&id)
+        .filter(device::Column::Status.eq("approved"))
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    network::Entity::find_by_id(node.network)
+        .filter(network::Column::Workspace.eq(&actor.workspace))
+        .one(&hub.db)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(hub.clients.metrics_history(&id).await))
+}
+
 async fn inspect(State(hub): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Reply {
     let actor = hub.user(&headers).await?;
     let node = device::Entity::find_by_id(id.clone())
@@ -777,6 +813,12 @@ enum Change {
     },
     RelayHost {
         host: String,
+    },
+    RelayFamilies {
+        id: i32,
+        revision: i32,
+        ipv4: String,
+        ipv6: String,
     },
     License {
         document: String,
@@ -952,6 +994,45 @@ async fn apply_change(
         Change::ServiceTunnel(input) => services::save(&tx, workspace, input).await?,
         Change::DeleteTunnel { id, revision } => {
             services::remove(&tx, workspace, id, revision).await?
+        }
+        Change::RelayFamilies {
+            id,
+            revision,
+            ipv4,
+            ipv6,
+        } => {
+            if actor.role != "admin" {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            let net = network::Entity::find_by_id(id)
+                .filter(network::Column::Workspace.eq(workspace))
+                .filter(network::Column::Embedded.eq(true))
+                .one(&tx)
+                .await
+                .map_err(internal)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            let changed = network::Entity::update_many()
+                .col_expr(
+                    network::Column::RelayIpv4,
+                    sea_orm::sea_query::Expr::value(settings::family_host(&ipv4, false)?),
+                )
+                .col_expr(
+                    network::Column::RelayIpv6,
+                    sea_orm::sea_query::Expr::value(settings::family_host(&ipv6, true)?),
+                )
+                .col_expr(
+                    network::Column::Revision,
+                    sea_orm::sea_query::Expr::value(net.revision + 1),
+                )
+                .filter(network::Column::Id.eq(id))
+                .filter(network::Column::Revision.eq(revision))
+                .exec(&tx)
+                .await
+                .map_err(internal)?;
+            if changed.rows_affected != 1 {
+                return Err(StatusCode::CONFLICT);
+            }
+            format!("更新内置中继双栈地址：{}", net.name)
         }
         Change::RelayHost { host } => {
             if actor.role != "admin" {
@@ -1961,6 +2042,7 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/check/{id}/{protocol}", post(settings::check_protocol))
         .route("/api/check/{id}", post(settings::check))
         .route("/api/inspect/{id}", post(inspect))
+        .route("/api/metrics/{id}", post(metrics_history))
         .route("/api/retry/{id}", post(retry))
         .route("/api/audit", post(logs))
         .route("/api/history/{id}/{target}", get(versions))

@@ -26,6 +26,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -45,6 +47,25 @@ jobs:
           buf ls-files
           buf build --as-file-descriptor-set -o easytier.bin
           sha256sum easytier.bin
+      - name: Validate private Ming wire contract
+        working-directory: crates/ming-proto
+        env:
+          PREVIOUS_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          buf format --exit-code >/dev/null
+          buf lint
+          buf build
+          baseline=$(git tag --merged HEAD --list 'ming-v*' --sort=-version:refname | grep -v -Fx "$GITHUB_REF_NAME" | head -1 || true)
+          if [[ -z "$baseline" ]] || ! git cat-file -e "$baseline:crates/ming-proto/buf.yaml" 2>/dev/null; then
+            baseline="$PREVIOUS_SHA"
+          fi
+          if [[ -n "$baseline" ]] && git cat-file -e "$baseline:crates/ming-proto/buf.yaml" 2>/dev/null; then
+            mkdir "$RUNNER_TEMP/ming-baseline"
+            git archive "$baseline:crates/ming-proto" | tar -x -C "$RUNNER_TEMP/ming-baseline"
+            buf breaking --against "$RUNNER_TEMP/ming-baseline"
+          else
+            echo 'No prior Ming protocol release; validating initial baseline.'
+          fi
       - uses: actions/upload-artifact@v4
         if: matrix.arch == 'amd64'
         with:

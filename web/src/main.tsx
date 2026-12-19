@@ -1,5 +1,6 @@
 import { useConfirmation, Confirmations } from './Confirmation'
 import { RelayTraffic, type RelayConnection } from './RelayTraffic'
+import { DeviceBoard, ViewSwitch, currentSample, percent, initialFilters } from './DeviceBoard'
 import { CrossNetworks } from './CrossNetworks'
 import { RelaySites, type Site } from './RelaySites'
 import { t, Preferences, brand } from './locale'
@@ -43,7 +44,7 @@ import { Diagnostics } from './components/Diagnostics'
 import { EmbeddedCredentials, NetworkCredentials } from './components/Credentials'
 import { Policy } from './components/Policy'
 import type { Device, DeviceSort, DeviceView, Network, Overview, Snapshot } from './types'
-import { compareIp, date, dnsName, fileCapacity, online, pages, relativeTime, roles } from './utils'
+import { changeZone, compareIp, date, displayZone, dnsName, fileCapacity, online, pages, relativeTime, roles, zones } from './utils'
 import { Modal } from './ui'
 
 const navigation = [[0, RouterIcon], [1, RadioTowerIcon], [7, RouterIcon], [6, TerminalIcon], [2, UsersIcon], [3, AuditIcon], [4, InfoIcon]] as const
@@ -202,6 +203,9 @@ function App() {
   const [selected, select] = useState<number>(view?.network ?? 0)
   const [query, search] = useState('')
   const [deviceSort, setDeviceSort] = useState<DeviceSort>('seen-desc')
+  const [board, setBoard] = useState(false)
+  const [zone, setZone] = useState(displayZone)
+  const [boardFilters, setBoardFilters] = useState(initialFilters)
   const [subtitleSettings, setSubtitleSettings] = useState<DeviceSubtitleSetting[]>(defaultSubtitleSettings)
   const [filter, setFilter] = useState('all')
   const [access, setAccess] = useState<{ network: number; key: string }>()
@@ -263,6 +267,8 @@ function App() {
   }
 
   function clear() {
+    setBoard(false)
+    setBoardFilters(initialFilters)
     setPanel(undefined)
     visit(new Set())
     sessionStorage.removeItem('session')
@@ -346,7 +352,7 @@ function App() {
     if (path === 'profile' && response.status === 400) throw Error(t('账号限 1 至 48 个英文字母、数字、点、短横线或下划线。'))
     if (response.status===422 && path==='change' && body && 'action' in body && body.action==='delete_device') throw Error(t('请先移除关联的服务穿透或出口节点引用。'))
     if (response.status===400 && (path==='sites'||path==='embedded')) throw Error(t('请检查协议、地址、端口冲突和设备能力。'))
-    if (response.status === 400 && body && 'action' in body && body.action === 'relay_host')
+    if (response.status === 400 && body && 'action' in body && (body.action === 'relay_host' || body.action === 'relay_families'))
       throw Error(t('请输入有效的域名或 IP 地址，不含协议、端口或路径。'))
     if (response.status === 409 && body && 'action' in body && body.action === 'delete_network')
       throw Error(t('请先撤销已批准的设备和 WireGuard 客户端，等待在线实例停止。'))
@@ -663,7 +669,18 @@ function App() {
             <Input label={t('设备码')} name="code" required defaultValue={deviceCode ?? ''} autoComplete="off" />
           </form>
       </Modal>
-      {page === pages[0] && <section className="stats">
+      {page === pages[0] && canInvite && <ViewSwitch board={board} switchTo={value => { hideAccess(); setBoard(value) }} />}
+      {page === pages[0] && board && canInvite && <DeviceBoard data={data} filters={boardFilters} update={setBoardFilters} request={request}
+        open={(node, view) => {
+          showDevices()
+          setCreate(false)
+          select(node.network)
+          setPanel({id: node.id, view})
+          if (view === 'policy') visit(new Set([node.id]))
+          setBoard(false)
+          requestAnimationFrame(() => document.getElementById(`device-${node.id}`)?.closest('.device-item')?.scrollIntoView({block:'start'}))
+        }} />}
+      {page === pages[0] && !(board && canInvite) && <section className="stats">
         {(() => {
           const embeddedCount = data.networks.filter(item => item.embedded).length
           const siteCount = new Set((data.sites ?? []).map(site => site.node)).size
@@ -682,7 +699,7 @@ function App() {
           </div>
         ))}
       </section>}
-      {page === pages[0] && (
+      {page === pages[0] && !(board && canInvite) && (
         <section className="layout">
           <aside>
             <LayerCard className="p-4">
@@ -1040,6 +1057,8 @@ function App() {
                     const expired = expires !== undefined && expires <= data.now
                     const active = panel?.id === node.id ? panel.view : undefined
                     const connected = online(data, node)
+                    const sample = currentSample(data, node)
+                    const hardware = sample?.details
                     const osKind = deviceOsKind(node.os)
                     const diagnose = connected && node.status === 'approved'
                     const latency = data.peers[net.id]?.latencies?.[node.ip]
@@ -1098,7 +1117,7 @@ function App() {
                           </b></span>
                         </div>
                         <div className="row">
-                          {expires !== undefined && <Badge variant={expired ? 'warning' : 'info'}>{expired ? t('已失效') : t('失效时间')} · {new Date(expires * 1000).toLocaleString(document.documentElement.lang, { dateStyle: 'short', timeStyle: 'short' })}</Badge>}
+                          {expires !== undefined && <Badge variant={expired ? 'warning' : 'info'}>{expired ? t('已失效') : t('失效时间')} · {date(expires)}</Badge>}
                           {!expired && (node.status !== 'approved' || node.failed) ? <Badge variant="warning">{node.status === 'pending' ? t('待审批') : node.status === 'paused' ? t('授权额度不足，已暂停') : node.status === 'revoked' ? t('已撤销') : t('启动失败')}</Badge> : null}
                           <Badge variant={connected ? 'success' : 'secondary'}>{connected ? t('在线') : t('离线')}</Badge>
                         </div>
@@ -1176,10 +1195,12 @@ function App() {
                         <div className="device-section-head"><h3>{t('系统信息')}</h3></div>
                         <dl className="device-specs">
                           <div><dt>{t('操作系统')}</dt><dd>{[node.os_distribution || node.os, node.os_version].filter(Boolean).join(' ') || t('未上报')}</dd></div>
-                          <div><dt>{t('设备本地 IP')}</dt><dd>{t('未上报')}</dd></div>
-                          <div><dt>{t('CPU 型号与核心数')}</dt><dd>{t('未上报')}</dd></div>
-                          <div><dt>{t('内存总容量')}</dt><dd>{t('未上报')}</dd></div>
-                          <div><dt>{t('硬盘总容量')}</dt><dd>{t('未上报')}</dd></div>
+                          <div><dt>{t('设备本地 IP')}</dt><dd>{hardware?.addresses.length ? <Address>{hardware.addresses.join(' · ')}</Address> : t('未上报')}</dd></div>
+                          <div><dt>{t('CPU 型号与核心数')}</dt><dd>{[hardware?.cpu, hardware?.cores].filter(Boolean).join(' · ') || t('未上报')}</dd></div>
+                          <div><dt>{t('内存总容量')}</dt><dd>{hardware?.memory ? fileCapacity(hardware.memory) : t('未上报')}</dd></div>
+                          <div><dt>{t('系统盘')}</dt><dd>{hardware?.disk ? fileCapacity(hardware.disk) : t('未上报')}</dd></div>
+                          {sample?.load && <div><dt>CPU · {t('内存占用')} · {t('系统盘')}</dt><dd>{[sample.load.cpu,sample.load.memory,sample.load.disk].map(percent).join(' · ')}</dd></div>}
+                          {node.metrics && <div><dt>{t('最后采样')}</dt><dd>{date(node.metrics.time)}</dd></div>}
                           {node.source_ip && <div><dt>{t('心跳来源 IP')}</dt><dd><Address>{node.source_ip}</Address></dd></div>}
                         </dl>
                       </section>
@@ -1462,6 +1483,11 @@ function App() {
                   <h3>{t('个人资料')}</h3>
                   <Badge variant="outline">{roles[data.user.role]}</Badge>
                 </div>
+                <Select label={t('显示时区')} value={zone} items={[
+                  {value:'system',label:`${t('跟随系统')} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`},
+                  ...zones.map(value => ({value, label:value})),
+                ]} onValueChange={value => { if (value) { changeZone(value); setZone(value) } }} />
+                <small>{date(data.now)}</small>
                 <form className="stack" onSubmit={event => {
                   const input = form(event)
                   run(async () => {

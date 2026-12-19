@@ -1,0 +1,105 @@
+syntax = "proto3";
+
+// STUN module: self-hosted STUN servers per EasyTier instance, and device-side
+// probing. Carried in the kernel as PolicyEntry.spec, Command.body,
+// CommandResult.result and ReportRequest.items.
+package minghub.ming.stun.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+enum StunTransport {
+  STUN_TRANSPORT_UNSPECIFIED = 0;
+  STUN_TRANSPORT_UDP = 1;
+  STUN_TRANSPORT_TCP = 2;
+}
+
+enum StunIpFamily {
+  // Both families.
+  STUN_IP_FAMILY_UNSPECIFIED = 0;
+  STUN_IP_FAMILY_V4 = 1;
+  STUN_IP_FAMILY_V6 = 2;
+}
+
+message StunServer {
+  // Host name or IP literal without scheme or port. IPv6 literals have no
+  // brackets.
+  string host = 1;
+  // 1 to 65535.
+  uint32 port = 2;
+  // Unspecified means UDP.
+  StunTransport transport = 3;
+  StunIpFamily family = 4;
+}
+
+// Effective STUN configuration for one EasyTier instance. The hub resolves
+// global defaults and per-network overrides first, so the client sees only the
+// result. Entry id: "stun/<instance-id>".
+//
+// Whether every field can be honoured depends on the EasyTier build the client
+// embeds. What it cannot apply is reported through PolicyAck or
+// StunProbeResult, never silently dropped.
+message StunPolicy {
+  // EasyTier instance this applies to. Must be an instance the client runs.
+  string instance_id = 1;
+  // Tried in order. When one fails the client continues with the next.
+  repeated StunServer servers = 2;
+  // True: after the custom servers, fall back to EasyTier's built-in defaults.
+  // False: use only the custom servers.
+  bool fallback_to_default = 3;
+  // Interval of periodic probing. Zero means probe only on request.
+  google.protobuf.Duration probe_interval = 4;
+}
+
+enum StunFailure {
+  STUN_FAILURE_UNSPECIFIED = 0;
+  STUN_FAILURE_TIMEOUT = 1;
+  STUN_FAILURE_DNS = 2;
+  STUN_FAILURE_UNREACHABLE = 3;
+  STUN_FAILURE_REFUSED = 4;
+  STUN_FAILURE_INVALID_RESPONSE = 5;
+  // The client cannot probe this transport or family.
+  STUN_FAILURE_UNSUPPORTED = 6;
+  STUN_FAILURE_OTHER = 7;
+}
+
+// Result of one probe of one STUN server by the device itself.
+//
+// A successful probe says nothing about whether peers connect directly. NAT type
+// and the actual connection path come from the standard EasyTier heartbeat and
+// are shown separately.
+message StunProbeResult {
+  string instance_id = 1;
+  StunServer server = 2;
+  bool success = 3;
+  // Address as seen by the server, "ip:port". Empty on failure. This is the
+  // device's public address, visible to workspace administrators.
+  string mapped_address = 4;
+  google.protobuf.Duration rtt = 5;
+  google.protobuf.Timestamp probed_at = 6;
+  // Meaningful only when success is false.
+  StunFailure failure = 7;
+  // Short detail for diagnosis. Must not contain secrets. The hub truncates.
+  string detail = 8;
+  uint64 policy_revision = 9;
+  string instance_generation = 10;
+}
+
+message StunEffectiveConfig {
+  string instance_id = 1;
+  uint64 policy_revision = 2;
+  string instance_generation = 3;
+  repeated StunServer active_servers = 4;
+  bool includes_defaults = 5;
+}
+
+// Command.body: probe the configured servers of one instance now.
+message StunProbeCommand {
+  string instance_id = 1;
+  uint64 expected_revision = 2;
+}
+
+// CommandResult.result for StunProbeCommand.
+message StunProbeCommandResult {
+  repeated StunProbeResult results = 1;
+}

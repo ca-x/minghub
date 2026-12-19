@@ -390,7 +390,7 @@ pub async fn check_peer(net: &network::Model, target: url::Url) -> Result<&'stat
 }
 
 #[cfg(test)]
-fn relay_fixture() -> network::Model {
+pub(crate) fn relay_fixture() -> network::Model {
     network::Model {
         id: 1,
         workspace: "test".into(),
@@ -402,6 +402,8 @@ fn relay_fixture() -> network::Model {
         peer: String::new(),
         embedded: false,
         transports: None,
+        relay_ipv4: None,
+        relay_ipv6: None,
         shared: None,
         ip_mode: "ipv4".into(),
         no_tun: true,

@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+// Diagnostics module: time-boxed debugging switches set by the hub. Carried as
+// PolicyEntry.spec with entry id "diagnostics".
+package minghub.ming.diagnostics.v1;
+
+import "google/protobuf/timestamp.proto";
+
+enum LogLevel {
+  LOG_LEVEL_UNSPECIFIED = 0;
+  LOG_LEVEL_ERROR = 1;
+  LOG_LEVEL_WARN = 2;
+  LOG_LEVEL_INFO = 3;
+  LOG_LEVEL_DEBUG = 4;
+  LOG_LEVEL_TRACE = 5;
+}
+
+// Raises client logging for a limited time. The client restores its normal
+// level at `until` by itself, even if the hub is unreachable then, so a debug
+// switch can never be forgotten.
+message DiagnosticsPolicy {
+  LogLevel level = 1;
+  // Required. A policy without a future `until` is rejected.
+  google.protobuf.Timestamp until = 2;
+}

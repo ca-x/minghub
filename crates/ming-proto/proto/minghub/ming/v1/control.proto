@@ -1,0 +1,264 @@
+syntax = "proto3";
+
+// Private control protocol between ming (client) and MingHub: the frozen kernel.
+//
+// The kernel defines only how to negotiate, how to carry desired state, how to
+// carry reports and commands, and how to route device-to-device messages.
+// Everything with meaning lives in modules (minghub.ming.<module>.v<N>) and
+// travels inside google.protobuf.Any. Adding a feature means adding a module,
+// not changing this file. See STABILITY.md.
+//
+// It never replaces or extends the EasyTier management protocol or its
+// heartbeat. Instance configuration and running state stay on the standard
+// channel.
+//
+// Identity: the hub derives workspace, network and device from the authenticated
+// session. Ids that appear in messages are checked against the session's own
+// records and never trusted on their own.
+//
+// Transport: Hello, GetPolicy and Report are unary and are the baseline. Events
+// needs bidirectional streaming and is gated by FEATURE_EVENTS.
+package minghub.ming.v1;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/duration.proto";
+import "minghub/ming/v1/common.proto";
+
+service MingControlService {
+  // Negotiate version, features and message types. Called first on every new
+  // session. The result is never cached across sessions.
+  rpc Hello(HelloRequest) returns (HelloResponse);
+  // Fetch the desired state. Supports long polling.
+  rpc GetPolicy(GetPolicyRequest) returns (GetPolicyResponse);
+  // Report policy outcomes, health and module-defined items.
+  rpc Report(ReportRequest) returns (ReportResponse);
+  // Hub-initiated hints and commands, and device-to-device messages. Requires
+  // FEATURE_EVENTS.
+  rpc Events(stream EventsRequest) returns (stream EventsResponse);
+}
+
+// ---------------------------------------------------------------- negotiation
+
+message HelloRequest {
+  // Major kernel versions this client speaks, for example [1]. At least one.
+  repeated uint32 versions = 1;
+  // Monotonic integer that increases whenever the meaning of an existing kernel
+  // message changes. It does not increase for new modules.
+  uint32 capability_version = 2;
+  repeated Feature features = 3;
+  // Fully-qualified names of the message types this client can receive inside
+  // PolicyEntry.spec and Command.body or as BusMessage, for example
+  // "minghub.ming.stun.v1.StunPolicy". The hub never
+  // sends a type that is not listed.
+  repeated string accepted_types = 4;
+  ClientKind client_kind = 5;
+  // Semantic version of ming or ming-cli.
+  string client_version = 6;
+  Platform platform = 7;
+  repeated string capabilities = 8;
+  repeated string offered_types = 9;
+  repeated string supported_services = 10;
+  map<string, uint64> receive_limits = 11;
+}
+
+message HelloResponse {
+  // Highest kernel major version both sides speak. Zero means there is none:
+  // the client treats the hub as not supporting this protocol and uses the
+  // standard channel only.
+  uint32 version = 1;
+  // Features and types the hub allows on this session. Subsets of the
+  // request, further limited by license and policy.
+  repeated Feature enabled_features = 2;
+  repeated string enabled_types = 3;
+  string server_version = 4;
+  // Oldest client version the hub fully supports. Empty means no minimum. A
+  // client below it shows an upgrade hint and must not disconnect.
+  string min_client_version = 5;
+  // Hub's current PolicyBundle.revision for this binding, not a lease.
+  uint64 policy_revision = 6;
+  // Negotiated limits by key. A missing key means the client's built-in default.
+  // Keys are listed in STABILITY.md. New keys need no schema change.
+  map<string, uint64> limits = 7;
+  // Suggested pacing. Zero means use the client default.
+  google.protobuf.Duration report_interval = 8;
+  // Interval at which each side sends KeepAlive on the Events stream. A peer
+  // silent for three intervals is considered gone.
+  google.protobuf.Duration keep_alive_interval = 9;
+  uint32 selected_capability_version = 10;
+  repeated string enabled_capabilities = 11;
+  repeated string accepted_report_types = 12;
+  repeated string enabled_services = 13;
+  repeated SessionBinding bindings = 14;
+}
+
+message SessionBinding {
+  string device_id = 1;
+  repeated string instance_ids = 2;
+}
+
+// -------------------------------------------------------------------- policy
+
+// The complete desired state for one device. It is declarative: whatever is
+// absent is not in effect, and the client reverts to its default behaviour for
+// it. This meaning is permanent. A future incremental form must be a new
+// message, never a changed reading of this one.
+message PolicyBundle {
+  // Changes whenever the desired state changes. Clients compare for equality
+  // only, never for order, so a restored hub database cannot confuse them.
+  uint64 revision = 1;
+  repeated PolicyEntry entries = 2;
+  // Messages for the device's user. Like entries, the full current set.
+  repeated Condition notices = 3;
+}
+
+message PolicyEntry {
+  // Assigned by the hub, unique within the bundle, stable across revisions,
+  // ASCII, at most 128 bytes, for example "stun/<instance-id>".
+  string id = 1;
+  // A module-defined message. The client answers with a PolicyAck. A type it
+  // does not know is acknowledged as UNSUPPORTED and never fails the bundle.
+  google.protobuf.Any spec = 2;
+}
+
+enum PolicyState {
+  POLICY_STATE_UNSPECIFIED = 0;
+  // Received, not yet applied (for example waiting for an instance to stop).
+  POLICY_STATE_PENDING = 1;
+  POLICY_STATE_APPLIED = 2;
+  // Understood but refused, for example an unknown instance or invalid value.
+  POLICY_STATE_REJECTED = 3;
+  // The client cannot do this at all (unknown type, feature or build).
+  POLICY_STATE_UNSUPPORTED = 4;
+}
+
+// Whether one entry took effect. This is separate from any module report: a
+// policy can be applied while everything it enables fails.
+message PolicyAck {
+  // Revision of the bundle this refers to. The hub ignores stale ones.
+  uint64 revision = 1;
+  string entry_id = 2;
+  PolicyState state = 3;
+  // Short human-readable reason. Must not contain secrets. The hub truncates.
+  string reason = 4;
+}
+
+message GetPolicyRequest {
+  // Revision the client currently holds. Zero if none.
+  uint64 known_revision = 1;
+  // Long poll: return when the revision changes or this time passes. The hub
+  // clamps it to its own maximum. Zero means return immediately.
+  google.protobuf.Duration wait = 2;
+}
+
+message GetPolicyResponse {
+  // True when the hub's revision equals known_revision. Then bundle is unset.
+  bool unchanged = 1;
+  PolicyBundle bundle = 2;
+}
+
+// -------------------------------------------------------------------- report
+
+// The current health of a device. Presence matters: an absent snapshot means
+// unchanged, a present snapshot with no issues means healthy.
+message HealthSnapshot {
+  repeated Condition issues = 1;
+}
+
+message ReportRequest {
+  repeated PolicyAck acks = 1;
+  HealthSnapshot health = 2;
+  // Module-defined report items, for example probe results. The hub dispatches
+  // by type and drops types it does not know. The hub enforces a limit on the
+  // list length.
+  repeated google.protobuf.Any items = 3;
+  uint64 sequence = 4;
+}
+
+message ReportResponse {
+  uint64 accepted_sequence = 1;
+}
+
+// ------------------------------------------------------------------- events
+
+message KeepAlive {}
+
+// Hub to client: the desired state changed, fetch it now. Policy hints only:
+// state is always pulled, so a lost event only delays, never corrupts.
+message PolicyChanged {
+  uint64 revision = 1;
+}
+
+// Hub to client: do something and answer. The body is a module-defined message.
+message Command {
+  // Stable across retries of one logical operation, assigned by the hub.
+  string request_id = 1;
+  // The client abandons the command after this time. Zero means hub default.
+  google.protobuf.Duration timeout = 2;
+  google.protobuf.Any body = 3;
+}
+
+enum CommandStatus {
+  COMMAND_STATUS_UNSPECIFIED = 0;
+  COMMAND_STATUS_OK = 1;
+  COMMAND_STATUS_FAILED = 2;
+  // The client does not know the body type.
+  COMMAND_STATUS_UNSUPPORTED = 3;
+  COMMAND_STATUS_TIMEOUT = 4;
+  // Refused on the device, for example by its user.
+  COMMAND_STATUS_DENIED = 5;
+  COMMAND_STATUS_OUTCOME_UNKNOWN = 6;
+}
+
+message CommandResult {
+  string request_id = 1;
+  CommandStatus status = 2;
+  // Short detail for diagnosis. Must not contain secrets. The hub truncates.
+  string detail = 3;
+  // Module-defined result. The hub enforces a size limit.
+  google.protobuf.Any result = 4;
+}
+
+// A message between two devices, routed and authorised by the hub. The channel
+// is usually a plugin id. Bulk traffic belongs on the overlay network, not here.
+message BusMessage {
+  // Namespace of the sender and receiver, for example "app.minghub.wol". The
+  // "app.minghub." prefix is reserved for first-party use; others use a domain
+  // they control.
+  string channel = 1;
+  // Routing key defined by the channel, for example "wake".
+  string topic = 2;
+  // Lets a reply be matched to its request. Opaque to the hub.
+  string correlation_id = 3;
+  // Client to hub: destination device id. Hub to client: empty.
+  string target_device_id = 4;
+  // Hub to client: sending device id, set by the hub. Ignored when a client
+  // sends it.
+  string source_device_id = 5;
+  // The hub enforces a size limit and rejects larger messages.
+  bytes payload = 6;
+  // Hub to client only: what the hub's policy grants the sender for this
+  // channel, so the receiving side can enforce it without duplicating policy.
+  // Encoding is defined by the channel. Ignored when a client sends it.
+  repeated bytes grants = 7;
+  string source_instance_id = 8;
+  string target_instance_id = 9;
+}
+
+// Client to hub.
+message EventsRequest {
+  oneof event {
+    CommandResult command_result = 1;
+    BusMessage bus_message = 2;
+    KeepAlive keep_alive = 3;
+  }
+}
+
+// Hub to client.
+message EventsResponse {
+  oneof event {
+    PolicyChanged policy_changed = 1;
+    Command command = 2;
+    BusMessage bus_message = 3;
+    KeepAlive keep_alive = 4;
+  }
+}

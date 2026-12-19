@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package minghub.ming.v1;
+
+enum Platform {
+  PLATFORM_UNSPECIFIED = 0;
+  PLATFORM_LINUX = 1;
+  PLATFORM_MACOS = 2;
+  PLATFORM_WINDOWS = 3;
+  PLATFORM_ANDROID = 4;
+  PLATFORM_IOS = 5;
+}
+
+enum ClientKind {
+  CLIENT_KIND_UNSPECIFIED = 0;
+  // Graphical client (ming).
+  CLIENT_KIND_MING = 1;
+  // Terminal client and daemon (ming-cli).
+  CLIENT_KIND_MING_CLI = 2;
+}
+
+// Transport-level capabilities only. Everything application-level is
+// negotiated by message type name (see HelloRequest.accepted_types), so this
+// enum should almost never change.
+enum Feature {
+  FEATURE_UNSPECIFIED = 0;
+  // Client supports the bidirectional Events stream.
+  FEATURE_EVENTS = 1;
+}
+
+enum Severity {
+  SEVERITY_UNSPECIFIED = 0;
+  SEVERITY_INFO = 1;
+  SEVERITY_WARNING = 2;
+  SEVERITY_ERROR = 3;
+}
+
+// A named, parameterised statement about a device. It is used for health
+// (client to hub) and notices (hub to client).
+//
+// Codes are open-ended dotted strings such as "ming.tun_denied", so a new code
+// needs no schema change. A receiver that does not know a code shows it
+// generically together with its params.
+message Condition {
+  string code = 1;
+  Severity severity = 2;
+  map<string, string> params = 3;
+}

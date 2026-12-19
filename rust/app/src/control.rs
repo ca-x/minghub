@@ -30,6 +30,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod ming;
+
 #[derive(Clone)]
 struct Session {
     db: DatabaseConnection,
@@ -52,6 +54,7 @@ type Registry = HashMap<String, Weak<Mutex<Remote>>>;
 pub type Relays = Arc<Mutex<HashMap<i32, Arc<easytier::instance::factory::NativeCoreInstance>>>>;
 #[derive(Clone, Default)]
 pub struct Clients {
+    metrics: Arc<Mutex<ming::History>>,
     sessions: Arc<Mutex<Registry>>,
     plan: Arc<Mutex<Option<crate::license::Plan>>>,
     registrations: Arc<Registrations>,
@@ -205,6 +208,8 @@ impl Clients {
 }
 
 struct Remote {
+    connected_since: i64,
+    ming: ming::State,
     client: Box<dyn WebClientService<Controller = BaseController> + Send>,
     identity: Option<(String, String)>,
     device_id: Option<String>,
@@ -217,6 +222,19 @@ struct Remote {
 }
 
 impl Remote {
+    fn accepts(&self, endpoint: &store::Endpoint, node: &store::device::Model) -> bool {
+        if !self.ming.negotiated || self.device_id.as_deref() != Some(&node.id) {
+            return endpoint.advertised_to(&node.id, &node.version);
+        }
+        endpoint.enabled
+            && (matches!(endpoint.protocol.as_str(), "tcp" | "udp")
+                || self
+                    .ming
+                    .capabilities
+                    .iter()
+                    .any(|cap| cap.strip_prefix("transport.") == Some(endpoint.protocol.as_str())))
+    }
+
     async fn delete_cross_instances(&mut self, ids: &[Uuid]) -> Result<()> {
         self.client
             .delete_network_instance(
@@ -341,7 +359,7 @@ impl Remote {
                         endpoints
                             .into_iter()
                             .filter(|ep| {
-                                ep.advertised_to(&node.id, &node.version)
+                                self.accepts(ep, &node)
                                     && (store::ming_transports(&source.version).is_none()
                                         || ep.advertised_to(&source.id, &source.version))
                             })
@@ -364,21 +382,26 @@ impl Remote {
                     .and_then(|url| url.host_str().map(|host| host.starts_with('[')))
                     .unwrap_or(false)
             });
-            for ep in endpoints
-                .into_iter()
-                .filter(|ep| ep.advertised_to(&node.id, &node.version))
-            {
+            for ep in endpoints.into_iter().filter(|ep| self.accepts(ep, &node)) {
                 let requested = url::Url::parse(&ep.listen)?;
                 if live.iter().any(|u| {
                     u.scheme() == requested.scheme()
                         && u.port_or_known_default() == requested.port_or_known_default()
                         && u.host_str() == requested.host_str()
                 }) {
-                    addresses.push(ep.public);
+                    let ipv6 = requested
+                        .host_str()
+                        .is_some_and(|host| host.starts_with('['));
+                    let mut public = url::Url::parse(&ep.public)?;
+                    let host = net
+                        .builtin_host(ipv6, public.host_str().unwrap_or_default())
+                        .to_owned();
+                    public.set_host(Some(&host))?;
+                    addresses.push(public.to_string());
                 }
             }
         }
-        addresses.push(net.peer.clone());
+        addresses.extend(net.default_peers()?);
         if self.addresses.get(&node.id) == Some(&addresses)
             && self.applied.get(&node.id) == Some(&net.revision)
             && self
@@ -430,8 +453,7 @@ impl Remote {
             }
             for ep in site.endpoints()?.into_iter().filter(|ep| {
                 ep.enabled
-                    && (store::ming_transports(&node.version).is_none()
-                        || ep.advertised_to(&node.id, &node.version))
+                    && (store::ming_transports(&node.version).is_none() || self.accepts(ep, &node))
             }) {
                 if !config.listener_urls.contains(&ep.listen) {
                     config.listener_urls.push(ep.listen);
@@ -540,6 +562,9 @@ impl WebServerService for Session {
             .map_or(1, |plan| plan.active_tier());
         let mut desired = HashMap::new();
         for (network, device) in pairs {
+            if remote.device_id.as_deref() == Some(&device.id) {
+                remote.ming.approved = device.status == "approved";
+            }
             ids.push(device.id.clone());
             match cross_network::desired(&self.db, &network, &device).await {
                 Ok(configs) => desired.extend(
@@ -598,6 +623,7 @@ pub async fn monitor_access(db: &DatabaseConnection, clients: &Clients) {
         timer.tick().await;
         while stops.try_join_next().is_some() {}
         if pending_cleanup <= Instant::now() {
+            clients.metrics.lock().await.prune();
             if let Err(error) = store::expire_pending(db, store::now()).await {
                 eprintln!("pending device cleanup failed: {error}");
             }
@@ -640,6 +666,8 @@ async fn session(
         .rpc_client()
         .scoped_client::<WebClientServiceClientFactory<BaseController>>(1, 1, String::new());
     let remote = Mutex::new(Remote {
+        connected_since: store::now(),
+        ming: ming::State::default(),
         client,
         identity: None,
         device_id: None,
@@ -651,17 +679,21 @@ async fn session(
         cross_networks: HashMap::new(),
     });
     let (auth, mut accepted) = watch::channel(Authentication::Pending);
+    let session = Session {
+        db,
+        secure,
+        remote: remote.into(),
+        clients,
+        source,
+        auth,
+    };
     rpc.rpc_server().registry().register(
-        WebServerServiceServer::new(Session {
-            db,
-            secure,
-            remote: remote.into(),
-            clients,
-            source,
-            auth,
-        }),
-        "",
+        ming_proto::v1::MingControlServiceServer::new(session.clone()),
+        ming_proto::DOMAIN,
     );
+    rpc.rpc_server()
+        .registry()
+        .register(WebServerServiceServer::new(session), "");
     rpc.run_with_tunnel(tunnel);
     let done = rpc.wait();
     tokio::pin!(done);

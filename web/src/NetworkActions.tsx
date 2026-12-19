@@ -3,6 +3,7 @@ import { Badge } from '@cloudflare/kumo/components/badge'
 import { Button } from '@cloudflare/kumo/components/button'
 import { Input } from '@cloudflare/kumo/components/input'
 import { ActivityIcon, EditIcon, TrashIcon } from './icons'
+import { date } from './utils'
 import { t } from './locale'
 import { Address } from './Address'
 import { Modal } from './ui'
@@ -105,7 +106,7 @@ export function PeerCheck({ check }: { check: () => Promise<Check> }) {
     setResult(undefined)
     try {
       setResult(await check())
-      setTime(new Date().toLocaleTimeString())
+      setTime(date(Date.now() / 1000, true))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('操作失败'))
     } finally {
