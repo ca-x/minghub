@@ -61,7 +61,7 @@ jobs:
           fi
           if [[ -n "$baseline" ]] && git cat-file -e "$baseline:crates/ming-proto/buf.yaml" 2>/dev/null; then
             mkdir "$RUNNER_TEMP/ming-baseline"
-            git archive "$baseline:crates/ming-proto" | tar -x -C "$RUNNER_TEMP/ming-baseline"
+            git archive "$baseline" . | tar -x -C "$RUNNER_TEMP/ming-baseline"
             buf breaking --against "$RUNNER_TEMP/ming-baseline"
           else
             echo 'No prior Ming protocol release; validating initial baseline.'
