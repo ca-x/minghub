@@ -5,8 +5,10 @@ import {
   AppWindowsIcon as KAppWindowsIcon,
   AppleIcon as KAppleIcon,
   ArrowDownLeftIcon as KArrowDownLeftIcon,
+  ArrowDownIcon as KArrowDownIcon,
   ArrowLeftRightIcon as KArrowLeftRightIcon,
   ArrowRightIcon as KArrowRightIcon,
+  ArrowUpIcon as KArrowUpIcon,
   ArrowUpRightIcon as KArrowUpRightIcon,
   BookOpenIcon as KBookOpenIcon,
   ChevronDownIcon as KChevronDownIcon,
@@ -81,8 +83,10 @@ export const AppWindowMacIcon = icon(KAppWindowMacIcon)
 export const AppWindowsIcon = icon(KAppWindowsIcon)
 export const AppleIcon = icon(KAppleIcon)
 export const ArrowDownLeftIcon = icon(KArrowDownLeftIcon)
+export const ArrowDownIcon = icon(KArrowDownIcon)
 export const ArrowLeftRightIcon = icon(KArrowLeftRightIcon)
 export const ArrowRightIcon = icon(KArrowRightIcon)
+export const ArrowUpIcon = icon(KArrowUpIcon)
 export const ArrowUpCircleIcon = icon(KSparklesIcon)
 export const ArrowUpRightIcon = icon(KArrowUpRightIcon)
 export const AuditIcon = icon(KScrollIcon)

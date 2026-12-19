@@ -23,9 +23,9 @@ import { KumoLocaleProvider } from '@cloudflare/kumo/utils'
 import '@fontsource-variable/geist'
 import '@fontsource-variable/geist-mono'
 import {
-  ActivityIcon, AppWindowMacIcon, AppWindowsIcon, AppleIcon, AuditIcon, CheckIcon, CopyIcon, EditIcon, ExpandIcon, FileClockIcon, InfoIcon, KeyIcon,
+  ActivityIcon, AppWindowMacIcon, AppWindowsIcon, AppleIcon, ArrowDownIcon, ArrowUpIcon, AuditIcon, CheckIcon, CopyIcon, EditIcon, ExpandIcon, FileClockIcon, InfoIcon, KeyIcon,
   LoginIcon, LogoutIcon, MinimizeIcon, MonitorIcon, PlusIcon, RadioTowerIcon, RefreshIcon, RouterIcon, SaveIcon,
-  SmartphoneIcon, TerminalIcon, TrashIcon, UserCircleIcon, UserMinusIcon, UserPlusIcon, UsersIcon, UserXIcon,
+  SettingsIcon, SmartphoneIcon, TerminalIcon, TrashIcon, UserCircleIcon, UserMinusIcon, UserPlusIcon, UsersIcon, UserXIcon,
 } from './icons'
 import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -52,6 +52,31 @@ const navigation = [[0, RouterIcon], [1, RadioTowerIcon], [7, RouterIcon], [6, T
 const LoginChallenge = lazy(() => import('./LoginChallenge'))
 const consoleHeaders = { 'X-MingHub-Console': location.protocol }
 const logoutKey = 'logout:' + apiBase.href
+type DeviceSubtitleField = 'ip' | 'os' | 'kernel'
+type DeviceSubtitleSetting = { field: DeviceSubtitleField; visible: boolean }
+const subtitleLabels: Record<DeviceSubtitleField, string> = {
+  ip: t('虚拟 IP'),
+  os: t('操作系统'),
+  kernel: t('内核版本'),
+}
+const defaultSubtitleSettings: DeviceSubtitleSetting[] = [
+  { field: 'ip', visible: true },
+  { field: 'os', visible: true },
+  { field: 'kernel', visible: true },
+]
+function loadSubtitleSettings(name: string): DeviceSubtitleSetting[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(`minghub-device-subtitle:${name}`) ?? 'null')
+    if (!Array.isArray(saved)) return defaultSubtitleSettings
+    const valid = saved.filter((item) => item && typeof item.field === 'string' && typeof item.visible === 'boolean'
+      && ['ip', 'os', 'kernel'].includes(item.field) && item.field in subtitleLabels)
+    const fields = new Set(valid.map((item) => item.field))
+    if (!valid.length || fields.size !== valid.length || fields.size !== defaultSubtitleSettings.length) return defaultSubtitleSettings
+    return valid as DeviceSubtitleSetting[]
+  } catch {
+    return defaultSubtitleSettings
+  }
+}
 
 function deviceOsKind(os: string) {
   const value = os.toLowerCase()
@@ -164,6 +189,7 @@ function App() {
   const [selected, select] = useState<number>(view?.network ?? 0)
   const [query, search] = useState('')
   const [deviceSort, setDeviceSort] = useState<DeviceSort>('seen-desc')
+  const [subtitleSettings, setSubtitleSettings] = useState<DeviceSubtitleSetting[]>(defaultSubtitleSettings)
   const [filter, setFilter] = useState('all')
   const [access, setAccess] = useState<{ network: number; key: string }>()
   const accessGeneration = useRef(0)
@@ -199,7 +225,19 @@ function App() {
     const key = `minghub-device-sort:${data?.user.name ?? ''}`
     const saved = localStorage.getItem(key) as DeviceSort | null
     if (saved && ['name-asc','name-desc','seen-asc','seen-desc','source-ip-asc','source-ip-desc','virtual-ip-asc','virtual-ip-desc'].includes(saved)) setDeviceSort(saved)
+    if (data?.user.name) setSubtitleSettings(loadSubtitleSettings(data.user.name))
   }, [data?.user.name])
+  function updateSubtitleSettings(next: DeviceSubtitleSetting[]) {
+    setSubtitleSettings(next)
+    if (data?.user.name) localStorage.setItem(`minghub-device-subtitle:${data.user.name}`, JSON.stringify(next))
+  }
+  function moveSubtitleField(index: number, offset: number) {
+    const next = [...subtitleSettings]
+    const target = index + offset
+    if (target < 0 || target >= next.length) return
+    ;[next[index], next[target]] = [next[target], next[index]]
+    updateSubtitleSettings(next)
+  }
   const [panel, setPanel] = useState<{ id: string; view: DeviceView }>()
   const [visitedDevices, visit] = useState<Set<string>>(new Set())
   function showDevices() {
@@ -941,6 +979,24 @@ function App() {
                     {value:'source-ip-asc',label:t('心跳来源 IP 升序')}, {value:'source-ip-desc',label:t('心跳来源 IP 降序')},
                     {value:'virtual-ip-asc',label:t('分配 IP 升序')}, {value:'virtual-ip-desc',label:t('分配 IP 降序')},
                   ]} />
+                  <details className="device-display-settings">
+                    <summary><SettingsIcon size={15} /> {t('显示设置')} <small>{t('设备名下方的字段与顺序')}</small></summary>
+                    <div className="device-display-options">
+                      {subtitleSettings.map((item, index) => <div className="device-display-option" key={item.field}>
+                        <Checkbox checked={item.visible} label={subtitleLabels[item.field]}
+                          onCheckedChange={checked => updateSubtitleSettings(subtitleSettings.map(entry =>
+                            entry.field === item.field ? { ...entry, visible: checked } : entry))} />
+                        <div className="row">
+                          <Button variant="ghost" shape="square" size="xs" icon={<ArrowUpIcon size={14} />}
+                            disabled={index === 0} aria-label={`${t('上移')} ${subtitleLabels[item.field]}`}
+                            title={t('上移')} onClick={() => moveSubtitleField(index, -1)} />
+                          <Button variant="ghost" shape="square" size="xs" icon={<ArrowDownIcon size={14} />}
+                            disabled={index === subtitleSettings.length - 1} aria-label={`${t('下移')} ${subtitleLabels[item.field]}`}
+                            title={t('下移')} onClick={() => moveSubtitleField(index, 1)} />
+                        </div>
+                      </div>)}
+                    </div>
+                  </details>
                   {!devices.length && (
                     <p>
                       {t('尚未收到心跳。请检查配置地址和 TCP')} {data.port} {t('端口。')}
@@ -980,6 +1036,13 @@ function App() {
                     const diagnose = connected && node.status === 'approved'
                     const latency = data.peers[net.id]?.latencies?.[node.ip]
                     const target = `device-${node.id}`
+                    const subtitle = subtitleSettings
+                      .filter((item) => item.visible)
+                      .map((item) => {
+                        if (item.field === 'ip') return virtualIp || t('尚未分配')
+                        if (item.field === 'os') return node.os || '—'
+                        return node.version || '—'
+                      })
                     function toggle(view: DeviceView) {
                       setPanel(active === view ? undefined : { id: node.id, view })
                       if (view === 'policy' && !visitedDevices.has(node.id)) {
@@ -1004,17 +1067,21 @@ function App() {
                           <span className="device-name-copy">
                             <strong>{node.displayName || node.hostname || t('未命名设备')}</strong>
                             {node.note && <span className="device-note">{node.note}</span>}
-                            <small>{virtualIp || t('尚未分配')} · {node.os} {node.version}</small>
+                            {subtitle.length > 0 && <small className="device-subtitle">
+                              {subtitle.map((value, index) => <span key={index}>
+                                {index > 0 && <span className="device-subtitle-sep" aria-hidden="true"> · </span>}{value}
+                              </span>)}
+                            </small>}
                           </span>
                         </button>
                         <div className="device-metrics">
                           <span className="heartbeat">
                             <i className="heartbeat-led" data-online={connected ? 'true' : 'false'} aria-hidden="true" />
                             {t('心跳')} <time dateTime={new Date(node.seen * 1000).toISOString()} title={date(node.seen)}>
-                              {relativeTime(node.seen, data.now)}
+                              {node.seen ? relativeTime(node.seen, data.now) : '—'}
                             </time>
                           </span>
-                          <span>{t('延迟')} <b>
+                          <span className="latency">{t('延迟')} <b>
                             {connected && latency != null && latency > 0 ? <>
                               <svg key={node.seen} aria-hidden="true" width="21" height="14" viewBox="0 0 24 16">
                                 <path d="M1 9h5l3-7 4 12 3-8 2 3h5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />

@@ -90,6 +90,13 @@ export function Policy({
   const [lan, setLan] = useState('')
   const advertised = Array.isArray(fields?.proxy_cidrs) ? fields.proxy_cidrs.map(String) : []
   const inherited = node ? JSON.parse(data.policies.find(row => row.target === String(net.id))?.body ?? '{}') : undefined
+  const aclDevices = data.devices
+    .filter(candidate => candidate.network === net.id && candidate.status === 'approved' && !candidate.ip.startsWith('pending:'))
+    .map(candidate => ({
+      id: candidate.id,
+      ip: candidate.ip,
+      name: candidate.displayName || candidate.hostname || candidate.id.slice(0, 8),
+    }))
   function hostnameError(fields: { hostname?: unknown } | null) {
     if (!node || !fields || !draft || data.tier < 2 || fields.hostname === JSON.parse(original).hostname) return ''
     if (fields.hostname !== undefined && (typeof fields.hostname !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/i.test(fields.hostname))) {
@@ -190,7 +197,7 @@ export function Policy({
         <Textarea label={t('策略 JSON')} rows={12} value={text} spellCheck={false} onChange={event => set(event.target.value)} />
       ) : fields && (
         <PolicyEditor gatewaySettings={gatewaySettings} fields={fields} subnet={net.subnet} tier={data.tier} relayOnly={net.disable_p2p}
-          inherited={inherited} deviceHost={node?.hostname} hostError={hostError}
+          inherited={inherited} deviceHost={node?.hostname} hostError={hostError} devices={aclDevices}
           update={preset} />
       )}
       <div className="row spread">

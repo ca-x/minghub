@@ -284,6 +284,9 @@ fn merge_fields(base: &str, overrides: &str, relay_only: bool) -> Result<Map<Str
             fields.insert(option.into(), Value::Bool(false));
         }
     }
+    fields
+        .entry("enable_private_mode".to_owned())
+        .or_insert(Value::Bool(true));
     Ok(fields)
 }
 
@@ -562,6 +565,25 @@ mod tests {
         let effective = validate_effective(&base.to_string(), r#"{"future_option":true}"#, false)?;
         assert_eq!(effective.enable_relay_network_whitelist, Some(true));
         assert_eq!(effective.relay_network_whitelist, vec!["home".to_owned()]);
+        Ok(())
+    }
+
+    #[test]
+    fn private_mode_defaults_on_unless_explicitly_disabled() -> Result<()> {
+        assert_eq!(
+            validate_effective("{}", "{}", false)?.enable_private_mode,
+            Some(true)
+        );
+        let base = json!({"enable_private_mode": false}).to_string();
+        assert_eq!(
+            validate_effective(&base, "{}", false)?.enable_private_mode,
+            Some(false)
+        );
+        assert_eq!(
+            validate_effective("{}", r#"{"enable_private_mode":false}"#, false)?
+                .enable_private_mode,
+            Some(false)
+        );
         Ok(())
     }
 

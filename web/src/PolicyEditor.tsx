@@ -138,15 +138,17 @@ const directions = [t('入站'), t('出站'), t('子网转发')]
 const actions = [t('允许'), t('拒绝')]
 const titles = { route: t('手动路由'), forward: t('端口转发'), rule: t('访问控制') }
 
-export function PolicyEditor({ gatewaySettings, fields, inherited, subnet, update, tier, relayOnly, deviceHost, hostError }: {
+export function PolicyEditor({ gatewaySettings, fields, inherited, subnet, update, tier, relayOnly, deviceHost, hostError, devices }: {
   gatewaySettings?: ReactNode
   deviceHost?: string; hostError?: string
   tier: number; relayOnly: boolean
+  devices?: { id: string; ip: string; name: string }[]
   fields: Policy; inherited?: Policy; subnet: string; update: (value: Policy) => void
 }) {
   const [groupTab, setGroupTab] = useState('gateway')
   const [selection, select] = useState<Selection>()
   const [direction, setDirection] = useState(1)
+  const [oneWayOpen, setOneWayOpen] = useState(false)
   const uid = useId()
   const fieldId = (name: string) => `${uid}-${name}`
   const current = { ...inherited, ...fields }
@@ -175,6 +177,10 @@ export function PolicyEditor({ gatewaySettings, fields, inherited, subnet, updat
   const chainIndex = Array.isArray(chains) ? chains.findIndex(chain => chain?.chain_type === direction) : -1
   const chain = chains?.[chainIndex]
   const rules = chain?.rules ?? []
+  const inboundRows = Array.isArray(chains) ? chains.filter(row => row?.chain_type === 1) : []
+  const inboundChain = inboundRows[0]
+  const inboundRules = inboundChain?.rules ?? []
+  const inboundRestricted = !!inboundChain && (!inboundChain.enabled || inboundRows.length > 1)
   if (!Array.isArray(chains) || !Array.isArray(rules) || !Array.isArray(routes) || !Array.isArray(forwards)
     || ![...chains, ...rules, ...forwards].every(item => item && typeof item === 'object')
     || !routes.every(item => typeof item === 'string')
@@ -185,13 +191,14 @@ export function PolicyEditor({ gatewaySettings, fields, inherited, subnet, updat
     || !validList(current.relay_network_whitelist) || !validList(current.listener_urls)
     || !validList(current.mapped_listeners)) return <small>{t('请在高级 JSON 中检查策略结构。')}</small>
 
-  function writeRules(next: Rule[]) {
+  function writeRules(next: Rule[], chainType = direction) {
     const rows = Array.isArray(acl?.acl_v1?.chains) ? acl.acl_v1.chains : []
-    const updated = chain ? { ...chain, rules: next } : {
-      name: ['inbound', 'outbound', 'forward'][direction - 1], chain_type: direction,
+    const existing = rows.find(row => row?.chain_type === chainType)
+    const updated = existing ? { ...existing, rules: next } : {
+      name: ['inbound', 'outbound', 'forward'][chainType - 1], chain_type: chainType,
       default_action: 1, enabled: true, rules: next,
     }
-    const index = rows.findIndex(row => row?.chain_type === direction)
+    const index = rows.findIndex(row => row?.chain_type === chainType)
     update({ acl: { ...acl, acl_v1: { ...acl?.acl_v1, chains: replace(rows, index < 0 ? rows.length : index, updated) } } })
   }
   function writeGroup(next: GroupInfo) {
@@ -282,7 +289,7 @@ export function PolicyEditor({ gatewaySettings, fields, inherited, subnet, updat
       <small>{t('优先选择延迟较低的路径，即使需要经过更多节点。')}</small>
     </div></details>
     <details className="snapshot"><summary>{t('中继与安全')}</summary><div className="stack">
-      {toggle('enable_private_mode', t('私有模式'))}
+      {toggle('enable_private_mode', t('私有模式'), false, false, true)}
       <small>{t('拒绝网络密钥不一致的外部连接。')}</small>
       {toggle('disable_relay_data', t('禁止数据中继'))}
       <small>{t('不替其他节点转发数据。')}</small>
@@ -398,6 +405,12 @@ export function PolicyEditor({ gatewaySettings, fields, inherited, subnet, updat
       <Radio.Group<number> value={direction} onValueChange={value => setDirection(value)} appearance="segmented" orientation="horizontal" aria-label={t('访问控制')}>
         {directions.map((label, index) => <Radio.Item key={index + 1} label={label} value={index + 1} />)}
       </Radio.Group>
+      <div className="row spread">
+        <Button variant="secondary" size="xs" icon={<PlusIcon />} disabled={inboundRestricted} onClick={() => setOneWayOpen(true)}>
+          {t('单向访问')}
+        </Button>
+        <small>{t('允许 A 访问 B，同时拒绝 B 主动访问 A。')}</small>
+      </div>
       <small>{restricted ? t('此方向有禁用或重复的规则链，请使用高级 JSON。') : t('数字越大越优先。未匹配的流量：') + (chain ? actions[chain.default_action - 1] ?? t('高级 JSON') : t('允许'))}</small>
       {!restricted && rules.map((rule, index) => {
         const lists = [rule.ports, rule.source_ports, rule.source_ips, rule.destination_ips, rule.source_groups, rule.destination_groups]
@@ -446,7 +459,106 @@ export function PolicyEditor({ gatewaySettings, fields, inherited, subnet, updat
     {hostError && groupTab !== 'connection' && current.enable_magic_dns && <strong role="alert">{t('连接设置')} · {hostError}</strong>}
     <RuleDialog selection={selection} subnet={subnet} routes={routes} forwards={forwards} rules={rules}
       direction={direction} close={() => select(undefined)} update={update} writeRules={writeRules} />
+    <OneWayDialog open={oneWayOpen} close={() => setOneWayOpen(false)} devices={devices ?? []} rules={inboundRules}
+      writeRules={next => writeRules(next, 1)} />
   </>
+}
+
+function OneWayDialog({ open, close, devices, rules, writeRules }: {
+  open: boolean
+  close: () => void
+  devices: { id: string; ip: string; name: string }[]
+  rules: Rule[]
+  writeRules: (rules: Rule[]) => void
+}) {
+  const [source, setSource] = useState('')
+  const [target, setTarget] = useState('')
+  const [protocol, setProtocol] = useState('any')
+  const [portText, setPortText] = useState('')
+  const [error, warn] = useState('')
+  const items = devices.map(device => ({ value: device.ip, label: `${device.name} · ${device.ip}` }))
+  function reset() {
+    setSource('')
+    setTarget('')
+    setProtocol('any')
+    setPortText('')
+    warn('')
+  }
+  useEffect(() => {
+    if (open) reset()
+  }, [open])
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!source || !target) return warn(t('请选择发起设备和目标设备。'))
+    if (source === target) return warn(t('发起方和目标不能是同一台设备。'))
+    const values = portText.split(/[\s,，]+/).map(value => value.trim()).filter(Boolean)
+    const portsValid = values.every(value => {
+      const [start, end = start] = value.split('-').map(Number)
+      return /^\d{1,5}(-\d{1,5})?$/.test(value) && start >= 1 && start <= end && end <= 65535
+    })
+    if (!portsValid) return warn(t('端口范围为 1–65535，例如 80,443 或 8000-8100。'))
+    const sourceName = devices.find(device => device.ip === source)?.name ?? source
+    const targetName = devices.find(device => device.ip === target)?.name ?? target
+    const names = new Set(rules.map(rule => rule.name))
+    const uniqueName = (base: string) => {
+      let name = base
+      let index = 2
+      while (names.has(name)) name = `${base} (${index++})`
+      names.add(name)
+      return name
+    }
+    const numericProtocol = protocol === 'tcp' ? 1 : protocol === 'udp' ? 2 : 5
+    const priority = Math.max(0, ...rules.map(rule => rule.priority ?? 0))
+    const cidr = (ip: string) => ip.includes('/') ? ip : `${ip}/32`
+    const allow: Rule = {
+      name: uniqueName(`单向访问 · ${sourceName} → ${targetName}`),
+      description: t('允许 A 访问 B；已建立连接的回程流量自动放行。'),
+      enabled: true,
+      priority: priority + 10,
+      protocol: numericProtocol,
+      ports: numericProtocol !== 5 && values.length ? values : undefined,
+      source_ips: [cidr(source)],
+      destination_ips: [cidr(target)],
+      stateful: true,
+      action: 1,
+    }
+    const block: Rule = {
+      name: uniqueName(`单向访问 · 禁止 ${targetName} → ${sourceName}`),
+      description: t('阻止 B 主动访问 A；已允许连接的回程不受影响。'),
+      enabled: true,
+      priority: priority + 20,
+      protocol: 5,
+      source_ips: [cidr(target)],
+      destination_ips: [cidr(source)],
+      action: 2,
+    }
+    writeRules([...rules, allow, block])
+    close()
+  }
+  return <Modal open={open} onOpenChange={next => { if (!next) close() }} title={t('单向访问')} size="base">
+    <form className="stack policy-form" onSubmit={submit}>
+      <p className="relay-external">{t('选择发起方 A 与目标 B。将生成两条入站规则：允许 A → B，并以更高优先级拒绝 B → A；已建立连接的回程流量会自动放行。')}</p>
+      {!devices.length && <strong role="status">{t('当前网络没有可用设备，请先接入并批准设备。')}</strong>}
+      <Select label={t('发起方可访问设备 A')} value={source} onValueChange={value => setSource(value ?? '')}
+        items={items} placeholder={t('选择设备')} disabled={!devices.length} />
+      <Select label={t('目标设备 B')} value={target} onValueChange={value => setTarget(value ?? '')}
+        items={items} placeholder={t('选择设备')} disabled={!devices.length} />
+      <Select label={t('协议与端口')} value={protocol} onValueChange={value => setProtocol(value ?? 'any')} items={[
+        { value: 'any', label: t('任意协议') },
+        { value: 'tcp', label: 'TCP' },
+        { value: 'udp', label: 'UDP' },
+      ]} />
+      {protocol !== 'any' && <Input label={t('目标端口（留空表示所有端口）')} value={portText}
+        placeholder="80, 443, 8000-8100" autoComplete="off" spellCheck={false}
+        onChange={event => setPortText(event.target.value)} />}
+      <small>{t('拒绝规则始终针对 B → A 的全部协议与端口，确保反向访问被阻断。')}</small>
+      {error && <strong role="alert">{error}</strong>}
+      <div className="row spread">
+        <Button variant="secondary" type="button" onClick={close}>{t('取消')}</Button>
+        <Button variant="primary" type="submit" icon={<SaveIcon />} disabled={!devices.length}>{t('写入草稿')}</Button>
+      </div>
+    </form>
+  </Modal>
 }
 
 type RuleDialogProps = {

@@ -6,7 +6,7 @@ import { t } from './locale'
 import type { Overview } from './types'
 import type { Endpoint, Protocol } from './RelayEndpoints'
 import { results } from './NetworkActions'
-import { ArrowRightIcon, RouteIcon } from './icons'
+import { ArrowRightIcon, ChevronDownIcon, RouteIcon } from './icons'
 
 type RelayTarget = {
   key: string
@@ -66,6 +66,24 @@ function statusOf(report?: Check): 'normal' | 'error' | 'unchecked' {
   return report.status === 'ok' && !report.error ? 'normal' : 'error'
 }
 
+function shortReason(report?: Check) {
+  if (!report) return t('未检测')
+  if (report.status === 'ok' && !report.error) return t('正常')
+  if (report.error) return report.error
+  const codes: Record<string, string> = {
+    timeout: t('超时'),
+    refused: t('拒绝连接'),
+    unreachable: t('无法连接'),
+    handshake: t('握手失败'),
+    dns: t('解析失败'),
+    missing_family: t('无记录'),
+    unsupported: t('不支持'),
+    unconfigured: t('未配置'),
+    restricted: t('无地址'),
+  }
+  return codes[report.status ?? ''] ?? results[report.status as keyof typeof results] ?? report.status ?? t('异常')
+}
+
 function NoteSheet({ target, status, reason, children }: {
   target: RelayTarget
   status: 'normal' | 'error' | 'unchecked'
@@ -118,6 +136,7 @@ export function RelayOverview({ data, request, locate }: Props) {
   const [retry, setRetry] = useState<RelayTarget[]>([])
   const [latest, setLatest] = useState<Record<string, Check>>({})
   const [noteKey, setNoteKey] = useState<string>()
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [flipping, setFlipping] = useState<FlipNote>()
   const [torn, setTorn] = useState<TornNote[]>([])
   const flipSequence = useRef(0)
@@ -129,25 +148,33 @@ export function RelayOverview({ data, request, locate }: Props) {
     tearTimers.current.forEach(clearTimeout)
   }, [])
   const reports = (target: RelayTarget) => latest[target.key] ?? data.checks?.[target.network]?.[target.node]?.[`${target.protocol}/${target.family}`] ?? data.checks?.[target.network]?.[target.node]?.[target.protocol]
-  const byNode = new Map<string, { node: string; name: string; builtin: boolean; online: boolean; rows: RelayTarget[] }>()
+  const byNode = new Map<string, { key: string; node: string; name: string; builtin: boolean; online: boolean; rows: RelayTarget[] }>()
   for (const target of targets) {
     const key = target.builtin ? `builtin:${target.network}` : `site:${target.node}`
-    const item = byNode.get(key) ?? { node: target.node, name: target.name, builtin: target.builtin, online: target.online, rows: [] }
+    const item = byNode.get(key) ?? { key, node: target.node, name: target.name, builtin: target.builtin, online: target.online, rows: [] }
     item.rows.push(target)
     item.online ||= target.online
     byNode.set(key, item)
   }
+  const familyOrder: Record<string, number> = { ipv4: 0, ipv6: 1 }
+  const protocolOrder: Record<string, number> = { tcp: 0, udp: 1, quic: 2, wg: 3, ws: 4, wss: 5, faketcp: 6 }
   const summary = [...byNode.values()].map(node => {
-    const results = node.rows.map(reports)
-    const checked = results.filter(Boolean)
-    const okay = checked.filter(result => result?.status === 'ok' && !result.error).length
-    const failed = checked.filter(result => result && (result.status !== 'ok' || result.error)).length
+    const pairs = node.rows.map(target => ({ target, report: reports(target) }))
+    const checked = pairs.filter(pair => pair.report)
+    const okay = checked.filter(pair => pair.report?.status === 'ok' && !pair.report.error).length
+    const failed = checked.filter(pair => pair.report && (pair.report.status !== 'ok' || pair.report.error)).length
     const state = !node.online ? 'offline'
       : checked.length === 0 ? 'unchecked'
       : failed > 0 ? 'partial'
       : checked.length === node.rows.length && okay === checked.length ? 'normal'
       : 'unchecked'
-    return { ...node, state, checkedAt: Math.max(0, ...checked.map(result => result?.checkedAt ?? 0)) }
+    const families = [...new Set(node.rows.map(target => target.family))].sort((a, b) => familyOrder[a] - familyOrder[b])
+    const protocols = [...new Set(node.rows.map(target => target.protocol))].sort((a, b) => protocolOrder[a] - protocolOrder[b])
+    const issues = pairs.filter(pair => !pair.report || pair.report.status !== 'ok' || pair.report.error)
+    return {
+      ...node, state, pairs, issues, families, protocols, okay,
+      checkedAt: Math.max(0, ...checked.map(pair => pair.report?.checkedAt ?? 0)),
+    }
   })
   const counts = Object.fromEntries(['normal', 'partial', 'offline', 'unchecked'].map(state => [state, summary.filter(row => row.state === state).length])) as Record<string, number>
   const abnormalities = targets.filter(target => {
@@ -272,6 +299,50 @@ export function RelayOverview({ data, request, locate }: Props) {
         if (target) locate(target)
       }}>{error.label}</Button> · {error.reason}</li>)}
     </ul> : null}
+    {summary.length > 0 && <section className="relay-machines" aria-label={t('中继节点汇总')}>
+      {summary.map(item => {
+        const open = expanded[item.key] === true
+        const stateLabel = t(item.state === 'normal' ? '正常' : item.state === 'partial' ? '部分异常' : item.state === 'offline' ? '离线' : '未检测')
+        const badgeVariant = item.state === 'normal' ? 'success' : item.state === 'partial' ? 'error' : 'warning'
+        return <article className="relay-machine" key={item.key} data-state={item.state}>
+          <button type="button" className="relay-machine-head" aria-expanded={open}
+            onClick={() => setExpanded(old => ({ ...old, [item.key]: !open }))}>
+            <span className="relay-machine-title">
+              <strong>{item.name}</strong>
+              <Badge variant={badgeVariant}>{stateLabel}</Badge>
+            </span>
+            <span className="relay-machine-meta">
+              <span>{item.families.map(family => family === 'ipv4' ? 'IPv4' : 'IPv6').join(' / ')}</span>
+              <span className="relay-machine-sep" aria-hidden="true">｜</span>
+              <span>{item.protocols.map(protocol => protocol === 'faketcp' ? 'FakeTCP' : protocol.toUpperCase()).join(' / ')}</span>
+              <span className="relay-machine-sep" aria-hidden="true">｜</span>
+              <span>{item.okay}/{item.rows.length} {t('正常')}</span>
+            </span>
+            <ChevronDownIcon className="relay-machine-chevron" size={16} />
+          </button>
+          {!open && item.issues.length > 0 && <div className="relay-machine-issues">
+            {item.issues.map(({ target, report }) => <span className="relay-machine-issue" key={target.key}
+              data-status={statusOf(report)}>
+              {`${target.family === 'ipv4' ? 'IPv4' : 'IPv6'} ${target.protocol.toUpperCase()} ${shortReason(report)}`}
+            </span>)}
+          </div>}
+          {open && <div className="relay-machine-details">
+            {item.pairs.map(({ target, report }) => <div className="relay-machine-detail" key={target.key}>
+              <span className="relay-machine-detail-name">
+                {target.family === 'ipv4' ? 'IPv4' : 'IPv6'} {target.protocol.toUpperCase()}
+                <small> · :{target.port || '—'}</small>
+              </span>
+              <Badge variant={statusOf(report) === 'normal' ? 'success' : statusOf(report) === 'error' ? 'error' : 'warning'}>
+                {statusOf(report) === 'normal' ? t('正常') : statusOf(report) === 'error' ? t('异常') : t('未检测')}
+              </Badge>
+              <small className="relay-machine-detail-reason">{reasonOf(report) || shortReason(report)}</small>
+              <Button variant="ghost" shape="square" size="xs" icon={<RouteIcon />}
+                aria-label={t('查看路径')} title={t('查看路径')} onClick={() => locate(target)} />
+            </div>)}
+          </div>}
+        </article>
+      })}
+    </section>}
     {(abnormalities.length > 0 || torn.length > 0) && <div className="relay-overview-abnormal stack">
       <div className="relay-abnormal-head">
         <strong>{t('待检测或异常项')}</strong>
