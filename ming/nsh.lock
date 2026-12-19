@@ -3,7 +3,7 @@
   "packages": [
     {
       "name": "ming-native",
-      "version": "0.1.17",
+      "version": "0.1.18",
       "path": "ext/ming-native",
       "module": "ming-native"
     },
