@@ -113,7 +113,7 @@ export function PeerCheck({ check }: { check: () => Promise<Check> }) {
     }
   }
   return <div className="row wrap" aria-live="polite">
-    <Button variant="secondary" size="sm" icon={<ActivityIcon />} loading={busy} disabled={busy} onClick={probe}>
+    <Button variant="secondary" icon={<ActivityIcon />} loading={busy} disabled={busy} onClick={probe}>
       {result ? t('重新检查') : t('检查节点')}
     </Button>
     {error || (result && <>

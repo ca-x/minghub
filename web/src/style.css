@@ -8,7 +8,7 @@
 }
 
 /* --------------------------------------------------------------------------
-   Color themes: five palettes, each with a light and dark mode.
+   Each palette has a light and dark mode.
    Raw app tokens drive both the Kumo semantic tokens and local surfaces.
    -------------------------------------------------------------------------- */
 
@@ -942,7 +942,7 @@ main.console-wide { width: min(1780px, 100%); }
   backdrop-filter: blur(16px) saturate(1.2);
 }
 .app-topbar .mobile-brand { display: none; }
-.topbar-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; }
+.topbar-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; margin-inline-start: auto; }
 .preferences { display: flex; align-items: center; gap: 2px; }
 .topbar-user { max-width: 190px; }
 .topbar-user > .contents {
@@ -978,16 +978,22 @@ main.console-wide { width: min(1780px, 100%); }
 .app-sidebar .brand img { width: 40px; height: 40px; }
 .app-nav { display: flex; flex-direction: column; gap: 4px; }
 .app-nav .nav-item {
+  min-height: 40px;
+  gap: 10px;
   width: 100%;
   justify-content: flex-start;
   color: var(--text-color-kumo-subtle);
 }
-.app-nav .nav-item[aria-current="page"] {
+.nav-item[aria-current="page"], .network-pick[aria-current="true"] {
   color: var(--text-color-kumo-strong);
-  background: color-mix(in oklab, var(--color-kumo-brand) 11%, var(--color-kumo-base));
+  background: color-mix(in oklab, var(--color-kumo-focus) 11%, var(--color-kumo-base));
   box-shadow:
-    inset 0 0 0 1px color-mix(in oklab, var(--color-kumo-brand) 30%, transparent),
+    inset 0 0 0 1px color-mix(in oklab, var(--color-kumo-focus) 30%, transparent),
     0 1px 2px var(--color-kumo-shadow-drop);
+}
+:is(.nav-item, .network-pick):focus-visible {
+  outline: 2px solid var(--color-kumo-focus);
+  outline-offset: 1px;
 }
 .sidebar-foot {
   display: grid;
@@ -1046,6 +1052,10 @@ main.console-wide { width: min(1780px, 100%); }
 }
 .table-scroll > table { min-width: 560px; }
 .table-scroll thead th { white-space: nowrap; }
+.table-scroll tbody tr:focus-within { background: var(--color-kumo-tint); }
+@media (hover: hover) and (pointer: fine) {
+  .table-scroll tbody tr:hover { background: var(--color-kumo-tint); }
+}
 .page-loading { display: grid; place-items: center; min-height: 240px; }
 .address {
   padding: 8px 10px;
@@ -1160,20 +1170,20 @@ main.login .login-card { width: 100%; }
 .stats {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 10px;
+  gap: 1px;
+  background: var(--color-kumo-hairline);
+  border-radius: var(--mh-radius);
+  overflow: hidden;
+  box-shadow: 0 0 0 1px var(--color-kumo-line);
 }
 .stats > div {
   display: flex;
   flex-direction: column;
   gap: 2px;
   padding: 14px 16px;
-  border-radius: var(--mh-radius);
   background: var(--color-kumo-base);
-  box-shadow:
-    0 0 0 1px var(--color-kumo-line),
-    0 1px 2px var(--color-kumo-shadow-drop);
   color: var(--text-color-kumo-subtle);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
 }
 .stats strong {
@@ -1191,19 +1201,34 @@ main.login .login-card { width: 100%; }
 }
 .layout > aside { position: sticky; top: 84px; min-width: 0; }
 .client-guide-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.network-pick { width: 100%; justify-content: flex-start; }
-.network-pick > .contents { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.network-pick[aria-current="true"] {
-  color: var(--text-color-kumo-strong);
-  background: color-mix(in oklab, var(--color-kumo-brand) 12%, var(--color-kumo-base));
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-kumo-brand) 32%, transparent);
-}
+.network-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; max-height: min(42dvh, 480px); overflow-y: auto; padding: 3px; margin: -3px; }
+.network-pick { width: 100%; min-width: 0; justify-content: flex-start; }
+.network-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .network-header {
   background:
     linear-gradient(135deg, color-mix(in oklab, var(--color-kumo-brand) 7%, var(--color-kumo-base)), var(--color-kumo-base) 58%);
 }
-.network-sections { display: flex; flex-wrap: wrap; gap: 6px; }
-.network-sections > button { flex: 1 1 auto; }
+.network-tabs [role="tab"] { gap: 6px; }
+.network-header h2 { overflow-wrap: anywhere; }
+.device-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.device-filters > :first-child { flex: 1 1 220px; min-width: 0; }
+.device-filters > * { max-width: 100%; }
+.kumo-tabs-list [role="tab"] { font-size: 14px; }
+.kumo-tabs-list [role="tab"]:focus-visible {
+  outline: 2px solid var(--color-kumo-focus);
+  outline-offset: -3px;
+}
+html[data-mode="dark"] :is(.network-tabs, .policy-tabs, .relay-tabs) [data-kumo-part="indicator"] {
+  background-color: var(--color-kumo-focus);
+}
+.kumo-tabs-list [data-kumo-part="indicator"] {
+  transition: translate 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.kumo-tabs-list:has(:focus-visible) [data-kumo-part="indicator"] { transition: none; }
+@media (prefers-reduced-motion: no-preference) {
+  :is(.nav-item, .network-pick) { transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
+  :is(.nav-item, .network-pick):active:not(:focus-visible) { transform: scale(.98); }
+}
 .network-options { display: grid; width: 100%; }
 .option { display: grid; gap: 4px; padding-block: 10px; border-top: 1px solid var(--color-kumo-hairline); }
 .option .row .row { gap: 4px; }
@@ -1776,10 +1801,7 @@ main.login .login-card { width: 100%; }
 .audit-log .table-scroll { max-height: min(65vh, 680px); }
 .audit-log .table-scroll table { min-width: 720px; }
 .audit-log .table-scroll th { position: sticky; top: 0; z-index: 1; background: var(--color-kumo-elevated); }
-.audit-log .table-scroll td { vertical-align: top; font-size: 13px; }
-@media (hover: hover) and (pointer: fine) {
-  .audit-log tbody tr:hover { background: var(--color-kumo-tint); }
-}
+.audit-log .table-scroll td { vertical-align: top; font-size: 14px; }
 @container (max-width: 560px) {
   .audit-toolbar { align-items: stretch; }
   .audit-limit { width: 100%; }
@@ -1891,7 +1913,6 @@ main.login .login-card { width: 100%; }
 }
 .diagnostic-row small { color: var(--text-color-kumo-subtle); }
 .policy-tabs { width: 100%; }
-.policy-tabs .kumo-tabs-list { flex-wrap: wrap; }
 .policy-entry { padding-top: 12px; border-top: 1px solid var(--color-kumo-hairline); }
 .policy-network > summary { padding-block: 4px; }
 .policy-tabs .snapshot { padding: 10px; }
@@ -2626,6 +2647,7 @@ main.login .login-card { width: 100%; }
 }
 
 @media (max-width: 960px) {
+  html { scroll-padding-top: 128px; }
   main { padding: 0 16px 44px; }
   .app-topbar { height: 56px; margin: 0 -16px; padding: 0 16px; }
   .app-topbar .mobile-brand { display: flex; }
@@ -2641,6 +2663,8 @@ main.login .login-card { width: 100%; }
     margin: 0 -16px;
     padding: 8px 16px;
     overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scroll-padding-inline: 16px;
     background: color-mix(in srgb, var(--color-kumo-canvas) 92%, transparent);
     border-bottom: 1px solid var(--color-kumo-hairline);
     backdrop-filter: blur(14px);
@@ -2676,11 +2700,10 @@ main.login .login-card { width: 100%; }
   .topbar-user, .logout-button { width: 36px; padding: 0; }
   .topbar-user > .contents, .logout-button > .contents { display: none; }
   .topbar-actions .preferences button { width: 34px; height: 34px; }
-  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .stats > div { padding: 12px 13px; }
+  .stats > div { padding: 10px; overflow-wrap: anywhere; }
+  .device-filters > :first-child { flex-basis: 100%; }
   .stats strong { font-size: 22px; }
   .row.spread { align-items: flex-start; }
-  .network-sections > button { flex: 1 1 40%; }
   .tunnel-path { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .tunnel-path .tunnel-flow { margin-inline: auto; margin-block: 6px; transform: rotate(90deg); }
   .plate dl { grid-template-columns: minmax(0, 1fr); }
@@ -2688,9 +2711,19 @@ main.login .login-card { width: 100%; }
   .appearance-footer button { width: 100%; }
 }
 
+@media (max-width: 359px) {
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media (pointer: coarse) {
+  :is(.network-tabs, .policy-tabs, .relay-tabs) .kumo-tabs-list {
+    height: auto;
+    padding-bottom: 0;
+  }
+  .mobile-nav .nav-item, .network-pick,
+  :is(.network-tabs, .policy-tabs, .relay-tabs) [role="tab"],
   .device-actions > button,
-  .audit-pager button { min-height: 36px; }
+  .audit-pager button { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

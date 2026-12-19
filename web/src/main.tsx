@@ -184,6 +184,19 @@ function App() {
   const [wideLayout, setWideLayout] = useState(() => localStorage.getItem('minghub-console-width') === 'wide')
   const [data, setData] = useState<Overview>()
   const [page, setPage] = useState<string>(pages[view?.page] ?? pages[0])
+  const mobileNav = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const bar = mobileNav.current
+    if (!bar) return
+    const reveal = () => {
+      const active = bar.querySelector<HTMLElement>('[aria-current="page"]')
+      if (!active || !bar.clientWidth) return
+      bar.scrollLeft = active.offsetLeft - (bar.clientWidth - active.offsetWidth) / 2
+    }
+    const observer = new ResizeObserver(reveal)
+    observer.observe(bar)
+    return () => observer.disconnect()
+  }, [page, data?.user.name])
   const [relayQuery,filterRelays]=useState('')
   const [relayTab, setRelayTab] = useState('overview')
   const [selected, select] = useState<number>(view?.network ?? 0)
@@ -541,6 +554,7 @@ function App() {
     </div>
   )
   function navigate(item: string) {
+    window.scrollTo({ top: 0 })
     setPage(item)
     hideAccess()
     notify('')
@@ -613,7 +627,7 @@ function App() {
           </Button>
         </div>
       </header>
-      <nav className="mobile-nav" aria-label={t('主导航')}>{navItems}</nav>
+      <nav ref={mobileNav} className="mobile-nav" aria-label={t('主导航')}>{navItems}</nav>
       <div className="app-body">
         <aside className="app-sidebar">
           <div className="brand">
@@ -677,10 +691,11 @@ function App() {
                   <h2>{t('我的网络')}</h2>
                   <ClientGuide />
                 </div>
-                {data.networks.map((item) => (
+                {data.networks.length > 0 && <div className="network-list">{data.networks.map((item) => (
                   <Button
                     key={item.id}
                     className="network-pick"
+                    title={item.name}
                     variant={item === net && !create ? 'secondary' : 'ghost'}
                     aria-current={item === net && !create ? 'true' : undefined}
                     onClick={() => {
@@ -689,9 +704,9 @@ function App() {
                       showDevices()
                     }}
                   >
-                    {item.name}
+                    <span className="network-name">{item.name}</span>
                   </Button>
-                ))}
+                ))}</div>}
                 {editable && (
                   <Button
                     icon={<PlusIcon />}
@@ -775,93 +790,92 @@ function App() {
                     <strong>{t('在线')} {devices.filter(node => online(data,node)).length} / {devices.length}</strong>
                   </div>
                   <div>{net.embedded ? net.shared ? t('共享中继') : t('独立中继') : t('外部中继')} · <Address>{net.peer}</Address></div>
-                  <Button variant="secondary" size="sm" onClick={() => { filterRelays(net.name); navigate(pages[1]) }}>
-                    {t('查看此网络的中继')}
-                  </Button>
-                  {!net.embedded && canInvite && (
-                    <PeerCheck check={() => request(`check/${net.id}`, {}, AbortSignal.timeout(16000))} />
+                  <div className="row">
+                    {editable && <>
+                      <Button
+                        icon={<KeyIcon />}
+                        variant="primary"
+                        loading={busy}
+                        onClick={() => key ? hideAccess() : run(() => showAccess(net.id))}
+                      >
+                        {key ? t('隐藏密钥') : t('接入设备')}
+                      </Button>
+                      {key && <Button
+                        icon={<RefreshIcon />}
+                        variant="secondary-destructive"
+                        onClick={async () =>
+                          await ask(t('轮换密钥'),
+                            t('旧接入地址将失效，已有设备需更换地址。不会清除已保存的网络配置。'), net.name,
+                          ) && change({ action: 'rotate', id: net.id }, hideAccess)
+                        }
+                      >
+                        {t('轮换密钥')}
+                      </Button>}
+                    </>}
+                    <Button variant="secondary" onClick={() => { filterRelays(net.name); navigate(pages[1]) }}>
+                      {t('查看此网络的中继')}
+                    </Button>
+                    {!net.embedded && canInvite && (
+                      <PeerCheck key={net.id} check={() => request(`check/${net.id}`, {}, AbortSignal.timeout(16000))} />
+                    )}
+                  </div>
+                  {editable && key && (
+                    <div className="stack">
+                      <Tabs className="client-guide-tabs" variant="segmented" aria-label={t('客户端类型')}
+                        value={client} onValueChange={value => setClient(String(value))}
+                        tabs={[
+                          { value: 'core', label: 'Core / GUI' },
+                          { value: 'pro', label: 'EasyTier Pro' },
+                          { value: 'ming', label: t('鸣台') },
+                        ]} />
+                      <AccessOptions permanent={key} issue={async limits => (await request(`access/${net.id}/limited`, limits)).key}>
+                        {(key, limited) => {
+                          const endpoint = `${server}/${key}`
+                          if (client === 'ming') return <MingInvite timedKey={limited ? key : undefined} key={key} id={net.id}
+                            server={server} endpoint={endpoint} copy={copy} request={request} />
+                          return client === 'pro' ? <>
+                            <strong>{t('配置服务器地址')}</strong>
+                            <div className="row spread">
+                              <div className="address"><Address>{server}</Address></div>
+                              <Button variant="secondary" size="sm" icon={<CopyIcon />} onClick={() => copy(server)}>{t('复制地址')}</Button>
+                            </div>
+                            <strong>Token</strong>
+                            <div className="row spread">
+                              <div className="address"><Address>{key}</Address></div>
+                              <Button variant="secondary" size="sm" icon={<CopyIcon />} onClick={() => copy(key)}>{t('复制 Token')}</Button>
+                            </div>
+                            <small>{t('在 EasyTier Pro 中分别填写配置服务器地址和 Token。请勿公开 Token。')}</small>
+                          </> : <>
+                            <strong>{t('官方 GUI · 配置服务器地址')}</strong>
+                            <div className="address"><Address>{endpoint}</Address></div>
+                            <AccessCode key={endpoint} endpoint={endpoint} />
+                            <div className="row">
+                              <Button variant="secondary" size="sm" icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制地址')}</Button>
+                              <Button variant="secondary" size="sm" icon={<CopyIcon />} onClick={() => copy(`easytier-core --config-server '${endpoint}'`)}>
+                                {t('复制 CLI 命令')}
+                              </Button>
+                            </div>
+                            <small>
+                              {t(
+                                '不要填入「公共服务器」。启动客户端后，在下方核对机器 ID 并审批。地址包含接入密钥，请勿公开。',
+                              )}
+                            </small>
+                          </>
+                        }}
+                      </AccessOptions>
+                    </div>
                   )}
-                  {editable && (
-                    <>
-                      <div className="row">
-                        <Button
-                          icon={<KeyIcon />}
-                          variant="primary"
-                          loading={busy}
-                          onClick={() => key ? hideAccess() : run(() => showAccess(net.id))}
-                        >
-                          {key ? t('隐藏密钥') : t('接入设备')}
-                        </Button>
-                        {key && <Button
-                          icon={<RefreshIcon />}
-                          variant="secondary-destructive"
-                          onClick={async () =>
-                            await ask(t('轮换密钥'),
-                              t('旧接入地址将失效，已有设备需更换地址。不会清除已保存的网络配置。'), net.name,
-                            ) && change({ action: 'rotate', id: net.id }, hideAccess)
-                          }
-                        >
-                          {t('轮换密钥')}
-                        </Button>}
-                      </div>
-                      {key && (
-                        <div className="stack">
-                          <div className="network-sections" role="group" aria-label={t('客户端类型')}>
-                            {['core', 'pro', 'ming'].map(type => (
-                              <Button key={type} aria-pressed={client === type} variant={client === type ? 'secondary' : 'ghost'}
-                                onClick={() => setClient(type)}>{type === 'core' ? 'Core / GUI' : type === 'ming' ? t('鸣台') : 'EasyTier Pro'}</Button>
-                            ))}
-                          </div>
-                          <AccessOptions permanent={key} issue={async limits => (await request(`access/${net.id}/limited`, limits)).key}>
-                            {(key, limited) => {
-                              const endpoint = `${server}/${key}`
-                              if (client === 'ming') return <MingInvite timedKey={limited ? key : undefined} key={key} id={net.id}
-                                server={server} endpoint={endpoint} copy={copy} request={request} />
-                              return client === 'pro' ? <>
-                                <strong>{t('配置服务器地址')}</strong>
-                                <div className="row spread">
-                                  <div className="address"><Address>{server}</Address></div>
-                                  <Button variant="secondary" size="sm" icon={<CopyIcon />} onClick={() => copy(server)}>{t('复制地址')}</Button>
-                                </div>
-                                <strong>Token</strong>
-                                <div className="row spread">
-                                  <div className="address"><Address>{key}</Address></div>
-                                  <Button variant="secondary" size="sm" icon={<CopyIcon />} onClick={() => copy(key)}>{t('复制 Token')}</Button>
-                                </div>
-                                <small>{t('在 EasyTier Pro 中分别填写配置服务器地址和 Token。请勿公开 Token。')}</small>
-                              </> : <>
-                                <strong>{t('官方 GUI · 配置服务器地址')}</strong>
-                                <div className="address"><Address>{endpoint}</Address></div>
-                                <AccessCode key={endpoint} endpoint={endpoint} />
-                                <div className="row">
-                                  <Button variant="secondary" size="sm" icon={<CopyIcon />} onClick={() => copy(endpoint)}>{t('复制地址')}</Button>
-                                  <Button variant="secondary" size="sm" icon={<CopyIcon />} onClick={() => copy(`easytier-core --config-server '${endpoint}'`)}>
-                                    {t('复制 CLI 命令')}
-                                  </Button>
-                                </div>
-                                <small>
-                                  {t(
-                                    '不要填入「公共服务器」。启动客户端后，在下方核对机器 ID 并审批。地址包含接入密钥，请勿公开。',
-                                  )}
-                                </small>
-                              </>
-                            }}
-                          </AccessOptions>
-                        </div>
-                      )}
-                    </>
-                  )}
-                  <div className="network-sections" role="group" aria-label={t('网络分区')}>
-                    {([
+                  <Tabs className="network-tabs" variant="underline" aria-label={t('网络分区')} value={section}
+                    onValueChange={value => { hideAccess(); setSection(String(value)) }}
+                    tabs={([
                       ['devices',t('设备列表'),UsersIcon], ['topology',t('网络拓扑'),ActivityIcon],
                       ['settings',t('网络设置'),RouterIcon], ['wireguard','WireGuard',KeyIcon], ['deleted',t('已删除设备'),TrashIcon],
-                    ] as const).map(([value,label,Icon]) => {
-                      if ((value === 'settings' && !editable) || (value === 'wireguard' && !(canInvite && net.embedded))) return null
-                      if (value === 'deleted' && !canInvite) return null
-                      return <Button key={value} icon={<Icon />} aria-pressed={section === value} variant={section === value ? 'secondary' : 'ghost'}
-                        onClick={() => { hideAccess(); setSection(value) }}>{label}</Button>
-                    })}
-                  </div>
+                    ] as const).filter(([value]) => {
+                      if (value === 'settings') return editable
+                      if (value === 'wireguard') return canInvite && net.embedded
+                      if (value === 'deleted') return canInvite
+                      return true
+                    }).map(([value, label, Icon]) => ({ value, label: <><Icon />{label}</> }))} />
                 </div>
               </LayerCard>
               {section === 'deleted' && canInvite && <DeletedDevices network={net.id} request={request} />}
@@ -942,10 +956,11 @@ function App() {
               />}
               <div hidden={section !== 'devices'}><LayerCard className="p-5">
                 <div className="stack">
-                  <div className="row spread">
-                    <h2>
-                      {t('设备 ·')} {visible.length} / {devices.length}
-                    </h2>
+                  <h2>{t('设备 ·')} {visible.length} / {devices.length}</h2>
+                  <div className="device-filters">
+                    <Input type="search" aria-label={t('搜索设备')}
+                      placeholder={t('搜索备注、主机名、IP 或系统')}
+                      value={query} onChange={(event) => search(event.target.value)} />
                     <Select
                       label={t('设备状态')}
                       value={filter}
@@ -961,24 +976,17 @@ function App() {
                         failed: t('启动失败'),
                       }).map(([value, label]) => ({ value, label }))}
                     />
+                    <Select label={t('设备排序')} value={deviceSort} onValueChange={(value) => {
+                      const sort = value as DeviceSort
+                      setDeviceSort(sort)
+                      localStorage.setItem(`minghub-device-sort:${data.user.name}`, sort)
+                    }} items={[
+                      {value:'name-asc',label:t('设备名称升序')}, {value:'name-desc',label:t('设备名称降序')},
+                      {value:'seen-desc',label:t('最近心跳优先')}, {value:'seen-asc',label:t('最早心跳优先')},
+                      {value:'source-ip-asc',label:t('心跳来源 IP 升序')}, {value:'source-ip-desc',label:t('心跳来源 IP 降序')},
+                      {value:'virtual-ip-asc',label:t('分配 IP 升序')}, {value:'virtual-ip-desc',label:t('分配 IP 降序')},
+                    ]} />
                   </div>
-                  <Input
-                    type="search"
-                    aria-label={t('搜索设备')}
-                    placeholder={t('搜索备注、主机名、IP 或系统')}
-                    value={query}
-                    onChange={(event) => search(event.target.value)}
-                  />
-                  <Select label={t('设备排序')} value={deviceSort} onValueChange={(value) => {
-                    const sort = value as DeviceSort
-                    setDeviceSort(sort)
-                    localStorage.setItem(`minghub-device-sort:${data.user.name}`, sort)
-                  }} items={[
-                    {value:'name-asc',label:t('设备名称升序')}, {value:'name-desc',label:t('设备名称降序')},
-                    {value:'seen-desc',label:t('最近心跳优先')}, {value:'seen-asc',label:t('最早心跳优先')},
-                    {value:'source-ip-asc',label:t('心跳来源 IP 升序')}, {value:'source-ip-desc',label:t('心跳来源 IP 降序')},
-                    {value:'virtual-ip-asc',label:t('分配 IP 升序')}, {value:'virtual-ip-desc',label:t('分配 IP 降序')},
-                  ]} />
                   <details className="device-display-settings">
                     <summary><SettingsIcon size={15} /> {t('显示设置')} <small>{t('设备名下方的字段与顺序')}</small></summary>
                     <div className="device-display-options">
