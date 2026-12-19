@@ -164,12 +164,13 @@ function Navigation(props: { sidebar?: boolean; current: number; onChange: (inde
         <Button variant="ghost" selected={props.current === index}
           size={props.sidebar ? "md" : "lg"}
           icon={props.sidebar ? entry.icon : undefined}
+          iconClass={props.current === index ? "text-accent-foreground" : "text-muted-foreground"}
           class={props.sidebar
             ? props.current === index ? "justify-start bg-accent transition-colors duration-150" : "justify-start transition-colors duration-150"
             : props.current === index ? "flex-1 px-0 bg-accent transition-colors duration-150" : "flex-1 px-0 transition-colors duration-150"}
           style={props.sidebar ? undefined : { minHeight: 52, height: "auto" }}
           accessibilityLabel={t(entry.title)} onPress={() => props.onChange(index)}>
-          {props.sidebar ? <Text class="text-sm font-medium text-foreground">{t(entry.title)}</Text> :
+          {props.sidebar ? <Text class={props.current === index ? "text-sm font-medium text-accent-foreground" : "text-sm text-foreground"}>{t(entry.title)}</Text> :
             <View class="items-center gap-1">
               <Icon name={entry.icon} size="md" class={props.current === index ? "text-primary" : "text-muted-foreground"} />
               <Text class={props.current === index ? "text-sm font-medium text-primary" : "text-sm text-muted-foreground"}>
@@ -708,11 +709,12 @@ function App() {
     finally { networksLoading.set(false); }
   }
   async function inspect(net: NetworkRow) {
+    const entering = selected()?.id !== net.id || !!details();
     const result = await call("detail", { id: net.id });
     managed.set(null);
     device.set("");
     files.reset();
-    query.set("");
+    if (entering) query.set("");
     editing.set(false);
     local.set(result.local ?? "");
     if (local() && result.nodes.some((n: Node) => n.id === local() && n.mine)) {
@@ -723,7 +725,7 @@ function App() {
     nodes.set([...result.nodes].sort((a: Node, b: Node) => Number(b.status === "online") - Number(a.status === "online")));
     routes.set(result.routes.map((r: { cidr: string }) => r.cidr));
     selected.set(net);
-    animatePageChange();
+    if (entering) enterDetails();
   }
   let pollingNodes = false;
   effect(() => {
@@ -770,6 +772,7 @@ function App() {
     );
   }
   async function inspectNode(node: Node) {
+    const entering = details()?.node.id !== node.id;
     effectiveOpen.set(false);
     const data = await call("config", { node: node.id });
     editing.set(false);
@@ -788,7 +791,7 @@ function App() {
       phase: data.apply_status,
       routes: data.assigned_subnet_routes.map((r: { cidr: string }) => r.cidr),
     });
-    animatePageChange();
+    if (entering) enterDetails();
   }
   function cancel() {
     auth++;
@@ -893,7 +896,7 @@ function App() {
     return true;
   }
   if (platform.os === "android") BackHandler.on("press", backToNetworkList);
-  if (isAvailable) keymap.bind("mod+,", () => navigate(2));
+  if (isAvailable) keymap.bind("mod+,", () => navigate(2, false));
 
   let content: ScrollRef | undefined;
   function animatePageChange() {
@@ -927,10 +930,15 @@ function App() {
       </View>
     </If>;
   }
-  function navigate(index: number) {
-    if (page() !== index) content?.scrollTo({ y: 0, animated: false });
-    page.set(index);
+  function enterDetails() {
+    content?.scrollTo({ y: 0, animated: false });
     animatePageChange();
+  }
+  function navigate(index: number, animate = true) {
+    content?.scrollTo({ y: 0, animated: false });
+    if (page() === index) return;
+    page.set(index);
+    if (animate) animatePageChange();
     error.set(null);
   }
   function closeNodeDetails() {

@@ -204,14 +204,14 @@ export function NetworkRows(props: {
       {props.rows.length === 0 && <EmptyResults title={props.empty} />}
       <Each of={props.rows} key={(row) => row.id}>
         {(row) => (
-          <Button variant="ghost" iconEnd="chevron-right"
-            class="w-full justify-between rounded-md px-3 py-2 border-b border-border transition-colors duration-150 hover:bg-muted active:bg-accent"
+          <Button variant="ghost" iconEnd="chevron-right" iconClass="text-muted-foreground"
+            class="w-full justify-between rounded-md px-3 py-3 transition-colors duration-150 hover:bg-muted active:bg-accent"
             style={{ minHeight: 56, height: "auto" }} accessibilityLabel={row().title}
             accessibilityDescription={[row().description, row().health?.label].filter(Boolean).join(" · ")}
             onPress={() => props.onSelect(row().id)}>
             <View class="flex-1 min-w-0 gap-1">
-              <Text class="text-sm font-bold text-foreground truncate">{row().title}</Text>
-              <Text class="text-sm text-muted-foreground truncate">{row().description}</Text>
+              <Text class="text-sm font-medium text-foreground truncate">{row().title}</Text>
+              {!!row().description && <Text class="text-sm text-muted-foreground">{row().description}</Text>}
               {row().health && <DeviceStatus health={row().health!} />}
             </View>
           </Button>
